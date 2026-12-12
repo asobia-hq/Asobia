@@ -9,13 +9,18 @@ import Asobia.App
 // it opens above itself. Each row is a game: what happens to it, how far, and a pause (or go
 // on) and a cancel. A job that waits while a game runs says so; the queue goes on by itself
 // once the game ends. Gone when the queue is empty. Esc closes the list and gives the focus
-// back to the button.
+// back to the button. Rows belong to jobs, not places: when an earlier job ends, the focus
+// stays on the job it was on (or the next row), never on another game's button in that
+// place. An uninstall whose files already go has no pause and no cancel: it ends by itself.
 Item {
     id: downloads
 
     required property var shell
     // The jobs that are on their way (the shell's activeJobs), in the order they came.
     property var jobs: []
+    // The jobs' ids in order: the rows. Changed only when a job comes, goes or moves, not
+    // at every piece of news (a few times a second), so the rows (and the focus) stay.
+    property var jobIds: []
     property bool expanded: false
     readonly property bool shown: jobs.length > 0
     readonly property alias button: pill
@@ -28,7 +33,65 @@ Item {
     visible: opacity > 0.01
     enabled: shown
 
-    onShownChanged: if (!shown) expanded = false
+    onShownChanged: {
+        if (shown)
+            return
+        // The last job ended with the keyboard in the list: the focus goes back to the page.
+        const hadFocus = panelHasFocus() || pill.activeFocus
+        expanded = false
+        if (hadFocus)
+            shell.focusDestination()
+    }
+    onJobsChanged: {
+        const ids = jobs.map(j => j.job)
+        if (ids.length === jobIds.length && ids.every((id, i) => id === jobIds[i]))
+            return
+        const focus = focusedRow()
+        jobIds = ids
+        if (focus)
+            Qt.callLater(() => restoreFocus(focus))
+    }
+
+    // The job of a row, by its id (the newest news of it).
+    function jobById(id) {
+        for (let i = 0; i < jobs.length; i++) {
+            if (jobs[i].job === id)
+                return jobs[i]
+        }
+        return null
+    }
+    // Which row and button has the keyboard: { id, index, cancel }, or null.
+    function focusedRow() {
+        for (let i = 0; i < rowsRepeater.count; i++) {
+            const row = rowsRepeater.itemAt(i)
+            if (row && (row.pauseButton.activeFocus || row.cancelButton.activeFocus))
+                return { id: row.jobId, index: i, cancel: row.cancelButton.activeFocus }
+        }
+        return null
+    }
+    // After the rows changed: the same job's button, else the row now in that place, else
+    // the button at the corner (the page, when the list is gone).
+    function restoreFocus(focus) {
+        if (!shown || !expanded)
+            return
+        let row = null
+        for (let i = 0; i < rowsRepeater.count; i++) {
+            const r = rowsRepeater.itemAt(i)
+            if (r && r.jobId === focus.id)
+                row = r
+        }
+        if (!row && rowsRepeater.count > 0)
+            row = rowsRepeater.itemAt(Math.min(focus.index, rowsRepeater.count - 1))
+        if (!row) {
+            pill.forceActiveFocus()
+            return
+        }
+        const wanted = focus.cancel ? row.cancelButton : row.pauseButton
+        if (wanted.visible && wanted.enabled)
+            wanted.forceActiveFocus()
+        else
+            row.forceActiveFocus()
+    }
 
     // Opens the list; from the keyboard the focus goes to its first row's first button.
     function openList(byKeys) {
@@ -39,7 +102,7 @@ Item {
             Qt.callLater(() => {
                 const first = rowsRepeater.itemAt(0)
                 if (first)
-                    first.pauseButton.forceActiveFocus()
+                    (first.stoppable ? first.pauseButton : first).forceActiveFocus()
             })
     }
     function closeList() {
@@ -124,27 +187,36 @@ Item {
 
             Repeater {
                 id: rowsRepeater
-                // By count, not the array itself: the array is new at every piece of news (a
-                // few times a second), and rows made anew each time would lose the focus.
-                model: downloads.jobs.length
+                // By the jobs' ids, not the array itself: the array is new at every piece of
+                // news (a few times a second), and rows made anew each time would lose the
+                // focus. Each row looks its job up by id, so it never shows another job.
+                model: downloads.jobIds
                 delegate: Item {
                     id: row
-                    required property int index
-                    readonly property var job: downloads.jobs[index] || ({ job: "", game: "", state: "", verb: "" })
+                    required property string modelData
+                    readonly property string jobId: modelData
+                    readonly property var job: downloads.jobById(jobId) || ({ job: jobId, game: "", state: "", verb: "" })
                     readonly property string name: downloads.shell.gameName(job.game)
                     readonly property bool canPause: job.state === "queued" || job.state === "running"
                                                      || job.state === "held"
+                    // An uninstall whose files already go ends by itself.
+                    readonly property bool stoppable: job.going !== true
+                    // Pressed, and its state did not move yet.
+                    readonly property bool waits: downloads.shell.jobWaits(job)
                     readonly property alias pauseButton: pauseButton
                     readonly property alias cancelButton: cancelButton
                     width: column.width
                     height: Math.max(texts.implicitHeight, buttons.implicitHeight)
+                    // The row itself takes the keyboard when it has no buttons (files going).
+                    activeFocusOnTab: !stoppable
                     Accessible.role: Accessible.ListItem
                     Accessible.name: name + ", " + Format.jobState(job)
+                    Accessible.focusable: !stoppable
                     Keys.onEscapePressed: downloads.closeList()
 
                     Column {
                         id: texts
-                        width: parent.width - buttons.width - Theme.space150
+                        width: parent.width - (buttons.visible ? buttons.width + Theme.space150 : 0)
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: Theme.space50
                         M3Text {
@@ -176,29 +248,36 @@ Item {
                             color: Theme.contentSurfaceVariant
                         }
                     }
+                    FocusRing {
+                        shown: row.activeFocus && Theme.keyboard
+                        targetRadius: Theme.cornerSmall
+                    }
                     Row {
                         id: buttons
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: Theme.space50
+                        visible: row.stoppable
                         IconButton {
                             id: pauseButton
                             icon: row.canPause ? "pause" : "play_arrow"
+                            enabled: !row.waits
                             tip: row.canPause
                                  //% "Pause"
                                  ? qsTrId("downloads.pause")
                                  //% "Go on"
                                  : qsTrId("downloads.resume")
                             Keys.onEscapePressed: downloads.closeList()
-                            onClicked: downloads.shell.controlJob(row.canPause ? "pause" : "resume", row.job.job)
+                            onClicked: downloads.shell.controlJob(row.canPause ? "pause" : "resume", row.job)
                         }
                         IconButton {
                             id: cancelButton
                             icon: "close"
+                            enabled: !row.waits
                             //% "Cancel"
                             tip: qsTrId("downloads.cancel")
                             Keys.onEscapePressed: downloads.closeList()
-                            onClicked: downloads.shell.controlJob("cancel", row.job.job)
+                            onClicked: downloads.shell.controlJob("cancel", row.job)
                         }
                     }
                 }

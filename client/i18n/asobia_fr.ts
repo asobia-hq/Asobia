@@ -2015,12 +2015,12 @@
             <translation>Le jeu est en cours. Ferme-le d’abord, puis réessaie.</translation>
         </message>
         <message id="install.error.unknown_paths">
-            <source>I don't know where this game keeps its saves, so I didn't delete it.</source>
-            <translation>Je ne sais pas où ce jeu garde ses sauvegardes, alors je ne l’ai pas supprimé.</translation>
+            <source>I don't know where this game keeps its saves, so I didn't delete it. Delete it again to go without a copy.</source>
+            <translation>Je ne sais pas où ce jeu garde ses sauvegardes, alors je ne l'ai pas supprimé. Supprime-le à nouveau pour le faire sans copie.</translation>
         </message>
         <message id="install.error.saves">
-            <source>I couldn't copy all the saves, so I left the game on the disk.</source>
-            <translation>Je n’ai pas pu copier toutes les sauvegardes, alors j’ai laissé le jeu sur le disque.</translation>
+            <source>I couldn't copy all the saves, so I left the game on the disk. Delete it again to go without a copy.</source>
+            <translation>Je n'ai pas pu copier toutes les sauvegardes, alors j'ai laissé le jeu sur le disque. Supprime-le à nouveau pour le faire sans copie.</translation>
         </message>
         <message id="shell.queued">
             <source>“%1” is in the downloads</source>
@@ -2077,6 +2077,38 @@
         <message id="downloads.title">
             <source>Downloads</source>
             <translation>Téléchargements</translation>
+        </message>
+        <message id="shell.play_busy">
+            <source>I'm working on the files of “%1”: you can play once that's done.</source>
+            <translation>Je travaille sur les fichiers de « %1 » : tu pourras jouer une fois que j'aurai fini.</translation>
+        </message>
+        <message id="game.uninstall_confirm.body_partial">
+            <source>I can't copy some of its saves. I'll copy the ones I can, then delete the game's files. The copy stays in Asobia.</source>
+            <translation>Je ne peux pas copier certaines de ses sauvegardes. Je copie celles que je peux, puis je supprime les fichiers du jeu. La copie reste dans Asobia.</translation>
+        </message>
+        <message id="game.uninstall_confirm.body_no_copy">
+            <source>Last time I couldn't copy its saves. If you delete it now, I won't make a copy: saves kept in the game's folder will be gone for good.</source>
+            <translation>La dernière fois, je n'ai pas pu copier ses sauvegardes. Si tu le supprimes maintenant, je ne ferai pas de copie : les sauvegardes rangées dans le dossier du jeu disparaîtront pour de bon.</translation>
+        </message>
+        <message id="game.uninstall_confirm.delete_no_copy">
+            <source>Delete without a copy</source>
+            <translation>Supprimer sans copie</translation>
+        </message>
+        <message id="install.error.saves_busy">
+            <source>Something else is using this game right now, so I left it as it is. Try again in a bit.</source>
+            <translation>Quelque chose d'autre utilise ce jeu en ce moment, alors je n'y ai pas touché. Réessaie dans un instant.</translation>
+        </message>
+        <message id="install.error.vault">
+            <source>I can't reach the place where I keep copies of saves, so I left the game on the disk.</source>
+            <translation>Je n'arrive pas à atteindre l'endroit où je garde les copies des sauvegardes, alors j'ai laissé le jeu sur le disque.</translation>
+        </message>
+        <message id="install.error.files_going">
+            <source>I'm already deleting the game's files, so I can't stop now. It won't take long.</source>
+            <translation>Je suis déjà en train de supprimer les fichiers du jeu, je ne peux plus m'arrêter. Ce ne sera pas long.</translation>
+        </message>
+        <message id="install.error.queue_unavailable">
+            <source>I can't read my list of downloads right now, so I'm not taking new ones. Restart Asobia, or update it if you went back to an older version.</source>
+            <translation>Je ne peux pas lire ma liste de téléchargements pour l'instant, alors je n'en prends pas de nouveaux. Redémarre Asobia, ou mets-le à jour si une version plus ancienne est installée.</translation>
         </message>
     </context>
 </TS>

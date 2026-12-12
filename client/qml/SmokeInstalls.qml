@@ -14,8 +14,10 @@ import Asobia.App
 // row's first button, and Esc closes it again; pause and go on; the game page shows the job
 // instead of Play; the download ends installed by Asobia, the snackbar says so and the button
 // goes; "Check files" fails in words (the fake store does not answer); "Delete from disk" asks
-// first, says it copies the saves, copies them, then the game is not installed again; a
-// cancelled download says what's downloaded stays, and the game stays not installed.
+// first, says it copies the saves, copies them; Play is refused while the deletion is on its
+// way (and says why); once the files go its row has no pause and no cancel; then the game is
+// not installed again; a cancelled download says what's downloaded stays, and the game stays
+// not installed.
 Item {
     id: s
 
@@ -105,7 +107,7 @@ Item {
                             !d.expanded && d.button.activeFocus)
                 const j = s.job()
                 if (j)
-                    shell.controlJob("pause", j.job)
+                    shell.controlJob("pause", j)
                 return waitUntil(() => s.job() !== null && s.job().state === "paused", 5000)
             },
             () => {
@@ -183,6 +185,22 @@ Item {
                 smoke.check("downloads: the saves are copied first (" + Format.jobState(s.job()) + ")",
                             s.job() !== null && s.job().verb === "uninstall"
                             && Format.jobState(s.job()) === qsTrId("install.state.saves"))
+                // Play while it is on its way: refused in words, no launch asked for.
+                shell.play(s.game())
+                return waitUntil(() => shell.snackbar.message === qsTrId("shell.play_busy").arg(backend.gameName(zinnia)), 3000)
+            },
+            () => {
+                smoke.check("downloads: Play waits for the deletion and says why (" + shell.snackbar.message + ")",
+                            shell.snackbar.message === qsTrId("shell.play_busy").arg(backend.gameName(zinnia))
+                            && !shell.launchSheet.open && shell.playStateOf(zinnia) === "idle")
+                return waitUntil(() => s.job() === null || (s.job().stage === "work" && s.job().going === true), 5000)
+            },
+            () => {
+                const row = shell.downloads.rows.itemAt(0)
+                smoke.check("downloads: once the files go, no pause and no cancel ("
+                            + (s.job() ? s.job().stage : "ended") + ")",
+                            s.job() !== null && row !== null && row.jobId === s.job().job && !row.stoppable
+                            && !row.pauseButton.visible && !row.cancelButton.visible)
                 return waitUntil(() => s.job() === null && backend.isInstalled(zinnia) === 0, 15000)
             },
             () => {

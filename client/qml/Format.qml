@@ -146,7 +146,8 @@ QtObject {
         //% "Downloading"
         return qsTrId("install.state.downloading") + along
     }
-    // The longer line of a running job: "1.2 GB of 3.4 GB · 18 MB/s · 12 min left".
+    // The longer line of a running job: "1.2 GB of 3.4 GB · 18 MB/s · 12 min left"; with a
+    // size not known yet, the bytes so far ("312 MB · 18 MB/s"), so it never reads as stuck.
     function jobDetail(job) {
         if (!job || job.state !== "running" || job.stage === "saves" || job.verb === "uninstall")
             return ""
@@ -154,6 +155,8 @@ QtObject {
         if (job.total > 0)
             //% "%1 of %2"
             parts.push(qsTrId("install.of").arg(bytes(job.done)).arg(bytes(job.total)))
+        else if (job.done > 0)
+            parts.push(bytes(job.done))
         if (job.rate > 0)
             //% "%1/s"
             parts.push(qsTrId("format.per_second").arg(bytes(job.rate)))
@@ -205,13 +208,27 @@ QtObject {
         case "install.game_busy": return qsTrId("install.error.game_busy")
         //% "The game is running. Close it first, then try again."
         case "saves.game_running": return qsTrId("install.error.game_running")
-        //% "I don't know where this game keeps its saves, so I didn't delete it."
+        //% "I don't know where this game keeps its saves, so I didn't delete it. Delete it again to go without a copy."
         case "saves.unknown_paths": return qsTrId("install.error.unknown_paths")
+        //% "Something else is using this game right now, so I left it as it is. Try again in a bit."
+        case "saves.game_busy": return qsTrId("install.error.saves_busy")
+        //% "I can't reach the place where I keep copies of saves, so I left the game on the disk."
+        case "saves.vault_unavailable": return qsTrId("install.error.vault")
+        //% "I'm already deleting the game's files, so I can't stop now. It won't take long."
+        case "install.files_going": return qsTrId("install.error.files_going")
+        //% "I can't read my list of downloads right now, so I'm not taking new ones. Restart Asobia, or update it if you went back to an older version."
+        case "install.queue_unavailable": return qsTrId("install.error.queue_unavailable")
         }
         if (kind.startsWith("saves.") || kind === "launch.pre_snapshot_incomplete")
-            //% "I couldn't copy all the saves, so I left the game on the disk."
+            //% "I couldn't copy all the saves, so I left the game on the disk. Delete it again to go without a copy."
             return qsTrId("install.error.saves")
         return errorKind(kind)
+    }
+    // A deletion that stopped at the copy of the saves: the next "Delete from disk" offers
+    // to go without one (parts/GameMenu.qml). Not when the game was busy or running.
+    function uninstallCopyFailed(kind) {
+        return kind === "launch.pre_snapshot_incomplete" || kind === "saves.unknown_paths"
+               || kind === "saves.vault_unavailable" || kind === "saves.scan_incomplete"
     }
 
     // A size in bytes as "0 MB", "312 MB", "1.4 GB" (the trailer cache).

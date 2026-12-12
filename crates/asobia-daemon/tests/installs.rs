@@ -739,3 +739,167 @@ fn pause_resume_and_cancel_and_a_restart_goes_on_from_the_bytes() {
     );
     stop(daemon);
 }
+
+/// "Fake Ten" (Steam app 10, with a real folder and saves) as if the fake engine had
+/// installed it, so the tests can update, repair and remove a game with files.
+fn own_steam_ten(s: &Setup) -> Arc<FakeEngine> {
+    write(
+        &s.data.join("installs.json"),
+        r#"{"version":1,"jobs":[],"owners":[{"game":"steam-10",
+            "target":{"provider":"steam","external_id":"10"},"engine":"fake"}]}"#,
+    );
+    Arc::new(FakeEngine::new("fake", &["epic", "steam"]).with_tick(Duration::from_millis(1)))
+}
+
+fn launch(client: &Client, id: &str) -> Result<JobId, CallError> {
+    client
+        .call::<GameLaunch>(&GameLaunchParams {
+            game: GameId(id.into()),
+            pre_snapshot: PreSnapshotPolicy::Skip,
+        })
+        .map(|t| t.job)
+}
+
+#[test]
+fn a_game_is_not_launched_while_asobia_changes_its_files_and_others_hold_at_once() {
+    let s = setup("busy");
+    let engine = own_steam_ten(&s);
+    engine.hold("10", 2);
+    engine.hold(EPIC_APP, 2);
+    let daemon = start(&s, &engine);
+    let (client, events) = connect(&s);
+    let mut heard = Heard::default();
+    let repair = client
+        .call::<GameRepair>(&game("steam-10"))
+        .unwrap()
+        .job
+        .unwrap();
+    // Its engine runs: the hook before it took the game's launch lock.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while engine.calls().iter().all(|c| c.verb != Verb::Repair) {
+        assert!(Instant::now() < deadline, "the repair never ran");
+        thread::sleep(Duration::from_millis(2));
+    }
+    // Checked by the launch itself, not by a watch half a second later.
+    match launch(&client, "steam-10") {
+        Err(CallError::Rpc(e)) => {
+            assert_eq!(e.kind, "install.game_busy");
+            assert_eq!(
+                e.params.get("job").and_then(|j| j.as_str()),
+                Some(repair.0.as_str())
+            );
+        }
+        other => panic!("launched on files being repaired: {other:?}"),
+    }
+    assert!(s.game.steps.lock().unwrap().is_empty(), "nothing started");
+    // The repair holds the game's launch lock: no other program starts it either.
+    let key = GameKey::new("steam-10").unwrap();
+    assert!(asobia_launch_host::take_game_lock(&s.data, &key).is_err());
+    client.call::<InstallsCancel>(&job_ref(&repair)).unwrap();
+    heard.wait_state(&events, &repair, InstallPhase::Cancelled);
+
+    // A running download of another game is held the moment a launch starts.
+    let download = install(&client, &s.epic).unwrap().unwrap();
+    heard.until(&events, "the download runs", |h| {
+        h.state_of(&download) == Some(InstallPhase::Running)
+    });
+    launch(&client, "steam-10").unwrap();
+    heard.wait_state(&events, &download, InstallPhase::Held);
+    engine.release(EPIC_APP);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while listed(&client, "steam-10").state != PlayState::Running {
+        assert!(Instant::now() < deadline, "the game never ran");
+        thread::sleep(Duration::from_millis(20));
+    }
+    s.game.exit();
+    heard.wait_state(&events, &download, InstallPhase::Done);
+    stop(daemon);
+}
+
+#[test]
+fn an_uninstall_whose_files_go_is_not_stopped_and_its_game_not_launched() {
+    let s = setup("going");
+    let engine = own_steam_ten(&s);
+    engine.hold("10", 1);
+    let daemon = start(&s, &engine);
+    let (client, events) = connect(&s);
+    let mut heard = Heard::default();
+    let job = uninstall(&client, "steam-10", PreSnapshotPolicy::Skip)
+        .unwrap()
+        .unwrap();
+    heard.until(&events, "the files go", |h| {
+        h.jobs.iter().any(|j| j.job == job && j.files_going)
+    });
+    for result in [
+        client.call::<InstallsPause>(&job_ref(&job)),
+        client.call::<InstallsCancel>(&job_ref(&job)),
+    ] {
+        assert_eq!(error_kind(result), "install.files_going");
+    }
+    assert_eq!(error_kind(launch(&client, "steam-10")), "install.game_busy");
+    engine.release("10");
+    heard.wait_state(&events, &job, InstallPhase::Done);
+    assert_eq!(listed(&client, "steam-10").installed_by, None);
+    stop(daemon);
+}
+
+#[test]
+fn a_copy_of_the_saves_that_cannot_be_made_leaves_the_files_and_the_engine_alone() {
+    let s = setup("nocopy");
+    add_rules(&s, "steam-10", "Fake Ten", &["<base>/saves"]);
+    let engine = own_steam_ten(&s);
+    // A download on the same disk goes first, so the uninstall waits its turn.
+    engine.hold(EPIC_APP, 2);
+    let daemon = start(&s, &engine);
+    let (client, events) = connect(&s);
+    let mut heard = Heard::default();
+    let download = install(&client, &s.epic).unwrap().unwrap();
+    heard.until(&events, "the download runs", |h| {
+        h.state_of(&download) == Some(InstallPhase::Running)
+    });
+    let job = uninstall(&client, "steam-10", PreSnapshotPolicy::Required)
+        .unwrap()
+        .unwrap();
+    heard.wait_state(&events, &job, InstallPhase::Queued);
+    // Another program holds the game when the uninstall's turn comes: no copy can be made.
+    let key = GameKey::new("steam-10").unwrap();
+    let held = asobia_launch_host::take_game_lock(&s.data, &key).unwrap();
+    engine.release(EPIC_APP);
+    heard.wait_state(&events, &job, InstallPhase::Failed);
+    drop(held);
+    let failed = heard.jobs.iter().rev().find(|j| j.job == job).unwrap();
+    assert_eq!(
+        failed.error.as_ref().map(|e| e.kind.as_str()),
+        Some("saves.game_busy")
+    );
+    assert!(
+        engine.calls().iter().all(|c| c.verb != Verb::Uninstall),
+        "the engine never ran: {:?}",
+        engine.calls()
+    );
+    assert_eq!(
+        listed(&client, "steam-10").installed_by.as_deref(),
+        Some("fake")
+    );
+    stop(daemon);
+}
+
+#[test]
+fn a_queue_file_of_a_newer_asobia_is_kept_and_no_job_is_taken() {
+    let s = setup("newer");
+    let newer = r#"{"version":7,"owners":"not this version's shape"}"#;
+    write(&s.data.join("installs.json"), newer);
+    let engine = fake_engine();
+    let daemon = start(&s, &engine);
+    let (client, _events) = connect(&s);
+    assert_eq!(
+        error_kind(install(&client, &s.epic)),
+        "install.queue_unavailable"
+    );
+    stop(daemon);
+    assert_eq!(
+        std::fs::read_to_string(s.data.join("installs.json")).unwrap(),
+        newer
+    );
+    assert!(engine.calls().is_empty());
+}

@@ -350,7 +350,10 @@ Every failed call answers with this error object:
 - `data.retryable`: the same call may succeed if sent again later. It comes
   from the table below (one table in code, `asobia_rpc::error::codes`, and
   a test compares it with this one). Not retryable: fix the request or ask
-  the user.
+  the user. One exception: the `error` of a failed install job
+  (`InstallJob.error`) carries the retryable of the failure its engine or
+  the copy of the saves gave (an `install.no_space` may say yes: once room
+  is made, the same job works).
 - `data.params`: values for the translated message.
 - **Never an absolute path** in an error (or anywhere else in the
   protocol, except the local media locations `cover` and `trailer`, which
@@ -409,6 +412,8 @@ Every failed call answers with this error object:
 | 1604 | `install.cannot_write` | no | (1.15) a job failed: the folder cannot be written to |
 | 1605 | `install.unreachable` | yes | (1.15) a job failed: the store's servers did not answer |
 | 1606 | `install.failed` | yes | (1.15) a job failed for another reason of its engine |
+| 1607 | `install.files_going` | no | (1.15) `installs.pause`, `installs.cancel`: an uninstall whose files already go is not stopped; it ends by itself |
+| 1608 | `install.queue_unavailable` | no | (1.15) the queue's file of an earlier run could be neither read nor put aside, or a newer Asobia wrote it: no new job this run (its owner could not be kept) |
 | 2001 | `saves.unknown_snapshot` | no | no such snapshot of this game |
 | 2002 | `saves.plan_changed` | no | the files changed since the plan; plan again |
 | 2003 | `saves.nothing_to_undo` | no | no restore of this game that ran and can be taken back |
@@ -497,19 +502,19 @@ client does not know read as `unknown`.
 | `game.remove` (1.6, feature `game_actions`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_manual`, `add.not_saved`, `library.not_saved` |
 | `game.set_no_saves` (1.6, feature `game_actions`) | `{game: GameId, no_saves: bool}` | `{}` | `library.unknown_game`, `library.not_saved` |
 | `game.install` (1.1, feature `install`; 1.15: a job, feature `installs`) | `{game: GameId}` | `{job?: JobId}` (`{}` for Steam's own dialog and before 1.15) | `library.unknown_game`, `library.not_installable`, `library.store_unavailable`; 1.15: `install.game_busy`, `install.not_ours` |
-| `game.update` (1.15, feature `installs`) | `{game: GameId}` | `{job: JobId}` | `library.unknown_game`, `install.not_ours`, `install.game_busy` |
-| `game.repair` (1.15, feature `installs`) | `{game: GameId}` | `{job: JobId}` | `library.unknown_game`, `install.not_ours`, `install.game_busy` |
-| `game.uninstall` (1.15, feature `installs`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `library.unknown_game`, `install.not_ours`, `install.game_busy`, `saves.game_running`, `saves.unknown_paths`; the job's: the copy's `saves.*`, `launch.pre_snapshot_incomplete`, the engine's `install.*` |
+| `game.update` (1.15, feature `installs`) | `{game: GameId}` | `{job: JobId}` | `library.unknown_game`, `library.not_installable` (the engine that installed it is not there this run), `install.not_ours`, `install.game_busy`, `install.queue_unavailable`; the job's: `saves.game_running`, `saves.game_busy` (the game's launch lock is held while its files change), the engine's `install.*` |
+| `game.repair` (1.15, feature `installs`) | `{game: GameId}` | `{job: JobId}` | as `game.update` |
+| `game.uninstall` (1.15, feature `installs`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `rpc.invalid_params` (an unknown `pre_snapshot`), `library.unknown_game`, `library.not_installable`, `install.not_ours`, `install.game_busy`, `install.queue_unavailable`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths`, `saves.vault_unavailable`; the job's: the copy's `saves.*`, `launch.pre_snapshot_incomplete`, the engine's `install.*` |
 | `installs.list` (1.15, feature `installs`) | `{}` | `{jobs: InstallJob[], state_seq: u64}` | |
-| `installs.pause` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job` |
+| `installs.pause` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job`, `install.files_going` |
 | `installs.resume` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job` |
-| `installs.cancel` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job` |
+| `installs.cancel` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job`, `install.files_going` |
 | `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool, movie?: string, lang?: string, quality?: "480" \| "720" \| "1080", from_ms?: u32, release?: bool}` (1.9: `movie`, `lang`, feature `movies`; 1.10: `quality`, feature `trailer_quality`; 1.12: `from_ms`, `release`, feature `trailer_switch`) | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8, length_ms?: u32, quality?: string, start_ms?: u32}` (1.9: `length_ms`; 1.10: `quality`; 1.12: `start_ms`) | `library.unknown_game`, `net.unavailable`, `net.rate_limited`; with `movie` also `rpc.invalid_params` (an id that is not one of the game's movies, or a game with no Steam copy) |
 | `game.sessions` (1.7, feature `history`) | `{game: GameId, limit?: u32}` (default 200, at most 1000: more is clamped) | `{sessions: PlaySession[], count: u32, total_s: u64, longest_s: u64}` (newest first) | `library.unknown_game` |
 | `game.open_folder` (1.7, feature `open_folder`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installed`, `library.folder_missing`, `library.folder_refused`, `library.folder_not_opened` |
 | `game.about` (1.7, feature `about`) | `{game: GameId, lang?: string}` | `{about?: GameAbout, pending?: bool, screenshots?: ScreenshotRef[], movies?: MovieRef[]}` (1.8: the two lists, feature `media`; missing when empty) | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
 | `game.media` (1.8, feature `media`) | `{game: GameId, id: string, size: "thumb" \| "full", lang?: string, retry?: bool}` (1.9: `retry`, feature `movies`) | `{path: string}` (an absolute path of a JPEG, PNG or WebP file in the daemon's cache) | `library.unknown_game`, `rpc.invalid_params` (an id that is not one of the game's pictures, or a game with no store page: neither a Steam copy nor an Epic copy whose page is known), `net.unavailable`, `net.rate_limited` |
-| `game.launch` (1.4, feature `launch`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `library.unknown_game`, `launch.already_running`, `launch.not_launchable`, `launch.unknown_save_paths`, `launch.busy`; the job's: every `launch.*` (see "Launching") |
+| `game.launch` (1.4, feature `launch`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `library.unknown_game`, `launch.already_running`, `launch.not_launchable`, `launch.unknown_save_paths`, `launch.busy`, (1.15) `install.game_busy` (an update, a repair or an uninstall of the game is on its way, `params.job`); the job's: every `launch.*` (see "Launching") |
 | `saves.list` | `{game: GameId}` | `{snapshots: SnapshotSummary[], state_seq: u64}` (newest first) | `library.unknown_game` |
 | `saves.snapshot` (the daemon answers it from 1.6, feature `saves`) | `{game: GameId, label?: string}` (a label of at most 200 characters, no control characters) | `{job: JobId}` (the job's result: a copy of kind `manual`, or `null` when the files equal the newest copy) | `library.unknown_game`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths`, `rpc.invalid_params`; the job fails with (1.7) `saves.no_saves_found` when no save file is there, or `saves.scan_incomplete` when none was found but not every place could be looked at |
 | `saves.restore.plan` (the daemon answers it from 1.6) | `{game: GameId, snapshot: SnapshotId}` | `RestorePlan` (1.6 warnings: `saves.client_owned` (files in the store's own folder, left to its cloud), `saves.waiting_for_steam` (files of the game's Steam Cloud folder that would change, left as they are while Steam runs, see "Steam Cloud's folder" below), `saves.not_restored`, `saves.copy_incomplete`, each with `files`) | `library.unknown_game`, `saves.unknown_snapshot`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths`, `saves.scan_incomplete` |
@@ -1484,6 +1489,13 @@ still sends `later` for Epic.
 - One job runs per disk; the others are `queued`. While any game runs, every
   job is `held` and goes on by itself once no game runs (principle 5). A job the
   user paused (`installs.pause`) stays `paused` until `installs.resume`.
+- `game.launch` of a game with an update, a repair or an uninstall on its way
+  (in any state: its files may be half done) is `install.game_busy`; any other
+  launch holds every job at once. A job that changes a game's files holds the
+  game's launch lock while its engine runs.
+- Once an uninstall's files began to go (`files_going`), it is neither paused
+  nor cancelled (`install.files_going`) nor held for a game; a restart goes on
+  deleting, without a new copy of the saves.
 - A job that ran when the daemon stopped goes on at its next start, from the
   bytes it had; a paused one stays paused. Cancelling keeps what was downloaded
   for the next try (the engine's own files).
@@ -1772,6 +1784,7 @@ type InstallJob = {             // 1.15
   done_bytes: u64, total_bytes?: u64,
   rate_bps?: u64, eta_s?: u64, // measured while it runs
   error?: Error,               // only with "failed"
+  files_going?: true,          // an uninstall whose files already go: no pause, no cancel
 }
 ```
 

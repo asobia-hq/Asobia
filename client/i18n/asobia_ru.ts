@@ -1973,7 +1973,7 @@
         </message>
         <message id="install.state.downloading">
             <source>Downloading</source>
-            <translation>Качаю</translation>
+            <translation>Скачиваю</translation>
         </message>
         <message id="install.of">
             <source>%1 of %2</source>
@@ -1985,11 +1985,11 @@
         </message>
         <message id="install.cancelled_uninstall">
             <source>I didn't delete “%1”: it stays on the disk.</source>
-            <translation>Удаление «%1» отменено, игра осталась на диске.</translation>
+            <translation>Я не стал удалять «%1»: игра осталась на диске.</translation>
         </message>
         <message id="install.cancelled">
             <source>I stopped “%1”. What's downloaded stays for next time.</source>
-            <translation>Загрузка «%1» остановлена. Скачанное останется до следующего раза.</translation>
+            <translation>Я остановил загрузку «%1». Скачанное останется до следующего раза.</translation>
         </message>
         <message id="install.done.update">
             <source>“%1” is up to date.</source>
@@ -2036,12 +2036,12 @@
             <translation>Игра запущена. Закрой её и попробуй снова.</translation>
         </message>
         <message id="install.error.unknown_paths">
-            <source>I don't know where this game keeps its saves, so I didn't delete it.</source>
-            <translation>Не знаю, где сохранения этой игры, поэтому её не удаляю.</translation>
+            <source>I don't know where this game keeps its saves, so I didn't delete it. Delete it again to go without a copy.</source>
+            <translation>Я не знаю, где эта игра хранит сохранения, поэтому не стал её удалять. Удали её ещё раз, и я предложу обойтись без копии.</translation>
         </message>
         <message id="install.error.saves">
-            <source>I couldn't copy all the saves, so I left the game on the disk.</source>
-            <translation>Не получилось скопировать все сохранения, поэтому игра осталась на диске.</translation>
+            <source>I couldn't copy all the saves, so I left the game on the disk. Delete it again to go without a copy.</source>
+            <translation>Я не смог скопировать все сохранения, поэтому игра осталась на диске. Удали её ещё раз, и я предложу обойтись без копии.</translation>
         </message>
         <message id="shell.queued">
             <source>“%1” is in the downloads</source>
@@ -2098,6 +2098,38 @@
         <message id="downloads.title">
             <source>Downloads</source>
             <translation>Загрузки</translation>
+        </message>
+        <message id="shell.play_busy">
+            <source>I'm working on the files of “%1”: you can play once that's done.</source>
+            <translation>Я сейчас работаю с файлами «%1»: поиграть получится, когда закончу.</translation>
+        </message>
+        <message id="game.uninstall_confirm.body_partial">
+            <source>I can't copy some of its saves. I'll copy the ones I can, then delete the game's files. The copy stays in Asobia.</source>
+            <translation>Часть сохранений я скопировать не могу. Скопирую те, что получится, потом удалю файлы игры. Копия останется в Asobia.</translation>
+        </message>
+        <message id="game.uninstall_confirm.body_no_copy">
+            <source>Last time I couldn't copy its saves. If you delete it now, I won't make a copy: saves kept in the game's folder will be gone for good.</source>
+            <translation>В прошлый раз я не смог скопировать сохранения. Если удалить игру сейчас, копии не будет: сохранения в папке игры пропадут навсегда.</translation>
+        </message>
+        <message id="game.uninstall_confirm.delete_no_copy">
+            <source>Delete without a copy</source>
+            <translation>Удалить без копии</translation>
+        </message>
+        <message id="install.error.saves_busy">
+            <source>Something else is using this game right now, so I left it as it is. Try again in a bit.</source>
+            <translation>Этой игрой сейчас занято что-то другое, поэтому я её не трогал. Попробуй чуть позже.</translation>
+        </message>
+        <message id="install.error.vault">
+            <source>I can't reach the place where I keep copies of saves, so I left the game on the disk.</source>
+            <translation>Я не могу добраться до места, где храню копии сохранений, поэтому игра осталась на диске.</translation>
+        </message>
+        <message id="install.error.files_going">
+            <source>I'm already deleting the game's files, so I can't stop now. It won't take long.</source>
+            <translation>Я уже удаляю файлы игры, остановиться не получится. Это ненадолго.</translation>
+        </message>
+        <message id="install.error.queue_unavailable">
+            <source>I can't read my list of downloads right now, so I'm not taking new ones. Restart Asobia, or update it if you went back to an older version.</source>
+            <translation>Сейчас я не могу прочитать свой список загрузок, поэтому новые не беру. Перезапусти Asobia или обнови её, если сейчас стоит более старая версия.</translation>
         </message>
     </context>
 </TS>

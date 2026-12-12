@@ -1997,12 +1997,12 @@
             <translation>游戏正在运行。请先关掉它，再试一次。</translation>
         </message>
         <message id="install.error.unknown_paths">
-            <source>I don't know where this game keeps its saves, so I didn't delete it.</source>
-            <translation>我不知道这款游戏的存档放在哪，所以没有删除它。</translation>
+            <source>I don't know where this game keeps its saves, so I didn't delete it. Delete it again to go without a copy.</source>
+            <translation>我不知道这个游戏把存档放在哪里，所以没有删除它。再删除一次即可不留副本删除。</translation>
         </message>
         <message id="install.error.saves">
-            <source>I couldn't copy all the saves, so I left the game on the disk.</source>
-            <translation>没能备份全部存档，所以游戏还留在磁盘上。</translation>
+            <source>I couldn't copy all the saves, so I left the game on the disk. Delete it again to go without a copy.</source>
+            <translation>我没能复制全部存档，所以游戏还留在磁盘上。再删除一次即可不留副本删除。</translation>
         </message>
         <message id="shell.queued">
             <source>“%1” is in the downloads</source>
@@ -2059,6 +2059,38 @@
         <message id="downloads.title">
             <source>Downloads</source>
             <translation>下载</translation>
+        </message>
+        <message id="shell.play_busy">
+            <source>I'm working on the files of “%1”: you can play once that's done.</source>
+            <translation>我正在处理“%1”的文件：处理完就可以玩了。</translation>
+        </message>
+        <message id="game.uninstall_confirm.body_partial">
+            <source>I can't copy some of its saves. I'll copy the ones I can, then delete the game's files. The copy stays in Asobia.</source>
+            <translation>它的部分存档我没法复制。我会先复制能复制的，再删除游戏文件。副本会留在 Asobia 里。</translation>
+        </message>
+        <message id="game.uninstall_confirm.body_no_copy">
+            <source>Last time I couldn't copy its saves. If you delete it now, I won't make a copy: saves kept in the game's folder will be gone for good.</source>
+            <translation>上次我没能复制它的存档。如果现在删除，我不会做副本：放在游戏文件夹里的存档会永久消失。</translation>
+        </message>
+        <message id="game.uninstall_confirm.delete_no_copy">
+            <source>Delete without a copy</source>
+            <translation>不留副本直接删除</translation>
+        </message>
+        <message id="install.error.saves_busy">
+            <source>Something else is using this game right now, so I left it as it is. Try again in a bit.</source>
+            <translation>现在有别的程序在用这个游戏，所以我没有动它。稍后再试。</translation>
+        </message>
+        <message id="install.error.vault">
+            <source>I can't reach the place where I keep copies of saves, so I left the game on the disk.</source>
+            <translation>我无法访问存放存档副本的位置，所以游戏还留在磁盘上。</translation>
+        </message>
+        <message id="install.error.files_going">
+            <source>I'm already deleting the game's files, so I can't stop now. It won't take long.</source>
+            <translation>我已经在删除游戏文件了，现在停不下来。很快就好。</translation>
+        </message>
+        <message id="install.error.queue_unavailable">
+            <source>I can't read my list of downloads right now, so I'm not taking new ones. Restart Asobia, or update it if you went back to an older version.</source>
+            <translation>我现在读不了自己的下载列表，所以暂时不接新的下载。请重启 Asobia；如果你换回了旧版本，请更新它。</translation>
         </message>
     </context>
 </TS>

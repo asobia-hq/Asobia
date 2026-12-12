@@ -2015,12 +2015,12 @@
             <translation>O jogo está rodando. Feche-o primeiro e tente de novo.</translation>
         </message>
         <message id="install.error.unknown_paths">
-            <source>I don't know where this game keeps its saves, so I didn't delete it.</source>
-            <translation>Não sei onde este jogo guarda os saves, então não apaguei.</translation>
+            <source>I don't know where this game keeps its saves, so I didn't delete it. Delete it again to go without a copy.</source>
+            <translation>Não sei onde este jogo guarda os saves, então não apaguei. Apague de novo para fazer sem cópia.</translation>
         </message>
         <message id="install.error.saves">
-            <source>I couldn't copy all the saves, so I left the game on the disk.</source>
-            <translation>Não consegui copiar todos os saves, então deixei o jogo no disco.</translation>
+            <source>I couldn't copy all the saves, so I left the game on the disk. Delete it again to go without a copy.</source>
+            <translation>Não consegui copiar todos os saves, então deixei o jogo no disco. Apague de novo para fazer sem cópia.</translation>
         </message>
         <message id="shell.queued">
             <source>“%1” is in the downloads</source>
@@ -2077,6 +2077,38 @@
         <message id="downloads.title">
             <source>Downloads</source>
             <translation>Downloads</translation>
+        </message>
+        <message id="shell.play_busy">
+            <source>I'm working on the files of “%1”: you can play once that's done.</source>
+            <translation>Estou mexendo nos arquivos de “%1”: você pode jogar quando eu terminar.</translation>
+        </message>
+        <message id="game.uninstall_confirm.body_partial">
+            <source>I can't copy some of its saves. I'll copy the ones I can, then delete the game's files. The copy stays in Asobia.</source>
+            <translation>Não consigo copiar alguns dos saves. Vou copiar os que der e depois apagar os arquivos do jogo. A cópia fica no Asobia.</translation>
+        </message>
+        <message id="game.uninstall_confirm.body_no_copy">
+            <source>Last time I couldn't copy its saves. If you delete it now, I won't make a copy: saves kept in the game's folder will be gone for good.</source>
+            <translation>Da última vez não consegui copiar os saves. Se você apagar agora, não vou fazer cópia: os saves guardados na pasta do jogo vão sumir de vez.</translation>
+        </message>
+        <message id="game.uninstall_confirm.delete_no_copy">
+            <source>Delete without a copy</source>
+            <translation>Apagar sem cópia</translation>
+        </message>
+        <message id="install.error.saves_busy">
+            <source>Something else is using this game right now, so I left it as it is. Try again in a bit.</source>
+            <translation>Outra coisa está usando este jogo agora, então deixei tudo como estava. Tente de novo daqui a pouco.</translation>
+        </message>
+        <message id="install.error.vault">
+            <source>I can't reach the place where I keep copies of saves, so I left the game on the disk.</source>
+            <translation>Não consigo chegar ao lugar onde guardo as cópias dos saves, então deixei o jogo no disco.</translation>
+        </message>
+        <message id="install.error.files_going">
+            <source>I'm already deleting the game's files, so I can't stop now. It won't take long.</source>
+            <translation>Já estou apagando os arquivos do jogo, então não dá para parar agora. Não vai demorar.</translation>
+        </message>
+        <message id="install.error.queue_unavailable">
+            <source>I can't read my list of downloads right now, so I'm not taking new ones. Restart Asobia, or update it if you went back to an older version.</source>
+            <translation>Não consigo ler minha lista de downloads agora, então não estou aceitando novos. Reinicie o Asobia, ou atualize se você voltou para uma versão mais antiga.</translation>
         </message>
     </context>
 </TS>

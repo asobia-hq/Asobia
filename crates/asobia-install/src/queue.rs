@@ -6,18 +6,21 @@
 //! - **Q1** at most one job per game is active (queued, running, paused or held);
 //! - **Q2** at most `per_disk` jobs run on one disk (a job that was asked to stop still
 //!   runs until its engine returns);
-//! - **Q3** nothing starts while a game runs, and every running job is asked to stop;
-//!   a job held for a game goes on by itself once no game runs, a job the user paused
-//!   does not;
+//! - **Q3** nothing starts while a game runs, and every running job is asked to stop
+//!   (but an uninstall whose files already go: it ends by itself); a job held for a
+//!   game goes on by itself once no game runs, a job the user paused does not;
 //! - **Q4** an update, a repair or an uninstall goes only to the engine that installed
 //!   the game (its owner); a game no engine of Asobia installed is not touched;
 //! - **Q5** a finished install records its engine as the owner, a finished uninstall
 //!   forgets it; a failed or cancelled job changes no owner;
 //! - **Q6** after a restart a job that ran or waited goes on from the bytes it had, a
 //!   paused one stays paused, and a finished one is gone;
-//! - **Q7** jobs of one disk start in the order they came.
+//! - **Q7** jobs of one disk start in the order they came;
+//! - **Q8** once an uninstall's files began to go it is neither paused nor cancelled,
+//!   and after a restart it goes on deleting without a new copy of the saves (a copy of a
+//!   half-deleted folder would pass for the newest one).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -159,12 +162,35 @@ pub struct Job {
     /// Bytes a second, measured while it runs; never saved.
     #[serde(skip)]
     pub rate_bps: Option<u64>,
+    /// An uninstall whose files began to go (its engine was started): it can no longer be
+    /// paused or cancelled, and a restart goes on deleting without a new copy (Q8). Saved.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub files_going: bool,
+    /// Something asked the running job to stop since it started (even if taken back): an
+    /// engine that stops without any ask failed. Never saved.
+    #[serde(skip)]
+    pub stop_asked: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 impl Job {
     /// Queued, running, paused or held.
     pub fn is_active(&self) -> bool {
         !self.phase.is_final()
+    }
+
+    /// Whether the user may still pause or cancel it (Q8).
+    pub fn stoppable(&self) -> bool {
+        self.is_active() && !self.files_going
+    }
+
+    /// Asks the running job to stop.
+    fn ask(&mut self, stop: Stop) {
+        self.stopping = Some(stop);
+        self.stop_asked = true;
     }
 
     /// Seconds left at the measured rate, when both are known.
@@ -215,9 +241,14 @@ pub enum Refused {
     NotOurs,
 }
 
-/// A job that is over (or unknown) cannot be paused, resumed or cancelled.
+/// Why a job cannot be paused, resumed or cancelled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NotActive;
+pub enum NotStoppable {
+    /// It is over, or unknown.
+    NotActive,
+    /// An uninstall whose files already go (Q8): it ends by itself.
+    FilesGoing,
+}
 
 /// How a running job ended.
 #[derive(Debug, Clone, PartialEq)]
@@ -275,20 +306,47 @@ impl Queue {
     }
 
     /// The queue of the last run (Q6): jobs that ran or waited go on from their bytes, a
-    /// paused one stays paused, finished ones are gone.
+    /// paused one stays paused, finished ones are gone. The file is checked again by the
+    /// rules of [`Queue::add`] (Q1, Q4): a job it should never have held is left out.
     pub fn restore(saved: Saved, per_disk: usize) -> Self {
         let mut queue = Self::new(per_disk);
-        let mut seen_games = Vec::new();
+        // One owner per game, the last one written winning (as `set_owner` does), without
+        // a pass over the list per owner: a large file must not stall the start.
+        let mut owner_at: HashMap<String, usize> = HashMap::new();
+        for owner in saved.owners {
+            match owner_at.get(&owner.game) {
+                Some(&i) => queue.owners[i] = owner,
+                None => {
+                    owner_at.insert(owner.game.clone(), queue.owners.len());
+                    queue.owners.push(owner);
+                }
+            }
+        }
+        let mut seen_games = HashSet::new();
         for mut job in saved.jobs {
             // A file with two jobs for one game (written by hand): the first stays (Q1).
             if job.phase.is_final() || seen_games.contains(&job.game) {
                 continue;
             }
-            seen_games.push(job.game.clone());
+            // Q4 again: only the owner's engine updates, repairs or removes a game, and
+            // with the owner's own target; nobody installs over another engine's game.
+            let owner = owner_at.get(&job.game).map(|&i| &queue.owners[i]);
+            let allowed = match job.verb {
+                Verb::Install => owner.is_none_or(|o| o.engine == job.engine),
+                Verb::Update | Verb::Repair | Verb::Uninstall => {
+                    owner.is_some_and(|o| o.engine == job.engine && o.target == job.target)
+                }
+            };
+            if !allowed {
+                continue;
+            }
+            seen_games.insert(job.game.clone());
             if matches!(job.phase, Phase::Running | Phase::Held) {
                 job.phase = Phase::Queued;
             }
+            job.files_going &= job.verb == Verb::Uninstall;
             job.stopping = None;
+            job.stop_asked = false;
             job.stage = Stage::default();
             job.rate_bps = None;
             job.failure = None;
@@ -296,9 +354,6 @@ impl Queue {
             queue.jobs.push(job);
         }
         queue.jobs.sort_by_key(|j| j.order);
-        for owner in saved.owners {
-            queue.set_owner(owner);
-        }
         queue
     }
 
@@ -401,20 +456,21 @@ impl Queue {
             stopping: None,
             stage: Stage::default(),
             rate_bps: None,
+            files_going: false,
+            stop_asked: false,
         });
         self.next_order = self.next_order.saturating_add(1);
         Ok(Added::New(id))
     }
 
     /// The user pauses a job: one that waits stops waiting for its turn, one that runs is
-    /// asked to stop. Pausing a paused job changes nothing.
-    pub fn pause(&mut self, id: &JobId) -> Result<(), NotActive> {
-        let job = self.active_mut(id)?;
+    /// asked to stop. Pausing a paused job changes nothing. An uninstall whose files go
+    /// is not paused (Q8).
+    pub fn pause(&mut self, id: &JobId) -> Result<(), NotStoppable> {
+        let job = self.stoppable_mut(id)?;
         match job.phase {
             Phase::Queued | Phase::Held => job.phase = Phase::Paused,
-            Phase::Running if job.stopping != Some(Stop::Cancel) => {
-                job.stopping = Some(Stop::Pause);
-            }
+            Phase::Running if job.stopping != Some(Stop::Cancel) => job.ask(Stop::Pause),
             _ => {}
         }
         Ok(())
@@ -422,7 +478,7 @@ impl Queue {
 
     /// The user lets a paused job go on: it waits for its turn (or for the game that runs).
     /// A running job that was asked to pause and did not yet goes on.
-    pub fn resume(&mut self, id: &JobId) -> Result<(), NotActive> {
+    pub fn resume(&mut self, id: &JobId) -> Result<(), NotStoppable> {
         let playing = self.playing;
         let job = self.active_mut(id)?;
         match job.phase {
@@ -438,16 +494,29 @@ impl Queue {
     }
 
     /// The user cancels a job: one that waits ends at once, one that runs is asked to stop
-    /// and ends when its engine returns. What it downloaded is the engine's to keep.
-    pub fn cancel(&mut self, id: &JobId) -> Result<(), NotActive> {
-        let job = self.active_mut(id)?;
+    /// and ends when its engine returns. What it downloaded is the engine's to keep. An
+    /// uninstall whose files go is not cancelled (Q8): "it stays on the disk" would be
+    /// false.
+    pub fn cancel(&mut self, id: &JobId) -> Result<(), NotStoppable> {
+        let job = self.stoppable_mut(id)?;
         if job.phase == Phase::Running {
-            job.stopping = Some(Stop::Cancel);
+            job.ask(Stop::Cancel);
         } else {
             job.phase = Phase::Cancelled;
         }
         self.trim();
         Ok(())
+    }
+
+    /// A launch of `game` starts (Q3, and no game starts on files that change): refused
+    /// while the game has an update, a repair or an uninstall on its way (any state, even
+    /// queued or paused: its files may be half done), else every job is held at once, as
+    /// [`Queue::set_playing`] does. Returns the job in the way, or the jobs that changed.
+    pub fn launch_starts(&mut self, game: &str) -> Result<Vec<JobId>, JobId> {
+        if let Some(job) = self.active_of(game).filter(|j| j.verb != Verb::Install) {
+            return Err(job.id.clone());
+        }
+        Ok(self.set_playing(true))
     }
 
     /// A game started or every game ended (Q3). Returns the jobs that changed.
@@ -461,7 +530,8 @@ impl Queue {
             let before = (job.phase, job.stopping);
             match (playing, job.phase, job.stopping) {
                 (true, Phase::Queued, _) => job.phase = Phase::Held,
-                (true, Phase::Running, None) => job.stopping = Some(Stop::Hold),
+                // Q8: files that go are not left half gone for a game.
+                (true, Phase::Running, None) if !job.files_going => job.ask(Stop::Hold),
                 (false, Phase::Held, _) => job.phase = Phase::Queued,
                 (false, Phase::Running, Some(Stop::Hold)) => job.stopping = None,
                 _ => {}
@@ -479,7 +549,7 @@ impl Queue {
         self.closed = true;
         for job in &mut self.jobs {
             if job.phase == Phase::Running && matches!(job.stopping, None | Some(Stop::Hold)) {
-                job.stopping = Some(Stop::Shutdown);
+                job.ask(Stop::Shutdown);
             }
         }
     }
@@ -507,8 +577,13 @@ impl Queue {
             *running += 1;
             job.phase = Phase::Running;
             job.stopping = None;
-            // An uninstall starts with the copy of the saves, unless the user said none.
-            job.stage = if job.verb == Verb::Uninstall && job.saves_copy != SavesCopy::Skip {
+            job.stop_asked = false;
+            // An uninstall starts with the copy of the saves, unless the user said none or
+            // its files already began to go (Q8).
+            job.stage = if job.verb == Verb::Uninstall
+                && job.saves_copy != SavesCopy::Skip
+                && !job.files_going
+            {
                 Stage::Saves
             } else {
                 Stage::Work
@@ -519,7 +594,10 @@ impl Queue {
         started
     }
 
-    /// The engine's word on how far a running job is. Bytes never go back while it runs.
+    /// The engine's word on how far a running job is, as it says it (never past the
+    /// total). An engine that cannot go on from `Work::resume_from` starts over and says
+    /// so here, so the bytes may go back after a pause or a restart: they are the bytes
+    /// that are really there.
     pub fn progress(&mut self, id: &JobId, done: u64, total: Option<u64>) {
         if let Some(job) = self.running_mut(id) {
             job.total_bytes = total.or(job.total_bytes);
@@ -530,10 +608,22 @@ impl Queue {
         }
     }
 
-    pub fn set_stage(&mut self, id: &JobId, stage: Stage) {
-        if let Some(job) = self.running_mut(id) {
-            job.stage = stage;
+    /// The running job's engine is about to start: its stage becomes `work`, and an
+    /// uninstall's files begin to go (Q8). False, with nothing changed, when it was asked
+    /// to stop meanwhile (paused or cancelled while the saves were copied): the engine
+    /// then never starts. One step, so no pause slips in between the check and the start.
+    pub fn begin_work(&mut self, id: &JobId) -> bool {
+        let Some(job) = self.running_mut(id) else {
+            return false;
+        };
+        if job.stopping.is_some() {
+            return false;
         }
+        job.stage = Stage::Work;
+        if job.verb == Verb::Uninstall {
+            job.files_going = true;
+        }
+        true
     }
 
     pub fn set_rate(&mut self, id: &JobId, rate_bps: Option<u64>) {
@@ -575,7 +665,15 @@ impl Queue {
                     Some(Stop::Pause) => Phase::Paused,
                     Some(Stop::Cancel) => Phase::Cancelled,
                     Some(Stop::Hold) if playing => Phase::Held,
-                    Some(Stop::Hold | Stop::Shutdown) | None => Phase::Queued,
+                    Some(Stop::Hold | Stop::Shutdown) => Phase::Queued,
+                    // A hold taken back before the engine returned: it goes on.
+                    None if job.stop_asked => Phase::Queued,
+                    // Nobody asked: the engine is wrong. Queued again it would start again
+                    // at once, and again, so it fails (the user may try again).
+                    None => {
+                        job.failure = Some(Failure::new(crate::kinds::FAILED, true));
+                        Phase::Failed
+                    }
                 };
             }
             End::Failed(failure) => {
@@ -600,22 +698,25 @@ impl Queue {
 
     // ----- inside -------------------------------------------------------------
 
-    fn active_mut(&mut self, id: &JobId) -> Result<&mut Job, NotActive> {
+    fn active_mut(&mut self, id: &JobId) -> Result<&mut Job, NotStoppable> {
         self.jobs
             .iter_mut()
             .find(|j| &j.id == id && j.is_active())
-            .ok_or(NotActive)
+            .ok_or(NotStoppable::NotActive)
+    }
+
+    fn stoppable_mut(&mut self, id: &JobId) -> Result<&mut Job, NotStoppable> {
+        let job = self.active_mut(id)?;
+        if job.files_going {
+            return Err(NotStoppable::FilesGoing);
+        }
+        Ok(job)
     }
 
     fn running_mut(&mut self, id: &JobId) -> Option<&mut Job> {
         self.jobs
             .iter_mut()
             .find(|j| &j.id == id && j.phase == Phase::Running)
-    }
-
-    fn set_owner(&mut self, owner: Installation) {
-        self.owners.retain(|o| o.game != owner.game);
-        self.owners.push(owner);
     }
 
     /// Only the newest finished jobs stay listed.

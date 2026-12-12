@@ -8,13 +8,14 @@
 //! pretends to copy the saves for a moment, then removes the game. Zephyr Vale stays
 //! without Download, as a daemon with no engine for it shows it (protocol 1.14).
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
 use asobia_install::{
-    Added, Failure, FakeEngine, FakeGame, Guard, Hooks, InstallEngine, Job, Phase, Queue, Refused,
-    Request, Saved, SavesCopy, Scheduler, Sink, Stage, Target, Timing, Verb, kinds,
+    Added, Failure, FakeEngine, FakeGame, Guard, Hooks, InstallEngine, Job, NotStoppable, Phase,
+    Queue, Refused, Request, Saved, SavesCopy, Scheduler, Sink, Stage, Target, Timing, Verb, kinds,
 };
 use asobia_rpc::error::codes;
 use asobia_rpc::methods::GameId;
@@ -52,6 +53,8 @@ fn tick() -> Duration {
 pub struct FakeInstalls {
     scheduler: Scheduler,
     events: Arc<OnceLock<EventBus>>,
+    /// Installs and uninstalls that ended done: the listing's version moves with them.
+    changes: Arc<AtomicU64>,
 }
 
 impl FakeInstalls {
@@ -72,8 +75,10 @@ impl FakeInstalls {
                     fail: None,
                 },
             );
+        let changes = Arc::new(AtomicU64::new(0));
         let sink = Arc::new(BusSink {
             events: Arc::clone(&events),
+            changes: Arc::clone(&changes),
         });
         let scheduler = Scheduler::new(
             Queue::new(1),
@@ -82,7 +87,11 @@ impl FakeInstalls {
             sink,
             Timing::default(),
         );
-        Arc::new(Self { scheduler, events })
+        Arc::new(Self {
+            scheduler,
+            events,
+            changes,
+        })
     }
 
     pub fn set_events(&self, events: EventBus) {
@@ -105,13 +114,10 @@ impl FakeInstalls {
     }
 
     /// How many times the games changed (an install or an uninstall ended): the listing's
-    /// version moves with it.
+    /// version moves with it. Counted as they end, not from the jobs listed (only the
+    /// last few stay listed, so that count would stop moving).
     pub fn revision(&self) -> u64 {
-        self.scheduler
-            .jobs()
-            .iter()
-            .filter(|j| j.phase == Phase::Done && matches!(j.verb, Verb::Install | Verb::Uninstall))
-            .count() as u64
+        self.changes.load(Ordering::Acquire)
     }
 
     /// `game.install` of a game the fake engine downloads.
@@ -170,7 +176,10 @@ impl FakeInstalls {
             "resume" => self.scheduler.resume(&id),
             _ => self.scheduler.cancel(&id),
         }
-        .map_err(|_| RpcError::new(codes::UNKNOWN_JOB))
+        .map_err(|e| match e {
+            NotStoppable::NotActive => RpcError::new(codes::UNKNOWN_JOB),
+            NotStoppable::FilesGoing => RpcError::new(codes::INSTALL_FILES_GOING),
+        })
     }
 
     fn submit(
@@ -237,10 +246,15 @@ impl Hooks for FakeHooks {
 
 struct BusSink {
     events: Arc<OnceLock<EventBus>>,
+    changes: Arc<AtomicU64>,
 }
 
 impl Sink for BusSink {
     fn changed(&self, job: &Job) {
+        // Counted before the news goes out: a window that lists on it sees the new version.
+        if job.phase == Phase::Done && matches!(job.verb, Verb::Install | Verb::Uninstall) {
+            self.changes.fetch_add(1, Ordering::AcqRel);
+        }
         let Some(bus) = self.events.get() else {
             return;
         };
@@ -288,6 +302,7 @@ fn wire(job: &Job) -> InstallJob {
                 .unwrap_or(codes::INSTALL_FAILED);
             RpcError::new(code)
         }),
+        files_going: job.files_going && job.is_active(),
     }
 }
 
@@ -331,5 +346,37 @@ mod tests {
             failed.and_then(|j| j.error).map(|e| e.kind),
             Some("install.unreachable".to_owned())
         );
+    }
+
+    #[test]
+    fn the_listing_version_keeps_moving_past_the_jobs_it_lists() {
+        let installs = FakeInstalls::with_tick(Duration::from_millis(1));
+        let games = crate::fake_daemon::fake_games();
+        let zinnia = games.iter().find(|g| g.id.0 == ZINNIA_ID).cloned().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let rounds = asobia_install::Queue::KEEP_FINISHED as u64 + 2;
+        for round in 1..=rounds {
+            let mut game = zinnia.clone();
+            installs.apply(std::slice::from_mut(&mut game));
+            let job = if game.installed {
+                let params = UninstallParams {
+                    game: game.id.clone(),
+                    pre_snapshot: PreSnapshotPolicy::Skip,
+                };
+                installs.uninstall(&game, &params)
+            } else {
+                installs.install(&game)
+            };
+            let job = asobia_install::JobId(job.unwrap().job.unwrap().0);
+            while installs
+                .scheduler
+                .job(&job)
+                .is_none_or(|j| j.phase != Phase::Done)
+            {
+                assert!(std::time::Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(installs.revision(), round);
+        }
     }
 }

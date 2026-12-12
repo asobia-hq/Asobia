@@ -25,7 +25,9 @@ game.install {game} -> a Steam copy? Steam's own dialog, {}
                     -> a copy that is not installed, of a store an engine serves: a job, {job}
 game.update / game.repair / game.uninstall -> only the engine that installed the game
 scheduler: one job per disk at a time; nothing while a game runs
-job thread: (uninstall) the copy of the saves, the game's launch lock held -> the engine
+job thread: the game's launch lock (update, repair, uninstall), first the copy of the saves
+            before an uninstall -> the engine, the lock held until it returned
+game.launch of a game with an update, a repair or an uninstall on its way: install.game_busy
 news: install.changed (the whole job), library.changed when a job ended done
 installs.json in the data folder: the active jobs and who installed which game
 ```
@@ -65,7 +67,9 @@ engine (`scheduler/tests.rs`), the daemon's over the protocol
 - **Q3** Nothing starts while a game runs, and every running job is asked to
   stop: all are `held`, and go on by themselves once no game runs (goal 5: the
   launcher never matters more than the game). A job the user paused stays
-  paused.
+  paused. A launch holds them at once (the launch asks the queue before it
+  takes its slot), not when the watch looks next. The one job not asked to
+  stop is an uninstall whose files already go (Q8).
 - **Q4** An update, a repair or an uninstall goes only to the engine that
   installed the game (its **owner**). A game its store's own launcher
   installed, or that another engine installed, is `install.not_ours`: Asobia
@@ -75,6 +79,27 @@ engine (`scheduler/tests.rs`), the daemon's over the protocol
 - **Q6** After a restart a job that ran or waited goes on from the bytes it had
   (`Work::resume_from`), a paused one stays paused, a finished one is gone.
 - **Q7** Jobs of one disk start in the order they came.
+- **Q8** Once an uninstall's files began to go (its engine started:
+  `files_going`, kept in the file before the engine starts), it is neither
+  paused nor cancelled (`install.files_going`) nor held for a game: "it stays on
+  the disk" would be false, and half a game must not wait for anything. After a
+  restart it goes on deleting, without a new copy of the saves (a copy of a
+  half-deleted folder would pass for the newest one).
+
+Beside the queue, two rules keep a game off files that change:
+
+- **A launch** of a game with an update, a repair or an uninstall on its way,
+  in any state (queued, running, paused, held: its files may be half done), is
+  `install.game_busy` with the job (`params.job`). A download of a game is no
+  reason: the game has no installed copy of that store.
+- **A job that changes an installed game's files** (an update, a repair, an
+  uninstall) holds the game's launch lock while its engine runs, so no other
+  program (the CLI) starts it either. A lock that is taken ends the job
+  `saves.game_busy` (retryable) or `saves.game_running`.
+
+An engine that returns "stopped" when nobody asked it to stop ends its job
+`install.failed` (retryable): queued again it would start again at once, and
+again.
 
 ## Owners (`installed_by`)
 
@@ -84,8 +109,13 @@ version 1). It is not in the store's base on purpose: the base is an index
 that may be deleted and built again (`store.md`), and who owns an installation
 must survive that. The file is written whole after every change (a draft,
 synced, renamed over). A file that cannot be read is put aside as
-`installs.json.bad`, never deleted; one that can be neither read nor put aside
-is not written over during that run, so its owners stay for the next start.
+`installs.json.bad` (then `.bad.2` and on: one put aside earlier is never
+written over), never deleted. One that can be neither read nor put aside, and
+one a newer Asobia wrote (after going back to an older version), is not written
+over during that run, so its owners stay for the next start; the daemon then
+takes no new job (`install.queue_unavailable`), since the owner of what it
+installed could not be kept. A file read back is checked again by the queue's
+rules: a job the owner rule (Q4) would refuse is left out.
 
 `GameSummary.installed_by` names the engine (`ipc.md`); the window offers
 "Check files" and "Delete from disk" only for such a game.
@@ -136,13 +166,19 @@ Then a job:
    launch lock is held from here until the files are gone, so nobody starts the
    game meanwhile. A copy that fails, or misses files while `required`, ends
    the job `failed` with the copy's error, and **the files stay**. No save file
-   anywhere is no error (nothing to keep).
-2. `stage: work`: the engine removes the files.
+   anywhere is no error (nothing to keep). Paused or cancelled here, the engine
+   never starts.
+2. `stage: work`: the engine removes the files. From here on the job runs to
+   its end (Q8).
 
 The window asks before it calls (`Delete “X” from the disk?`) and says what
-happens to the saves: a copy first; none when nobody knows where they are (it
-then sends `pre_snapshot: skip`, because the user said yes to exactly that);
-none needed for a game that keeps no saves.
+happens to the saves, sending the copy that matches what it said: a copy first
+(`required`); the ones that can be copied when some can't (`partial`,
+`needs_confirm`: `allow_incomplete`); none when nobody knows where they are or
+the game keeps none (`unknown_paths`, `off`, `online`: `skip`, because the user
+said yes to exactly that). After a deletion stopped at the copy of the saves,
+the snackbar says so, and the next "Delete from disk" of that game asks to go
+without a copy ("Delete without a copy", `skip`).
 
 ## The window
 
@@ -153,11 +189,19 @@ none needed for a game that keeps no saves.
   queue", "Paused", "Paused while you play", "Copying the saves first") and
   shows a thin bar on its cover.
 - **The game page** shows the job where Play is: what happens, the bar, "1.2 GB
-  of 3.4 GB · 18 MB/s · 12 min left", a pause (or go on) and a cancel button.
+  of 3.4 GB · 18 MB/s · 12 min left" (with no size yet, the bytes so far), a
+  pause (or go on) and a cancel button. Pressed, they wait (off) until the job's
+  state moves; an uninstall whose files go has none.
+- **Play** of a game with an update, a check or a deletion on its way says why
+  it waits and opens the downloads list, wherever it is pressed (page, its top
+  bar, Enter, the card, Ctrl+Enter, the rail's Continue).
 - **The downloads button** sits at the bottom trailing corner while any job is
   on its way ("Downloading · 34%" for one, "Downloads · 3" for more). It opens
   a compact list with one row per job and the same two buttons; Esc closes it
-  and gives the focus back to the button. It goes when the queue is empty.
+  and gives the focus back to the button. A row belongs to its job: when an
+  earlier job ends, the focus stays on its job. It goes when the queue is
+  empty (the focus, if it was there, goes back to the page), and while it shows
+  the pages keep room for it at their bottom.
 - **The end** of a job is told once in the snackbar: downloaded, up to date,
   files in order, off the disk, stopped (what's downloaded stays), or why it
   did not work, in the window's words (`Format.installError`).
@@ -167,8 +211,10 @@ none needed for a game that keeps no saves.
 Every string is in the nine translations (drafts but English and Russian).
 The smoke test walks it against the fake daemon (`client/qml/SmokeInstalls.qml`):
 queue, card, list, Esc, pause and go on from the page, done, a failed check of
-files, the question before a deletion and the copy of the saves first, a
-cancelled download.
+files, the question before a deletion and the copy of the saves first, Play
+refused while the deletion is on its way, no pause or cancel once its files go,
+a cancelled download. Not walked: two jobs at once, a job held for a game, a
+failed listing, a restart of the daemon mid-job.
 
 ## Not yet
 
@@ -181,3 +227,10 @@ cancelled download.
   forbidden folders, Windows components a game needs, `update_available`.
 - The network switch (D11): no job while it is off, with its own words.
 - More than one job per disk as a setting.
+- Owners lost with a file that cannot be read: a game Asobia installed then
+  reads as `install.not_ours`. The real engine keeps its own list of what it
+  installed (legendary's); with it the owners are found again.
+- A failed job is told once in the snackbar, then only the last 8 ended jobs
+  of `installs.list` know it; the window shows none of them (how to show them
+  is the author's call).
+- The queue's file is written (and synced) under the queue's lock.

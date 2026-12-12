@@ -91,8 +91,8 @@ Window {
     property bool entranceOpen: true
     readonly property alias grid: libraryPage.grid
     readonly property alias snackbar: snackbar
-    // The room the pages keep free at their bottom while the snackbar shows (it comes and goes
-    // on a spring): the message, its margin and a spacer above it.
+    // The room the pages keep free at their bottom while the snackbar or the downloads button
+    // shows (it comes and goes on a spring): the message, its margin and a spacer above it.
     readonly property real snackbarRoom: Math.max(0, snackRoom.value)
     readonly property alias gamePage: detail
     readonly property Item libraryView: libraryPage
@@ -226,16 +226,26 @@ Window {
             else if (job !== "")
                 //% "“%1” is in the downloads"
                 app.notify(qsTrId("shell.queued").arg(name), "download")
+            else
+                // No job: the store's own download opened (Steam's dialog, also for a game
+                // shown from another store that has a Steam copy too).
+                //% "Opening the download of “%1” in its store"
+                app.notify(qsTrId("shell.installing").arg(name), "download")
         }
         // "Delete from disk" or "Check files" was refused at once; once taken, the job's news
         // come as installJobs.
         onInstallActed: (id, verb, errorKind) => {
-            if (errorKind !== "")
-                app.notify(Format.installError(errorKind, appBackend.gameName(id)), "info")
+            if (errorKind === "")
+                return
+            if (verb === "uninstall" && Format.uninstallCopyFailed(errorKind))
+                app.uninstallCopyFailed(id)
+            app.notify(Format.installError(errorKind, appBackend.gameName(id)), "info")
         }
         onInstallControlled: (job, action, errorKind) => {
-            if (errorKind !== "")
-                app.notify(Format.errorKind(errorKind), "info")
+            if (errorKind === "")
+                return
+            app.jobPressed(job, "")
+            app.notify(Format.installError(errorKind, ""), "info")
         }
         // The folder button was pressed: the file manager opens by itself; only a refusal is told.
         onFolderOpened: (id, errorKind) => {
@@ -837,6 +847,16 @@ Window {
             install(game)
             return
         }
+        // An update, a check or a deletion is on its way: the game's files are not to be
+        // trusted until it ends (the daemon refuses too). Every Play goes through here: the
+        // page, its top bar, Enter, the card's quick play, Ctrl+Enter, the rail's Continue.
+        const job = jobOf(game.gameId)
+        if (job !== null && job.verb !== "install") {
+            //% "I'm working on the files of “%1”: you can play once that's done."
+            notify(qsTrId("shell.play_busy").arg(game.name || appBackend.gameName(game.gameId)), "download")
+            downloads.openList(Theme.keyboard)
+            return
+        }
         launchSheet.start(game)
     }
     // What the daemon does with a game now, its play time and last play: the latest news, else
@@ -888,12 +908,9 @@ Window {
             downloads.openList(Theme.keyboard)
             return
         }
-        appBackend.install(game.gameId)
-        // A store's own download says so at once; Asobia's queue answers with the job
+        // The answer says which it was: a job of Asobia's queue, or the store's own download
         // (onInstallFinished).
-        if (!appBackend.canQueue || appBackend.gameProvider(game.gameId) === "steam")
-            //% "Opening the download of “%1” in its store"
-            notify(qsTrId("shell.installing").arg(game.name), "download")
+        appBackend.install(game.gameId)
     }
     // ---- Asobia's own downloads (protocol 1.15)
     function jobActive(job) {
@@ -917,9 +934,36 @@ Window {
     function gameName(id) {
         return appBackend.gameName(id)
     }
-    // Pause, go on, cancel (parts/Downloads.qml, the game page).
+    // Pause, go on, cancel (parts/Downloads.qml, the game page): `job` is the job's row.
+    // Until its state moves (a running download stops only when its engine looks, up to a
+    // second later) or the daemon says no, its buttons are off: a second press would undo
+    // the first, or look like nothing happened.
     function controlJob(action, job) {
-        appBackend.installControl(action, job)
+        if (!job || jobWaits(job))
+            return
+        jobPressed(job.job, job.state)
+        appBackend.installControl(action, job.job)
+    }
+    // The jobs whose button was pressed, by id: the state they had then.
+    property var jobsPressed: ({})
+    function jobPressed(id, state) {
+        const now = Object.assign({}, jobsPressed)
+        if (state !== "")
+            now[id] = state
+        else
+            delete now[id]
+        jobsPressed = now
+    }
+    function jobWaits(job) {
+        return job !== null && job !== undefined && jobsPressed[job.job] === job.state
+    }
+    // Games whose deletion could not copy the saves: the next "Delete from disk" asks to go
+    // without a copy (parts/GameMenu.qml), by id.
+    property var uninstallNoCopy: ({})
+    function uninstallCopyFailed(id) {
+        const now = Object.assign({}, uninstallNoCopy)
+        now[id] = true
+        uninstallNoCopy = now
     }
     // "Check files" (game.repair) of a game Asobia installed.
     function repair(game) {
@@ -930,22 +974,35 @@ Window {
     // `policy` is the copy of the saves before it (required, or skip when nobody knows where
     // the saves are).
     function uninstall(game, policy) {
-        if (game)
-            appBackend.installAct("uninstall", game.gameId, policy)
+        if (!game)
+            return
+        if (policy === "skip") {
+            const now = Object.assign({}, uninstallNoCopy)
+            delete now[game.gameId]
+            uninstallNoCopy = now
+        }
+        appBackend.installAct("uninstall", game.gameId, policy)
     }
     onInstallJobsChanged: {
         const seen = {}
+        const pressed = {}
         for (const job of installJobs) {
             const before = jobsSeen[job.job]
             seen[job.job] = job.state
+            // A pressed job whose state moved works again; one that left the list is forgotten.
+            if (jobsPressed[job.job] === job.state)
+                pressed[job.job] = job.state
             // Only a job seen on its way and now over is told (not the ended ones of a list).
             if (before !== undefined && before !== job.state && !jobActive(job) && jobActive({ state: before })) {
+                if (job.state === "failed" && job.verb === "uninstall" && Format.uninstallCopyFailed(job.error))
+                    uninstallCopyFailed(job.game)
                 const text = Format.jobEnded(job, appBackend.gameName(job.game))
                 if (text !== "")
                     notify(text, job.state === "done" ? "download_done" : "info")
             }
         }
         jobsSeen = seen
+        jobsPressed = pressed
     }
 
     // Why a game that is not installed has no Download (protocol 1.14), as the library's row
@@ -1440,11 +1497,15 @@ Window {
                 shell: app
                 jobs: app.activeJobs
             }
+            // The room at the pages' bottom: for the snackbar, and for the downloads button at
+            // the other corner (it would lie over a row's trailing actions, "Put back" of a copy,
+            // and over the last row of cards).
             Spring {
                 id: snackRoom
                 motion: "spatialDefault"
                 epsilon: 0.5
-                target: snackbar.shown ? snackbar.height + 2 * Theme.space300 : 0
+                target: Math.max(snackbar.shown ? snackbar.height + 2 * Theme.space300 : 0,
+                                 downloads.shown ? downloads.button.height + 2 * Theme.space300 : 0)
                 onTargetChanged: if (Theme.reducedMotion) snap()
             }
         }

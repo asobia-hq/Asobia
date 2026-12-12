@@ -1997,12 +1997,12 @@
             <translation>ゲームが起動中です。先に終了してから、もう一度どうぞ。</translation>
         </message>
         <message id="install.error.unknown_paths">
-            <source>I don't know where this game keeps its saves, so I didn't delete it.</source>
-            <translation>このゲームのセーブデータの場所がわからないので、削除しませんでした。</translation>
+            <source>I don't know where this game keeps its saves, so I didn't delete it. Delete it again to go without a copy.</source>
+            <translation>このゲームがセーブデータをどこに置いているか分からないので、削除しませんでした。もう一度削除するとコピーなしで削除できます。</translation>
         </message>
         <message id="install.error.saves">
-            <source>I couldn't copy all the saves, so I left the game on the disk.</source>
-            <translation>セーブデータを全部コピーできなかったので、ゲームはディスクに残しました。</translation>
+            <source>I couldn't copy all the saves, so I left the game on the disk. Delete it again to go without a copy.</source>
+            <translation>セーブデータを全部コピーできなかったので、ゲームはディスクに残しました。もう一度削除するとコピーなしで削除できます。</translation>
         </message>
         <message id="shell.queued">
             <source>“%1” is in the downloads</source>
@@ -2059,6 +2059,38 @@
         <message id="downloads.title">
             <source>Downloads</source>
             <translation>ダウンロード</translation>
+        </message>
+        <message id="shell.play_busy">
+            <source>I'm working on the files of “%1”: you can play once that's done.</source>
+            <translation>「%1」のファイルを作業中です。終わったら遊べます。</translation>
+        </message>
+        <message id="game.uninstall_confirm.body_partial">
+            <source>I can't copy some of its saves. I'll copy the ones I can, then delete the game's files. The copy stays in Asobia.</source>
+            <translation>セーブデータの一部はコピーできません。コピーできるものをコピーしてから、ゲームのファイルを削除します。コピーは Asobia に残ります。</translation>
+        </message>
+        <message id="game.uninstall_confirm.body_no_copy">
+            <source>Last time I couldn't copy its saves. If you delete it now, I won't make a copy: saves kept in the game's folder will be gone for good.</source>
+            <translation>前回はセーブデータをコピーできませんでした。今削除するとコピーは作りません。ゲームのフォルダーにあるセーブデータは完全に消えます。</translation>
+        </message>
+        <message id="game.uninstall_confirm.delete_no_copy">
+            <source>Delete without a copy</source>
+            <translation>コピーせずに削除</translation>
+        </message>
+        <message id="install.error.saves_busy">
+            <source>Something else is using this game right now, so I left it as it is. Try again in a bit.</source>
+            <translation>今ほかのものがこのゲームを使っているので、そのままにしました。少ししてからもう一度試してね。</translation>
+        </message>
+        <message id="install.error.vault">
+            <source>I can't reach the place where I keep copies of saves, so I left the game on the disk.</source>
+            <translation>セーブデータのコピーを置いている場所にアクセスできないので、ゲームはディスクに残しました。</translation>
+        </message>
+        <message id="install.error.files_going">
+            <source>I'm already deleting the game's files, so I can't stop now. It won't take long.</source>
+            <translation>もうゲームのファイルを削除しているので、今は止められません。すぐ終わります。</translation>
+        </message>
+        <message id="install.error.queue_unavailable">
+            <source>I can't read my list of downloads right now, so I'm not taking new ones. Restart Asobia, or update it if you went back to an older version.</source>
+            <translation>今はダウンロードの一覧を読めないので、新しいダウンロードは受け付けていません。Asobia を再起動するか、古いバージョンに戻したなら更新してください。</translation>
         </message>
     </context>
 </TS>

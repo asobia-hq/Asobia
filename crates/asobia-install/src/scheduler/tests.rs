@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::fake::{FakeEngine, FakeGame};
-use crate::queue::SavesCopy;
+use crate::queue::{SavesCopy, Stage};
 
 #[derive(Default)]
 struct Recorder {
@@ -259,6 +259,47 @@ fn an_uninstall_copies_the_saves_first_and_a_failed_copy_removes_nothing() {
     wait_for("removed", || phase_of(&s, "b") == Some(Phase::Done));
     assert_eq!(rec.stages("b"), [Stage::Saves, Stage::Work]);
     assert!(s.owner_of("g").is_none() && !engine.is_installed("Appg"));
+}
+
+#[test]
+fn an_uninstall_whose_files_go_runs_to_its_end_and_its_file_says_so_first() {
+    let (s, engine, rec) = setup(FakeEngine::new("fake", &["epic"]), Arc::new(NoHooks));
+    s.submit(request("a", "g", Verb::Install)).unwrap();
+    wait_for("installed", || phase_of(&s, "a") == Some(Phase::Done));
+    engine.hold("Appg", 0);
+    s.submit(request("b", "g", Verb::Uninstall)).unwrap();
+    let b = JobId("b".into());
+    wait_for("the engine runs", || {
+        engine.calls().iter().any(|c| c.verb == Verb::Uninstall)
+    });
+    // Kept before the engine started: a restart goes on deleting.
+    let kept = rec.saved.lock().unwrap().clone().unwrap();
+    assert!(kept.jobs.iter().any(|j| j.id == b && j.files_going));
+    assert_eq!(s.pause(&b), Err(NotStoppable::FilesGoing));
+    assert_eq!(s.cancel(&b), Err(NotStoppable::FilesGoing));
+    s.set_playing(true);
+    assert_eq!(
+        s.job(&b).and_then(|j| j.stopping),
+        None,
+        "not held for a game"
+    );
+    engine.release("Appg");
+    wait_for("removed", || phase_of(&s, "b") == Some(Phase::Done));
+    assert!(s.owner_of("g").is_none());
+}
+
+#[test]
+fn a_launch_of_a_game_whose_files_change_is_refused_and_any_other_holds_at_once() {
+    let (s, engine, _rec) = setup(FakeEngine::new("fake", &["epic"]), Arc::new(NoHooks));
+    s.submit(request("a", "g", Verb::Install)).unwrap();
+    wait_for("installed", || phase_of(&s, "a") == Some(Phase::Done));
+    engine.hold("Appg", 2);
+    s.submit(request("r", "g", Verb::Repair)).unwrap();
+    wait_for("repairing", || s.busy());
+    assert_eq!(s.launch_starts("g"), Err(JobId("r".into())));
+    assert_eq!(s.job(&JobId("r".into())).and_then(|j| j.stopping), None);
+    assert_eq!(s.launch_starts("other"), Ok(()));
+    wait_for("held", || phase_of(&s, "r") == Some(Phase::Held));
 }
 
 #[test]

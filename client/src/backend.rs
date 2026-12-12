@@ -1149,13 +1149,9 @@ pub struct BackendRust {
     can_install: bool,
     can_queue: bool,
     install_jobs: QString,
-    /// The queue's jobs behind `install_jobs` (`install_link`).
-    jobs: Vec<install_link::JobRow>,
-    /// The `state_seq` of the queue's last listing: only newer `install.changed` apply.
-    jobs_seq: u64,
-    /// The queue was listed on this connection; until then its news wait in `jobs_early`.
-    jobs_listed: bool,
-    jobs_early: Vec<(u64, install_link::JobRow)>,
+    /// The queue's jobs behind `install_jobs`: the newest listing and the news over it
+    /// (`install_link::Jobs`).
+    jobs: install_link::Jobs,
     can_trailers: bool,
     can_details: bool,
     can_launch: bool,
@@ -1250,10 +1246,7 @@ impl Default for BackendRust {
             can_install: false,
             can_queue: false,
             install_jobs: QString::from("[]"),
-            jobs: Vec::new(),
-            jobs_seq: 0,
-            jobs_listed: false,
-            jobs_early: Vec::new(),
+            jobs: install_link::Jobs::default(),
             can_trailers: false,
             can_details: false,
             can_launch: false,
@@ -1859,8 +1852,13 @@ impl qobject::Backend {
         if let Some(link) = self.link.clone().filter(|_| can_launch || can_queue) {
             self.as_mut().follow_events(&link);
         }
-        if let Some(link) = self.link.clone().filter(|_| can_queue) {
-            self.as_mut().list_jobs(&link);
+        match self.link.clone().filter(|_| can_queue) {
+            Some(link) => self.as_mut().list_jobs(&link),
+            // A daemon without the queue (after a reconnect): no job of an earlier one stays.
+            None => {
+                self.as_mut().rust_mut().jobs.clear();
+                self.as_mut().set_install_jobs(QString::from("[]"));
+            }
         }
         self.as_mut().set_can_add_games(can_add_games);
         self.as_mut().set_can_saves(can_saves);
@@ -2544,62 +2542,81 @@ impl qobject::Backend {
         }
     }
 
-    /// Lists the queue in the background once per load; the news that came meanwhile are
-    /// applied over it (`apply_jobs`).
+    /// Lists the queue in the background (at each load, and again when events were
+    /// dropped); the news that came meanwhile are applied over it (`apply_jobs`). A call
+    /// that fails is tried again a few times; if it never works, the news go through over
+    /// what was known instead of waiting forever.
     fn list_jobs(mut self: Pin<&mut Self>, link: &Link) {
-        {
-            let mut r = self.as_mut().rust_mut();
-            r.jobs_listed = false;
-        }
+        let asked = self.as_mut().rust_mut().jobs.ask();
         let link = link.clone();
         let qt = self.qt_thread();
         let spawned = std::thread::Builder::new()
             .name("install list".into())
-            .spawn(move || match install_link::list(&link) {
-                Ok((rows, seq)) => {
-                    let _ = qt.queue(move |this| this.apply_jobs(rows, seq));
+            .spawn(move || {
+                for wait in [0, 1, 3] {
+                    std::thread::sleep(std::time::Duration::from_secs(wait));
+                    if link.client.is_closed() {
+                        break;
+                    }
+                    match install_link::list(&link) {
+                        Ok((rows, seq)) => {
+                            let _ = qt.queue(move |this| this.apply_jobs(asked, rows, seq));
+                            return;
+                        }
+                        Err(e) => crate::log(&format!("install list failed: {}", e.kind())),
+                    }
                 }
-                Err(e) => crate::log(&format!("install list failed: {}", e.kind())),
+                let _ = qt.queue(move |this| this.jobs_list_failed(asked));
             });
         if spawned.is_err() {
             crate::log("install list: the thread could not start");
+            self.jobs_list_failed(asked);
         }
     }
 
-    /// The queue's listing, on the Qt thread: it replaces the jobs, then the news that came
-    /// after it was taken apply.
-    fn apply_jobs(mut self: Pin<&mut Self>, rows: Vec<install_link::JobRow>, seq: u64) {
+    /// The queue's listing `asked`, on the Qt thread: it replaces the jobs (if no newer
+    /// listing was asked for since), then the news that came after it was taken apply.
+    fn apply_jobs(mut self: Pin<&mut Self>, asked: u64, rows: Vec<install_link::JobRow>, seq: u64) {
         let json = {
             let mut r = self.as_mut().rust_mut();
-            r.jobs = rows;
-            r.jobs_seq = seq;
-            r.jobs_listed = true;
-            let early = std::mem::take(&mut r.jobs_early);
-            for (news_seq, row) in early {
-                if news_seq > seq {
-                    install_link::merge(&mut r.jobs, row);
-                }
+            if !r.jobs.listed(asked, rows, seq) {
+                return;
             }
-            install_link::to_json(&r.jobs)
+            install_link::to_json(r.jobs.rows())
         };
         self.set_install_jobs(QString::from(&json));
+    }
+
+    /// The listing `asked` never came: the news that waited go through.
+    fn jobs_list_failed(mut self: Pin<&mut Self>, asked: u64) {
+        let json = {
+            let mut r = self.as_mut().rust_mut();
+            if !r.jobs.list_failed(asked) {
+                return;
+            }
+            install_link::to_json(r.jobs.rows())
+        };
+        self.set_install_jobs(QString::from(&json));
+    }
+
+    /// Events were dropped: the queue is listed again (its news may be among them).
+    fn relist_jobs(mut self: Pin<&mut Self>) {
+        if !self.can_queue {
+            return;
+        }
+        if let Some(link) = self.link.clone().filter(|link| !link.client.is_closed()) {
+            self.as_mut().list_jobs(&link);
+        }
     }
 
     /// One `install.changed`, on the Qt thread.
     fn apply_job(mut self: Pin<&mut Self>, seq: u64, row: install_link::JobRow) {
         let json = {
             let mut r = self.as_mut().rust_mut();
-            if !r.jobs_listed {
-                if r.jobs_early.len() < install_link::MAX_JOBS * 4 {
-                    r.jobs_early.push((seq, row));
-                }
+            if !r.jobs.news(seq, row) {
                 return;
             }
-            if seq <= r.jobs_seq {
-                return;
-            }
-            install_link::merge(&mut r.jobs, row);
-            install_link::to_json(&r.jobs)
+            install_link::to_json(r.jobs.rows())
         };
         self.set_install_jobs(QString::from(&json));
     }
@@ -2761,6 +2778,10 @@ impl qobject::Backend {
                     }
                     if events.missed() > 0 {
                         crate::log("daemon events: some were dropped; the states may lag");
+                        // The downloads' end may be among them: their list is read again.
+                        if qt.queue(|this| this.relist_jobs()).is_err() {
+                            return;
+                        }
                     }
                 }
             });

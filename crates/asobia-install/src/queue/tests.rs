@@ -243,7 +243,7 @@ fn q7_jobs_of_one_disk_start_in_the_order_they_came() {
 #[test]
 fn pause_resume_and_cancel_only_touch_active_jobs() {
     let mut q = Queue::new(1);
-    assert_eq!(q.pause(&id("nobody")), Err(NotActive));
+    assert_eq!(q.pause(&id("nobody")), Err(NotStoppable::NotActive));
     q.add(request("a", "g", Verb::Install, "D")).unwrap();
     q.pause(&id("a")).unwrap();
     q.pause(&id("a")).unwrap();
@@ -265,8 +265,8 @@ fn pause_resume_and_cancel_only_touch_active_jobs() {
     );
     q.finished(&id("a"), End::Stopped);
     assert_eq!(phase(&q, "a"), Phase::Cancelled);
-    assert_eq!(q.cancel(&id("a")), Err(NotActive));
-    assert_eq!(q.resume(&id("a")), Err(NotActive));
+    assert_eq!(q.cancel(&id("a")), Err(NotStoppable::NotActive));
+    assert_eq!(q.resume(&id("a")), Err(NotStoppable::NotActive));
 }
 
 #[test]
@@ -306,6 +306,142 @@ fn progress_never_passes_the_total_and_only_the_newest_finished_jobs_stay() {
     }
     assert_eq!(q.jobs().len(), Queue::KEEP_FINISHED);
     assert!(q.get(&id("a")).is_none(), "the oldest went first");
+}
+
+#[test]
+fn q8_an_uninstall_whose_files_go_is_neither_paused_nor_cancelled_nor_held() {
+    let mut q = Queue::new(1);
+    installed(&mut q, "g");
+    q.add(request("u", "g", Verb::Uninstall, "D")).unwrap();
+    assert_eq!(q.take_starts(), [id("u")]);
+    assert_eq!(q.get(&id("u")).map(|j| j.stage), Some(Stage::Saves));
+    // While the saves are copied the user may still change their mind.
+    assert!(q.get(&id("u")).is_some_and(Job::stoppable));
+    assert!(q.begin_work(&id("u")));
+    let job = q.get(&id("u")).cloned().unwrap();
+    assert!(job.files_going && !job.stoppable());
+    assert_eq!(q.pause(&id("u")), Err(NotStoppable::FilesGoing));
+    assert_eq!(q.cancel(&id("u")), Err(NotStoppable::FilesGoing));
+    assert!(q.set_playing(true).is_empty(), "not held for a game");
+    assert_eq!(q.stop_of(&id("u")), None);
+    // The daemon stops: it goes on deleting at the next start, with no new copy of a
+    // half-deleted folder.
+    q.shutdown();
+    q.finished(&id("u"), End::Stopped);
+    let saved: Saved = serde_json::from_str(&serde_json::to_string(&q.saved()).unwrap()).unwrap();
+    let mut again = Queue::restore(saved, 1);
+    assert_eq!(again.pause(&id("u")), Err(NotStoppable::FilesGoing));
+    assert_eq!(again.take_starts(), [id("u")]);
+    assert_eq!(again.get(&id("u")).map(|j| j.stage), Some(Stage::Work));
+    again.finished(&id("u"), End::Finished);
+    assert!(again.owner_of("g").is_none());
+}
+
+#[test]
+fn q8_a_pause_while_the_saves_are_copied_keeps_the_engine_from_starting() {
+    let mut q = Queue::new(1);
+    installed(&mut q, "g");
+    q.add(request("u", "g", Verb::Uninstall, "D")).unwrap();
+    q.take_starts();
+    q.pause(&id("u")).unwrap();
+    assert!(!q.begin_work(&id("u")), "asked to stop: no engine");
+    assert!(q.get(&id("u")).is_some_and(|j| !j.files_going));
+    q.finished(&id("u"), End::Stopped);
+    assert_eq!(phase(&q, "u"), Phase::Paused);
+}
+
+#[test]
+fn a_launch_is_refused_while_its_game_has_files_on_their_way_and_holds_the_rest() {
+    let mut q = Queue::new(1);
+    installed(&mut q, "g");
+    installed(&mut q, "h");
+    for verb in [Verb::Update, Verb::Repair, Verb::Uninstall] {
+        let job = format!("{verb:?}");
+        q.add(request(&job, "g", verb, "D")).unwrap();
+        // Queued, running or paused: its files are not to be trusted.
+        assert_eq!(q.launch_starts("g"), Err(id(&job)), "{verb:?} queued");
+        q.take_starts();
+        assert_eq!(q.launch_starts("g"), Err(id(&job)), "{verb:?} running");
+        q.pause(&id(&job)).unwrap();
+        q.finished(&id(&job), End::Stopped);
+        assert_eq!(q.launch_starts("g"), Err(id(&job)), "{verb:?} paused");
+        q.cancel(&id(&job)).unwrap();
+    }
+    assert!(!q.playing(), "a refused launch holds nothing");
+    // A download of a game with another copy, or a job of another game: the launch goes,
+    // and the other job is held at once.
+    q.add(request("i", "x", Verb::Install, "D")).unwrap();
+    q.add(request("r", "h", Verb::Repair, "E")).unwrap();
+    q.take_starts();
+    assert_eq!(q.launch_starts("x"), Ok(vec![id("i"), id("r")]));
+    assert!(q.playing());
+    assert_eq!(q.stop_of(&id("r")), Some(Stop::Hold));
+}
+
+#[test]
+fn an_engine_that_stops_unasked_fails_instead_of_starting_again_at_once() {
+    let mut q = Queue::new(1);
+    q.add(request("a", "g", Verb::Install, "D")).unwrap();
+    q.take_starts();
+    q.finished(&id("a"), End::Stopped);
+    assert_eq!(phase(&q, "a"), Phase::Failed);
+    assert_eq!(
+        q.get(&id("a")).and_then(|j| j.failure.clone()),
+        Some(Failure::new(crate::kinds::FAILED, true))
+    );
+    assert!(q.take_starts().is_empty());
+    // A hold taken back before the engine returned is no fault: the job goes on.
+    q.add(request("b", "g", Verb::Install, "D")).unwrap();
+    q.take_starts();
+    q.set_playing(true);
+    q.set_playing(false);
+    q.finished(&id("b"), End::Stopped);
+    assert_eq!(phase(&q, "b"), Phase::Queued);
+}
+
+#[test]
+fn a_restored_file_is_checked_by_the_owner_rule_again() {
+    let owner = |game: &str, engine: &str| Installation {
+        game: game.to_owned(),
+        target: Target {
+            provider: "epic".to_owned(),
+            external_id: format!("App{game}"),
+        },
+        engine: engine.to_owned(),
+    };
+    let mut q = Queue::new(1);
+    for (job, game, verb) in [
+        ("ok", "mine", Verb::Update),
+        ("theirs", "other", Verb::Repair),
+        ("nobody", "free", Verb::Uninstall),
+        ("over", "other2", Verb::Install),
+        ("moved", "mine2", Verb::Uninstall),
+        ("new", "fresh", Verb::Install),
+    ] {
+        let mut r = request(job, game, verb, "D");
+        r.verb = Verb::Install;
+        q.add(r).unwrap();
+        q.jobs.last_mut().unwrap().verb = verb;
+    }
+    let mut saved = q.saved();
+    saved.owners = vec![
+        owner("mine", "legendary"),
+        owner("mine", "fake"),
+        owner("other", "legendary"),
+        owner("other2", "legendary"),
+        owner("mine2", "fake"),
+    ];
+    // Another target than the owner's: not the game the owner installed.
+    saved.jobs[4].target.external_id = "Elsewhere".to_owned();
+    let again = Queue::restore(saved, 1);
+    let kept: Vec<&str> = again.jobs().iter().map(|j| j.id.0.as_str()).collect();
+    assert_eq!(kept, ["ok", "new"]);
+    assert_eq!(
+        again.owner_of("mine").map(|o| o.engine.as_str()),
+        Some("fake"),
+        "the last owner written wins"
+    );
+    assert_eq!(again.owners().len(), 4);
 }
 
 // ----- all invariants under random calls -------------------------------------------
@@ -353,8 +489,18 @@ fn check(q: &Queue) -> Result<(), TestCaseError> {
         prop_assert!(running <= 1, "Q2: {running} running on {disk}");
     }
     for job in &active {
-        if q.playing() && job.phase == Phase::Running {
+        if q.playing() && job.phase == Phase::Running && !job.files_going {
             prop_assert!(job.stopping.is_some(), "Q3: runs on while a game runs");
+        }
+        if job.files_going {
+            prop_assert!(
+                job.verb == Verb::Uninstall,
+                "Q8: only an uninstall's files go"
+            );
+            prop_assert!(
+                !matches!(job.stopping, Some(Stop::Pause | Stop::Cancel | Stop::Hold)),
+                "Q8: files that go were asked to stop"
+            );
         }
         if !q.playing() {
             prop_assert!(job.phase != Phase::Held, "Q3: held with no game running");
@@ -395,6 +541,10 @@ proptest! {
                 Op::Start => {
                     let started = q.take_starts();
                     prop_assert!(started.is_empty() || !q.playing(), "Q3: started while playing");
+                    // The engines of half of them start (the saves were copied).
+                    for job in started.iter().step_by(2) {
+                        q.begin_work(job);
+                    }
                 }
                 Op::Finish(k, e) => {
                     let owner_before = q.get(&job_id(k)).map(|j| q.owner_of(&j.game).cloned());

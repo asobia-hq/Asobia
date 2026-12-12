@@ -1127,6 +1127,10 @@ FocusScope {
                                 readonly property bool canPause: detail.job !== null
                                                                  && (detail.job.state === "queued" || detail.job.state === "running"
                                                                      || detail.job.state === "held")
+                                // An uninstall whose files already go ends by itself: no buttons.
+                                readonly property bool stoppable: detail.job !== null && detail.job.going !== true
+                                // Pressed, and the job's state did not move yet.
+                                readonly property bool waits: detail.shell.jobWaits(detail.job)
                                 readonly property alias pauseButton: jobPause
                                 readonly property alias cancelButton: jobCancel
                                 readonly property alias stateText: jobState
@@ -1162,6 +1166,8 @@ FocusScope {
                                 IconButton {
                                     id: jobPause
                                     anchors.verticalCenter: parent.verticalCenter
+                                    visible: jobBlock.stoppable
+                                    enabled: !jobBlock.waits
                                     size: 56
                                     variant: "tonal"
                                     icon: jobBlock.canPause ? "pause" : "play_arrow"
@@ -1170,17 +1176,19 @@ FocusScope {
                                          ? qsTrId("downloads.pause")
                                          //% "Go on"
                                          : qsTrId("downloads.resume")
-                                    onClicked: if (detail.job) detail.shell.controlJob(jobBlock.canPause ? "pause" : "resume", detail.job.job)
+                                    onClicked: if (detail.job) detail.shell.controlJob(jobBlock.canPause ? "pause" : "resume", detail.job)
                                 }
                                 IconButton {
                                     id: jobCancel
                                     anchors.verticalCenter: parent.verticalCenter
+                                    visible: jobBlock.stoppable
+                                    enabled: !jobBlock.waits
                                     size: 56
                                     variant: "tonal"
                                     icon: "close"
                                     //% "Cancel"
                                     tip: qsTrId("downloads.cancel")
-                                    onClicked: if (detail.job) detail.shell.controlJob("cancel", detail.job.job)
+                                    onClicked: if (detail.job) detail.shell.controlJob("cancel", detail.job)
                                 }
                             }
                             IconButton {
@@ -1616,7 +1624,8 @@ FocusScope {
                             id: barPlayIn
                             motion: "effectsDefault"
                             epsilon: 0.005
-                            target: topBar.raised && page.playGone ? 1 : 0
+                            // Not while a job stands where Play is (Play is gone then).
+                            target: topBar.raised && page.playGone && playButton.visible ? 1 : 0
                             onTargetChanged: if (Theme.reducedMotion) snap()
                         }
                     }

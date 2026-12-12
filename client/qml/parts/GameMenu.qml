@@ -13,7 +13,8 @@ import Asobia.App
 // daemon (protocol 1.6, feature `game_actions`); a daemon without them serves no menu at
 // all. A game Asobia downloaded itself (protocol 1.15, `installedBy`) also gets "Check
 // files" and "Delete from disk"; the deletion asks first and says what happens to the saves
-// (a copy first, or none when nobody knows where they are).
+// (a copy first; what can be copied when some can't; none when nobody knows where they are
+// or the game keeps none; and, after a copy that did not work, none if the user says so).
 Menu {
     id: menu
 
@@ -26,9 +27,6 @@ Menu {
     readonly property string openId: open && game ? game.gameId : ""
 
     readonly property bool canActions: backend.canGameActions
-    readonly property int hideIndex: 0
-    readonly property int noSavesIndex: 1
-    readonly property int removeIndex: 2
     // The question before the removal (the smoke test presses its buttons too).
     readonly property alias confirmDialog: confirm
     readonly property alias confirmCancel: confirmCancel
@@ -267,28 +265,54 @@ Menu {
         onDismissed: open = false
     }
     // The question before "Delete from disk" (Asobia's own downloads, protocol 1.15). It says
-    // what happens to the saves: a copy first; none when nobody knows where they are (the
-    // daemon is then told to go on without one); none needed for a game that keeps no saves.
+    // what happens to the saves, and sends the daemon the copy that matches what it said:
+    //   a copy first                                  -> required
+    //   some saves can't be copied (partial, needs_confirm): what can be -> allow_incomplete
+    //   nobody knows where they are (unknown_paths)   -> skip
+    //   the game keeps none (off, online)             -> skip
+    //   the last try could not copy them              -> skip, the button says "without a copy"
     ModalDialog {
         id: uninstallConfirm
         parent: menu.parent
         anchors.fill: parent
         returnFocus: menu.returnFocus
         readonly property string protection: menu.game ? menu.game.protection : ""
+        readonly property string mode: {
+            if (!menu.game)
+                return "copy"
+            if (menu.shell.uninstallNoCopy[menu.game.gameId] === true)
+                return "no_copy"
+            switch (protection) {
+            case "unknown_paths": return "unknown"
+            case "off":
+            case "online": return "none"
+            case "partial":
+            case "needs_confirm": return "partial"
+            }
+            return "copy"
+        }
+        readonly property string policy: mode === "copy" ? "required"
+                                         : mode === "partial" ? "allow_incomplete" : "skip"
         //% "Delete “%1” from the disk?"
         title: menu.game ? qsTrId("game.uninstall_confirm.title").arg(menu.game.name) : ""
         M3Text {
             width: parent ? parent.width : 0
             role: "bodyLarge"
             wrapMode: Text.Wrap
-            text: uninstallConfirm.protection === "unknown_paths"
-                  //% "I don't know where this game keeps its saves, so I won't make a copy. Its files will be gone for good."
-                  ? qsTrId("game.uninstall_confirm.body_unknown")
-                  : uninstallConfirm.protection === "off"
-                  //% "This game keeps no saves, so I'll just delete its files."
-                  ? qsTrId("game.uninstall_confirm.body_off")
-                  //% "First I'll make a copy of its saves, then delete the game's files. The copy stays in Asobia."
-                  : qsTrId("game.uninstall_confirm.body")
+            text: {
+                switch (uninstallConfirm.mode) {
+                //% "I don't know where this game keeps its saves, so I won't make a copy. Its files will be gone for good."
+                case "unknown": return qsTrId("game.uninstall_confirm.body_unknown")
+                //% "This game keeps no saves, so I'll just delete its files."
+                case "none": return qsTrId("game.uninstall_confirm.body_off")
+                //% "I can't copy some of its saves. I'll copy the ones I can, then delete the game's files. The copy stays in Asobia."
+                case "partial": return qsTrId("game.uninstall_confirm.body_partial")
+                //% "Last time I couldn't copy its saves. If you delete it now, I won't make a copy: saves kept in the game's folder will be gone for good."
+                case "no_copy": return qsTrId("game.uninstall_confirm.body_no_copy")
+                }
+                //% "First I'll make a copy of its saves, then delete the game's files. The copy stays in Asobia."
+                return qsTrId("game.uninstall_confirm.body")
+            }
             Accessible.role: Accessible.StaticText
             Accessible.name: text
         }
@@ -309,12 +333,15 @@ Menu {
                 Button {
                     id: uninstallDelete
                     variant: "filled"
-                    //% "Delete"
-                    label: qsTrId("game.uninstall_confirm.delete")
+                    label: uninstallConfirm.mode === "no_copy"
+                           //% "Delete without a copy"
+                           ? qsTrId("game.uninstall_confirm.delete_no_copy")
+                           //% "Delete"
+                           : qsTrId("game.uninstall_confirm.delete")
                     onClicked: {
                         uninstallConfirm.open = false
                         if (menu.game)
-                            menu.shell.uninstall(menu.game, uninstallConfirm.protection === "unknown_paths" ? "skip" : "required")
+                            menu.shell.uninstall(menu.game, uninstallConfirm.policy)
                     }
                 }
             }

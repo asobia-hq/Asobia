@@ -583,6 +583,14 @@ impl Launcher {
         }
     }
 
+    /// The game's launch lock for a job that changes its files without a copy first (an
+    /// update, a repair, an uninstall whose files already go): held until the engine
+    /// returned, so neither Asobia nor another program starts the game meanwhile.
+    pub fn lock_for_files(&self, id: &GameId) -> Result<File, RpcError> {
+        let key = GameKey::new(id.0.clone()).map_err(|_| RpcError::new(codes::UNKNOWN_GAME))?;
+        self.hold_for_saves(&key)
+    }
+
     /// The user's word that the game keeps no saves (`game.set_no_saves`). A read that
     /// fails counts as "has saves".
     fn keeps_no_saves(&self, key: &GameKey) -> bool {

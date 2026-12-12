@@ -35,7 +35,7 @@ pub mod scheduler;
 pub use engine::{Control, InstallEngine, RunEnd, Work};
 pub use fake::{FakeCall, FakeEngine, FakeGame};
 pub use queue::{
-    Added, End, Failure, Installation, Job, JobId, NotActive, Phase, Queue, Refused, Request,
+    Added, End, Failure, Installation, Job, JobId, NotStoppable, Phase, Queue, Refused, Request,
     Saved, SavesCopy, Stage, Stop, Target, Verb,
 };
 pub use scheduler::{Guard, Hooks, NoHooks, Scheduler, Sink, Timing};

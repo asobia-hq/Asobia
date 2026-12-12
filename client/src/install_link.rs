@@ -2,8 +2,10 @@
 //! methods and its event, as the window needs them (`docs/spec/install.md`, "The window").
 //!
 //! ```text
-//! load -> list(link): every job, and the state_seq it was taken at
+//! load -> list(link): every job, and the state_seq it was taken at (tried again a few
+//!         times; a listing that never comes lets the news through over what was known)
 //! events thread: install.changed -> news(): (seq, JobRow); applied when seq > the list's
+//!         (`Jobs`: only the newest listing asked for applies); events dropped -> list again
 //! Download -> daemon_link::install: {job} for a job of the queue, {} for Steam's dialog
 //! menu, page -> update / repair / uninstall(policy); pause / resume / cancel(job)
 //! ```
@@ -54,6 +56,8 @@ pub struct JobRow {
     pub eta: i64,
     /// The machine key of a failure; empty otherwise.
     pub error: String,
+    /// An uninstall whose files already go: no pause, no cancel.
+    pub files_going: bool,
 }
 
 impl JobRow {
@@ -110,7 +114,101 @@ impl JobRow {
                     }
                 })
                 .unwrap_or_default(),
+            files_going: job.files_going
+                && !matches!(
+                    job.state,
+                    InstallPhase::Done
+                        | InstallPhase::Failed
+                        | InstallPhase::Cancelled
+                        | InstallPhase::Unknown
+                ),
         })
+    }
+}
+
+/// The window's copy of the queue on one connection: a listing, and the news over it.
+/// Only the newest listing asked for applies (two loads in a row must not leave the older
+/// one on top); news that come before it wait, and apply over it when they are newer.
+#[derive(Debug, Default)]
+pub struct Jobs {
+    rows: Vec<JobRow>,
+    /// The `state_seq` of the listing applied: only newer news apply.
+    seq: u64,
+    /// A listing applied (or the newest one failed for good): news apply as they come.
+    listed: bool,
+    /// News that came before the listing.
+    early: Vec<(u64, JobRow)>,
+    /// The number of the newest listing asked for.
+    asked: u64,
+}
+
+impl Jobs {
+    pub fn rows(&self) -> &[JobRow] {
+        &self.rows
+    }
+
+    /// A new listing is asked for: news wait for it. Its number, for [`Jobs::listed`].
+    pub fn ask(&mut self) -> u64 {
+        self.asked = self.asked.wrapping_add(1);
+        self.listed = false;
+        self.asked
+    }
+
+    /// Listing `asked` came. True when it applied (the newest one asked for).
+    pub fn listed(&mut self, asked: u64, rows: Vec<JobRow>, seq: u64) -> bool {
+        if asked != self.asked {
+            return false;
+        }
+        self.rows = rows;
+        self.seq = seq;
+        self.listed = true;
+        self.apply_early();
+        true
+    }
+
+    /// Listing `asked` never came (tried a few times): what was known stays, the news
+    /// that waited apply over it, and the next ones as they come. True when that changed
+    /// anything.
+    pub fn list_failed(&mut self, asked: u64) -> bool {
+        if asked != self.asked || self.listed {
+            return false;
+        }
+        self.listed = true;
+        self.apply_early();
+        true
+    }
+
+    /// One `install.changed`. True when the rows changed.
+    pub fn news(&mut self, seq: u64, row: JobRow) -> bool {
+        if !self.listed {
+            // The newest news are the ones worth keeping.
+            if self.early.len() >= MAX_JOBS * 4 {
+                self.early.remove(0);
+            }
+            self.early.push((seq, row));
+            return false;
+        }
+        if seq <= self.seq {
+            return false;
+        }
+        merge(&mut self.rows, row);
+        true
+    }
+
+    /// A daemon without the queue: no job at all.
+    pub fn clear(&mut self) {
+        *self = Self {
+            asked: self.asked,
+            ..Self::default()
+        };
+    }
+
+    fn apply_early(&mut self) {
+        for (news_seq, row) in std::mem::take(&mut self.early) {
+            if news_seq > self.seq {
+                merge(&mut self.rows, row);
+            }
+        }
     }
 }
 
@@ -193,7 +291,7 @@ pub fn to_json(rows: &[JobRow]) -> String {
             serde_json::json!({
                 "job": r.job, "game": r.game, "verb": r.verb, "state": r.state,
                 "stage": r.stage, "done": r.done, "total": r.total, "rate": r.rate,
-                "eta": r.eta, "error": r.error,
+                "eta": r.eta, "error": r.error, "going": r.files_going,
             })
         })
         .collect();
@@ -218,7 +316,60 @@ mod tests {
             rate_bps: Some(5),
             eta_s: Some(18),
             error: None,
+            files_going: false,
         }
+    }
+
+    fn row(id: &str, state: InstallPhase) -> JobRow {
+        JobRow::of(&job(id, state)).unwrap()
+    }
+
+    #[test]
+    fn only_the_newest_listing_asked_for_applies() {
+        let mut jobs = Jobs::default();
+        let first = jobs.ask();
+        let second = jobs.ask();
+        assert!(jobs.listed(second, vec![row("a", InstallPhase::Running)], 10));
+        // A news after the newer listing: the job ended.
+        assert!(jobs.news(11, row("a", InstallPhase::Done)));
+        // The older listing lands late: it must not bring back the old state.
+        assert!(!jobs.listed(first, vec![row("a", InstallPhase::Running)], 5));
+        assert_eq!(jobs.rows()[0].state, "done");
+    }
+
+    #[test]
+    fn a_listing_that_never_comes_lets_the_news_through() {
+        let mut jobs = Jobs::default();
+        let asked = jobs.ask();
+        assert!(
+            !jobs.news(3, row("a", InstallPhase::Running)),
+            "waits for the listing"
+        );
+        assert!(jobs.rows().is_empty());
+        assert!(jobs.list_failed(asked));
+        assert_eq!(jobs.rows()[0].state, "running");
+        assert!(jobs.news(4, row("a", InstallPhase::Done)));
+        assert_eq!(jobs.rows()[0].state, "done");
+        // A listing asked again later applies as usual.
+        let again = jobs.ask();
+        assert!(jobs.listed(again, Vec::new(), 9));
+        assert!(jobs.rows().is_empty());
+        assert!(
+            !jobs.news(8, row("a", InstallPhase::Running)),
+            "older than the listing"
+        );
+    }
+
+    #[test]
+    fn files_that_go_are_told_only_while_the_job_is_on_its_way() {
+        let mut going = job("u", InstallPhase::Running);
+        going.files_going = true;
+        assert!(JobRow::of(&going).unwrap().files_going);
+        going.state = InstallPhase::Done;
+        assert!(!JobRow::of(&going).unwrap().files_going);
+        let json: serde_json::Value =
+            serde_json::from_str(&to_json(&[row("a", InstallPhase::Queued)])).unwrap();
+        assert_eq!(json[0]["going"], false);
     }
 
     #[test]

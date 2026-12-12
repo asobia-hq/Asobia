@@ -147,6 +147,14 @@ pub struct InstallJob {
     /// With `failed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<RpcError>,
+    /// An uninstall whose files already go: it can no longer be paused or cancelled
+    /// (`install.files_going`). Sent only when true.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub files_going: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

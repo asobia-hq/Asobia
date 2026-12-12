@@ -1997,12 +1997,12 @@
             <translation>게임이 실행 중이에요. 먼저 게임을 종료한 다음 다시 해 보세요.</translation>
         </message>
         <message id="install.error.unknown_paths">
-            <source>I don't know where this game keeps its saves, so I didn't delete it.</source>
-            <translation>이 게임의 세이브 데이터 위치를 몰라서 삭제하지 않았어요.</translation>
+            <source>I don't know where this game keeps its saves, so I didn't delete it. Delete it again to go without a copy.</source>
+            <translation>이 게임이 세이브를 어디에 두는지 몰라서 지우지 않았어요. 다시 지우면 사본 없이 지울 수 있어요.</translation>
         </message>
         <message id="install.error.saves">
-            <source>I couldn't copy all the saves, so I left the game on the disk.</source>
-            <translation>세이브 데이터를 전부 복사하지 못해서 게임을 디스크에 그대로 뒀어요.</translation>
+            <source>I couldn't copy all the saves, so I left the game on the disk. Delete it again to go without a copy.</source>
+            <translation>세이브를 전부 복사하지 못해서 게임을 디스크에 남겨 두었어요. 다시 지우면 사본 없이 지울 수 있어요.</translation>
         </message>
         <message id="shell.queued">
             <source>“%1” is in the downloads</source>
@@ -2059,6 +2059,38 @@
         <message id="downloads.title">
             <source>Downloads</source>
             <translation>다운로드</translation>
+        </message>
+        <message id="shell.play_busy">
+            <source>I'm working on the files of “%1”: you can play once that's done.</source>
+            <translation>지금 “%1”의 파일을 작업하고 있어요. 끝나면 플레이할 수 있어요.</translation>
+        </message>
+        <message id="game.uninstall_confirm.body_partial">
+            <source>I can't copy some of its saves. I'll copy the ones I can, then delete the game's files. The copy stays in Asobia.</source>
+            <translation>일부 세이브는 복사할 수 없어요. 복사할 수 있는 것만 복사한 다음 게임 파일을 지울게요. 사본은 Asobia에 남아요.</translation>
+        </message>
+        <message id="game.uninstall_confirm.body_no_copy">
+            <source>Last time I couldn't copy its saves. If you delete it now, I won't make a copy: saves kept in the game's folder will be gone for good.</source>
+            <translation>지난번에 세이브를 복사하지 못했어요. 지금 지우면 사본을 만들지 않아요. 게임 폴더에 있는 세이브는 영영 사라져요.</translation>
+        </message>
+        <message id="game.uninstall_confirm.delete_no_copy">
+            <source>Delete without a copy</source>
+            <translation>사본 없이 지우기</translation>
+        </message>
+        <message id="install.error.saves_busy">
+            <source>Something else is using this game right now, so I left it as it is. Try again in a bit.</source>
+            <translation>지금 다른 무언가가 이 게임을 쓰고 있어서 그대로 두었어요. 잠시 후 다시 해 봐요.</translation>
+        </message>
+        <message id="install.error.vault">
+            <source>I can't reach the place where I keep copies of saves, so I left the game on the disk.</source>
+            <translation>세이브 사본을 보관하는 곳에 닿을 수 없어서 게임을 디스크에 남겨 두었어요.</translation>
+        </message>
+        <message id="install.error.files_going">
+            <source>I'm already deleting the game's files, so I can't stop now. It won't take long.</source>
+            <translation>이미 게임 파일을 지우고 있어서 지금은 멈출 수 없어요. 금방 끝나요.</translation>
+        </message>
+        <message id="install.error.queue_unavailable">
+            <source>I can't read my list of downloads right now, so I'm not taking new ones. Restart Asobia, or update it if you went back to an older version.</source>
+            <translation>지금은 다운로드 목록을 읽을 수 없어서 새 다운로드를 받지 않아요. Asobia를 다시 시작하거나, 예전 버전으로 돌아갔다면 업데이트해 주세요.</translation>
         </message>
     </context>
 </TS>

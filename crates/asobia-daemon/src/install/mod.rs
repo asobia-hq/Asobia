@@ -13,6 +13,8 @@
 //!              launch lock held until the files are gone) -> the engine
 //! news: install.changed for every change (the whole job), library.changed when one ends
 //!       done (its owner changed); the queue in `installs.json` of the data folder
+//! a launch: refused while the game has an update, a repair or an uninstall on its way
+//!       (install.game_busy); else every job is held at once (the launch's gate)
 //! a watch thread: a launch runs -> the queue holds every job; none -> they go on
 //! ```
 //!
@@ -31,13 +33,13 @@ mod steam;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use asobia_install::{
-    Added, Failure, Guard, Hooks, InstallEngine, Job, Phase, Queue, Refused, Request, Saved,
-    SavesCopy, Scheduler, Sink, Stage, Target, Timing, Verb,
+    Added, Failure, Guard, Hooks, InstallEngine, Job, NotStoppable, Phase, Queue, Refused, Request,
+    Saved, SavesCopy, Scheduler, Sink, Stage, Target, Timing, Verb,
 };
 use asobia_platform::opener::Opener;
 use asobia_rpc::error::codes;
@@ -53,7 +55,7 @@ use asobia_rpc::methods::library::{GameSummary, PlayState};
 use asobia_rpc::{EventBus, RpcError};
 use uuid::Uuid;
 
-use crate::launch::{Launcher, UninstallCopy};
+use crate::launch::{LaunchGate, Launcher, UninstallCopy};
 use crate::library::{EngineCopyState, Library};
 use crate::log::Log;
 
@@ -85,6 +87,10 @@ pub struct Installs {
     events: Arc<OnceLock<EventBus>>,
     watch: Mutex<Option<JoinHandle<()>>>,
     stopping: Arc<AtomicBool>,
+    /// The queue's file of the last run could be neither read nor put aside, or a newer
+    /// Asobia wrote it: it is not written over, so no new job is taken this run (its owner
+    /// would be lost at the next start).
+    file_kept: bool,
 }
 
 impl Installs {
@@ -104,10 +110,18 @@ impl Installs {
                 Queue::restore(saved, JOBS_PER_DISK)
             }
             file::Read::None => Queue::new(JOBS_PER_DISK),
+            file::Read::Newer => {
+                keep_file = true;
+                setup.log.line(
+                    "install: the queue's file is of a newer Asobia; it stays as it is, and no \
+                     job is taken this run",
+                );
+                Queue::new(JOBS_PER_DISK)
+            }
             file::Read::Bad(why) => {
                 keep_file = file::still_there(&setup.data_dir);
                 let kept = if keep_file {
-                    "it stays as it is and is not written this run"
+                    "it stays as it is, and no job is taken this run"
                 } else {
                     "it was put aside"
                 };
@@ -141,6 +155,7 @@ impl Installs {
             events,
             watch: Mutex::new(None),
             stopping: Arc::new(AtomicBool::new(false)),
+            file_kept: keep_file,
         })
     }
 
@@ -155,7 +170,11 @@ impl Installs {
         if self.scheduler.engines().is_empty() {
             return;
         }
-        self.scheduler.set_playing(self.launcher.busy());
+        self.launcher.set_gate(Arc::new(Gate(Arc::downgrade(self))));
+        // With the launches' slots held, so no launch slips in between (its gate holds
+        // the jobs itself; a stale "nobody plays" must not undo that).
+        self.launcher
+            .with_busy(|busy| self.scheduler.set_playing(busy));
         self.scheduler.pump();
         let me = Arc::downgrade(self);
         let stopping = Arc::clone(&self.stopping);
@@ -167,7 +186,9 @@ impl Installs {
                     let Some(installs) = me.upgrade() else {
                         return;
                     };
-                    installs.scheduler.set_playing(installs.launcher.busy());
+                    installs
+                        .launcher
+                        .with_busy(|busy| installs.scheduler.set_playing(busy));
                 }
             });
         match spawned {
@@ -265,19 +286,19 @@ impl Installs {
     pub fn pause(&self, job: &JobId) -> Result<(), RpcError> {
         self.scheduler
             .pause(&asobia_install::JobId(job.0.clone()))
-            .map_err(|_| RpcError::new(codes::UNKNOWN_JOB))
+            .map_err(control_error)
     }
 
     pub fn resume(&self, job: &JobId) -> Result<(), RpcError> {
         self.scheduler
             .resume(&asobia_install::JobId(job.0.clone()))
-            .map_err(|_| RpcError::new(codes::UNKNOWN_JOB))
+            .map_err(control_error)
     }
 
     pub fn cancel(&self, job: &JobId) -> Result<(), RpcError> {
         self.scheduler
             .cancel(&asobia_install::JobId(job.0.clone()))
-            .map_err(|_| RpcError::new(codes::UNKNOWN_JOB))
+            .map_err(control_error)
     }
 
     /// Sets who installed each game (a listing page).
@@ -342,6 +363,9 @@ impl Installs {
         disk: String,
         saves_copy: SavesCopy,
     ) -> Result<InstallStarted, RpcError> {
+        if self.file_kept {
+            return Err(RpcError::new(codes::INSTALL_QUEUE_UNAVAILABLE));
+        }
         let request = Request {
             id: asobia_install::JobId(Uuid::now_v7().to_string()),
             game: game.0.clone(),
@@ -378,6 +402,43 @@ impl Installs {
                 RpcError::internal()
             }
         }
+    }
+}
+
+/// The launches' gate: the queue refuses a game whose files change, and holds the rest
+/// once a launch starts. Weak: the launcher outlives nothing it should keep alive.
+struct Gate(Weak<Installs>);
+
+impl LaunchGate for Gate {
+    fn check(&self, game: &GameId) -> Result<(), RpcError> {
+        let Some(installs) = self.0.upgrade() else {
+            return Ok(());
+        };
+        match installs.scheduler.active_of(&game.0) {
+            Some(job) if job.verb != Verb::Install => Err(busy(&job.id)),
+            _ => Ok(()),
+        }
+    }
+
+    fn starts(&self, game: &GameId) -> Result<(), RpcError> {
+        let Some(installs) = self.0.upgrade() else {
+            return Ok(());
+        };
+        installs
+            .scheduler
+            .launch_starts(&game.0)
+            .map_err(|job| busy(&job))
+    }
+}
+
+fn busy(job: &asobia_install::JobId) -> RpcError {
+    RpcError::new(codes::INSTALL_GAME_BUSY).with("job", job.0.clone())
+}
+
+fn control_error(e: NotStoppable) -> RpcError {
+    match e {
+        NotStoppable::NotActive => RpcError::new(codes::UNKNOWN_JOB),
+        NotStoppable::FilesGoing => RpcError::new(codes::INSTALL_FILES_GOING),
     }
 }
 
@@ -427,6 +488,7 @@ pub fn wire(job: &Job) -> InstallJob {
         rate_bps: job.rate_bps.filter(|_| job.phase == Phase::Running),
         eta_s: job.eta_s().filter(|_| job.phase == Phase::Running),
         error: job.failure.as_ref().map(failure_error),
+        files_going: job.files_going && job.is_active(),
     }
 }
 
@@ -443,21 +505,27 @@ pub fn failure_error(failure: &Failure) -> RpcError {
     }
 }
 
-/// The copy of the saves before an uninstall (`Launcher::copy_before_uninstall`).
+/// Before a job's engine: the game's launch lock for every job that changes an installed
+/// game's files, held until the engine returned; first the copy of the saves before an
+/// uninstall (`Launcher::copy_before_uninstall`), unless its files already go.
 struct DaemonHooks {
     launcher: Arc<Launcher>,
 }
 
 impl Hooks for DaemonHooks {
     fn before(&self, job: &Job) -> Result<Option<Guard>, Failure> {
-        if job.verb != Verb::Uninstall {
-            return Ok(None);
-        }
         let game = GameId(job.game.clone());
-        match self
-            .launcher
-            .copy_before_uninstall(&game, uninstall_copy(job.saves_copy))
-        {
+        let lock = match job.verb {
+            // Files of a game that is not installed: nothing to start meanwhile.
+            Verb::Install => return Ok(None),
+            Verb::Update | Verb::Repair => self.launcher.lock_for_files(&game),
+            // Q8: a restart goes on deleting, with no copy of a half-deleted folder.
+            Verb::Uninstall if job.files_going => self.launcher.lock_for_files(&game),
+            Verb::Uninstall => self
+                .launcher
+                .copy_before_uninstall(&game, uninstall_copy(job.saves_copy)),
+        };
+        match lock {
             Ok(lock) => Ok(Some(Box::new(lock))),
             Err(e) => Err(Failure::new(&e.kind, e.retryable)),
         }

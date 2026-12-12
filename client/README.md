@@ -232,15 +232,22 @@ that the page follows the library's row, not the copy of the game it opened with
 A store Asobia downloads itself (protocol 1.15, feature `installs`; every store but Steam,
 through an install engine of the daemon; `docs/spec/install.md`) gets Download as a job of the
 daemon's queue: `game.install` answers the job, and its news come as `install.changed` on the
-events thread (`install_link.rs`; the backend lists the queue once per load and applies only news
-newer than the listing). `Backend.installJobs` is the queue as one JSON array, `Main.qml` reads
-it into `installJobs`, `activeJobs` and `jobOf(id)`. The card says what happens under its title
-and shows a bar on its cover (`parts/DownloadBar.qml`); the game page shows the job where Play
-is, with a pause (or go on) and a cancel; the downloads button at the bottom trailing corner
-opens a compact list of the jobs (`parts/Downloads.qml`; Esc closes it). The end of a job is said
-once in the snackbar. The card menu of a game Asobia installed (`GameSummary.installed_by`,
-`Backend.installedByOf`) has "Check files" and "Delete from disk"; the deletion asks first and
-says what happens to the saves (a copy first, none when nobody knows where they are). The fake
+events thread (`install_link.rs`, `Jobs`: the backend lists the queue at each load and when
+events were dropped, applies only the newest listing it asked for and only news newer than it,
+and tries a listing that fails twice more before it lets the news through over what it knew).
+`Backend.installJobs` is the queue as one JSON array, `Main.qml` reads it into `installJobs`,
+`activeJobs` and `jobOf(id)`. The card says what happens under its title and shows a bar on its
+cover (`parts/DownloadBar.qml`); the game page shows the job where Play is, with a pause (or go
+on) and a cancel (their buttons wait, off, until the job's state moves); the downloads button at
+the bottom trailing corner opens a compact list of the jobs (`parts/Downloads.qml`; rows belong
+to jobs, not places, so the focus stays on its job; Esc closes it), and the pages keep room for
+it at their bottom. An uninstall whose files already go has no pause and no cancel. Play of a
+game with an update, a check or a deletion on its way says why it waits, wherever it is pressed
+(`Main.play`). The end of a job is said once in the snackbar. The card menu of a game Asobia
+installed (`GameSummary.installed_by`, `Backend.installedByOf`) has "Check files" and "Delete
+from disk"; the deletion asks first and says what happens to the saves (a copy first; what can
+be copied when some can't; none when nobody knows where they are or the game keeps none; after a
+copy that did not work, the next deletion offers to go without one). The fake
 daemon downloads its Epic game Zinnia Falls with the fake engine in about four seconds
 (`ASOBIA_FAKE_INSTALL_TICK_MS`, 100 by default, times 40 steps); its "Check files" fails as a
 store that does not answer, so the failure's words show. The smoke test walks all of it

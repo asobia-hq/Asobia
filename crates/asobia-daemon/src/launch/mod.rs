@@ -40,7 +40,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -193,6 +193,17 @@ impl asobia_core::launch::PlanGate for Admission {
     }
 }
 
+/// What a launch asks the downloads (`install/`), with the slots held: a game whose files
+/// an update, a repair or an uninstall changes is refused, and once the launch is sure to
+/// start every other job is held at once.
+pub trait LaunchGate: Send + Sync {
+    /// Before the game's launch lock is taken: a job that holds that lock is named
+    /// (`install.game_busy`) instead of `launch.busy`.
+    fn check(&self, game: &GameId) -> Result<(), RpcError>;
+    /// Right before the launch takes its slot: the same check again, and the hold.
+    fn starts(&self, game: &GameId) -> Result<(), RpcError>;
+}
+
 /// The daemon's launches; see the module docs.
 pub struct Launcher {
     setup: LaunchSetup,
@@ -200,6 +211,7 @@ pub struct Launcher {
     running: Mutex<HashMap<GameId, Running>>,
     /// Told whenever a launch ends.
     ended: Condvar,
+    gate: OnceLock<Arc<dyn LaunchGate>>,
 }
 
 /// One launch while it runs.
@@ -233,7 +245,13 @@ impl Launcher {
             setup,
             running: Mutex::new(HashMap::new()),
             ended: Condvar::new(),
+            gate: OnceLock::new(),
         }
+    }
+
+    /// See [`LaunchGate`]; set once.
+    pub fn set_gate(&self, gate: Arc<dyn LaunchGate>) {
+        let _ = self.gate.set(gate);
     }
 
     /// `game.launch`: the checks that answer at once, then the launch on its own thread.
@@ -317,6 +335,9 @@ impl Launcher {
             if slots.contains_key(&game) {
                 return Err(RpcError::new(codes::LAUNCH_ALREADY_RUNNING));
             }
+            if let Some(gate) = self.gate.get() {
+                gate.check(&game)?;
+            }
             let lock = match take_game_lock(&self.setup.data_dir, &key) {
                 Ok(lock) => lock,
                 Err(LockRefused::Busy) => return Err(RpcError::new(codes::LAUNCH_BUSY)),
@@ -325,6 +346,10 @@ impl Launcher {
                     return Err(RpcError::new(codes::LAUNCH_PREFLIGHT_FAILED));
                 }
             };
+            // Last, so a launch refused here holds no download for nothing.
+            if let Some(gate) = self.gate.get() {
+                gate.starts(&game)?;
+            }
             slots.insert(
                 game.clone(),
                 Running {
@@ -438,6 +463,13 @@ impl Launcher {
     /// Whether any launch runs: the daemon then stays, with or without a window.
     pub fn busy(&self) -> bool {
         !self.slots().is_empty()
+    }
+
+    /// Runs `f` with whether any launch runs, the slots held meanwhile: no launch starts
+    /// or ends between the look and what `f` does with it.
+    pub fn with_busy<R>(&self, f: impl FnOnce(bool) -> R) -> R {
+        let slots = self.slots();
+        f(!slots.is_empty())
     }
 
     /// How many games run now (`running`, not just starting or ending): what keeps

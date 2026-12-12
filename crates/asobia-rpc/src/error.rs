@@ -149,6 +149,12 @@ pub mod codes {
     pub const INSTALL_UNREACHABLE: Code = code(1605, "install.unreachable", true);
     /// A job failed for another reason of its engine.
     pub const INSTALL_FAILED: Code = code(1606, "install.failed", true);
+    /// `installs.pause`, `installs.cancel`: an uninstall whose files already go cannot be
+    /// stopped; it ends by itself.
+    pub const INSTALL_FILES_GOING: Code = code(1607, "install.files_going", false);
+    /// The queue's file of an earlier run could be neither read nor put aside (or a newer
+    /// Asobia wrote it): no new job this run, since its owner could not be kept.
+    pub const INSTALL_QUEUE_UNAVAILABLE: Code = code(1608, "install.queue_unavailable", false);
     // ----- 2xxx: saves --------------------------------------------------------
     pub const UNKNOWN_SNAPSHOT: Code = code(2001, "saves.unknown_snapshot", false);
     /// The files changed since `saves.restore.plan`; plan again.
@@ -262,6 +268,8 @@ pub mod codes {
         INSTALL_CANNOT_WRITE,
         INSTALL_UNREACHABLE,
         INSTALL_FAILED,
+        INSTALL_FILES_GOING,
+        INSTALL_QUEUE_UNAVAILABLE,
         UNKNOWN_SNAPSHOT,
         PLAN_CHANGED,
         NOTHING_TO_UNDO,

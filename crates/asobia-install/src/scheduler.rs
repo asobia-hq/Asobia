@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use crate::engine::{Control, InstallEngine, RunEnd, Work};
 use crate::kinds;
 use crate::queue::{
-    Added, End, Failure, Installation, Job, JobId, NotActive, Phase, Queue, Refused, Request,
-    Saved, Stage, Stop, Target, Verb,
+    Added, End, Failure, Installation, Job, JobId, NotStoppable, Phase, Queue, Refused, Request,
+    Saved, Stop, Target, Verb,
 };
 
 /// Whatever a hook must hold until the job's engine returned (the daemon: the game's
@@ -167,16 +167,28 @@ impl Scheduler {
         Ok(added)
     }
 
-    pub fn pause(&self, id: &JobId) -> Result<(), NotActive> {
+    pub fn pause(&self, id: &JobId) -> Result<(), NotStoppable> {
         self.change(id, Queue::pause)
     }
 
-    pub fn resume(&self, id: &JobId) -> Result<(), NotActive> {
+    pub fn resume(&self, id: &JobId) -> Result<(), NotStoppable> {
         self.change(id, Queue::resume)
     }
 
-    pub fn cancel(&self, id: &JobId) -> Result<(), NotActive> {
+    pub fn cancel(&self, id: &JobId) -> Result<(), NotStoppable> {
         self.change(id, Queue::cancel)
+    }
+
+    /// A launch of `game` starts ([`Queue::launch_starts`]): refused with the job in the
+    /// way while the game has an update, a repair or an uninstall on its way, else every
+    /// job is held at once (not half a second later, when a watch would look).
+    pub fn launch_starts(&self, game: &str) -> Result<(), JobId> {
+        let mut queue = self.inner.lock();
+        let changed = queue.launch_starts(game)?;
+        if !changed.is_empty() {
+            self.inner.announce(&queue, &changed, true);
+        }
+        Ok(())
     }
 
     /// A game started (`true`) or every game ended (`false`).
@@ -266,8 +278,8 @@ impl Scheduler {
     fn change(
         &self,
         id: &JobId,
-        f: fn(&mut Queue, &JobId) -> Result<(), NotActive>,
-    ) -> Result<(), NotActive> {
+        f: fn(&mut Queue, &JobId) -> Result<(), NotStoppable>,
+    ) -> Result<(), NotStoppable> {
         {
             let mut queue = self.inner.lock();
             f(&mut queue, id)?;
@@ -299,10 +311,15 @@ impl Inner {
         }
     }
 
-    fn set_stage(&self, id: &JobId, stage: Stage) {
+    /// [`Queue::begin_work`], told and kept before the engine starts: a restart must know
+    /// that an uninstall's files began to go (Q8).
+    fn begin_work(&self, id: &JobId) -> bool {
         let mut queue = self.lock();
-        queue.set_stage(id, stage);
-        self.announce(&queue, std::slice::from_ref(id), false);
+        let begun = queue.begin_work(id);
+        if begun {
+            self.announce(&queue, std::slice::from_ref(id), true);
+        }
+        begun
     }
 
     fn finish(&self, id: &JobId, end: End) {
@@ -340,17 +357,13 @@ fn run_steps(inner: &Arc<Inner>, id: &JobId) -> End {
         return End::Failed(Failure::new(kinds::FAILED, false));
     };
     // The stage is `saves` from the start when the job copies them (`Queue::take_starts`).
-    let copies_saves = job.stage == Stage::Saves;
     let guard = match inner.hooks.before(&job) {
         Ok(guard) => guard,
         Err(failure) => return End::Failed(failure),
     };
     // Paused or cancelled while the saves were copied: the engine never starts.
-    if inner.lock().stop_of(id).is_some() {
+    if !inner.begin_work(id) {
         return End::Stopped;
-    }
-    if copies_saves {
-        inner.set_stage(id, Stage::Work);
     }
     let now = Instant::now();
     inner.meters().insert(
