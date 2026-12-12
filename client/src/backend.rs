@@ -79,6 +79,9 @@ pub mod qobject {
         // The daemon signs Epic accounts in through legendary (protocol 1.17, feature
         // `epic_accounts`): the settings' "Epic accounts".
         #[qproperty(bool, can_epic, cxx_name = "canEpic")]
+        // The daemon also signs Epic in through the browser, with a code the player pastes
+        // (protocol 1.18, feature `epic_sign_in_ways`): the dialog offers that way too.
+        #[qproperty(bool, can_epic_ways, cxx_name = "canEpicWays")]
         // Epic's accounts, legendary and the last sign-in as one JSON object
         // (`epic_link::to_json`); "{}" without them.
         #[qproperty(QString, epic_state, cxx_name = "epicState")]
@@ -293,9 +296,9 @@ pub mod qobject {
         #[cxx_name = "installActed"]
         fn install_acted(self: Pin<&mut Backend>, id: QString, verb: QString, error_kind: QString);
 
-        /// The answer to an Epic account call (`action`: `sign_in`, `cancel`, `sign_out`):
-        /// `error_kind` is "" when the daemon took it, else the machine key the window
-        /// translates.
+        /// The answer to an Epic account call (`action`: `sign_in`, `sign_in_code`, `cancel`,
+        /// `sign_out`): `error_kind` is "" when the daemon took it, else the machine key the
+        /// window translates (`epic.code_bad`: no code in what was pasted).
         #[qsignal]
         #[cxx_name = "epicActed"]
         fn epic_acted(self: Pin<&mut Backend>, action: QString, error_kind: QString);
@@ -608,12 +611,20 @@ pub mod qobject {
         fn epic_refresh(self: Pin<&mut Backend>);
 
         /// Starts an Epic sign-in (`epic.sign_in`): `get_tool` once the user agreed to
-        /// download legendary; `account` signs an account in again ("" for a new one). Ends
-        /// with `epicActed("sign_in", ...)`; its steps come in `epicState`. Only on the
-        /// user's press.
+        /// download legendary; `account` signs an account in again ("" for a new one); `way`
+        /// is "window" (Asobia's sign-in window) or "browser" (only with `canEpicWays`: the
+        /// system browser, and the code pasted back). Ends with `epicActed("sign_in", ...)`;
+        /// its steps come in `epicState`. Only on the user's press.
         #[qinvokable]
         #[cxx_name = "epicSignIn"]
-        fn epic_sign_in(self: Pin<&mut Backend>, get_tool: bool, account: &QString);
+        fn epic_sign_in(self: Pin<&mut Backend>, get_tool: bool, account: &QString, way: &QString);
+
+        /// Hands what the player pasted to the browser way's sign-in (`epic.sign_in_code`);
+        /// ends with `epicActed("sign_in_code", ...)`. The text is a secret: it is sent and
+        /// dropped, never logged and never kept in a property.
+        #[qinvokable]
+        #[cxx_name = "epicSignInCode"]
+        fn epic_sign_in_code(self: Pin<&mut Backend>, text: &QString);
 
         /// Cancels the Epic sign-in on its way; ends with `epicActed("cancel", ...)`.
         #[qinvokable]
@@ -1027,6 +1038,13 @@ pub mod qobject {
         #[cxx_name = "smokeSetJobs"]
         fn smoke_set_jobs(self: Pin<&mut Backend>, json: &QString);
 
+        /// Smoke test only (`ASOBIA_SMOKE=1`; otherwise it does nothing): whether the fake
+        /// daemon's sign-in window can open (`false`: the window way fails with
+        /// `epic.window_unavailable`, as on a computer without WebView2).
+        #[qinvokable]
+        #[cxx_name = "smokeEpicWindow"]
+        fn smoke_epic_window(self: &Backend, available: bool);
+
         /// Smoke test only (`ASOBIA_SMOKE=1`; otherwise it does nothing): types one key
         /// into the window, with Qt key and modifier codes.
         #[qinvokable]
@@ -1259,6 +1277,7 @@ pub struct BackendRust {
     plan_seq: u64,
     install_jobs: QString,
     can_epic: bool,
+    can_epic_ways: bool,
     epic_state: QString,
     /// How many `epic.changed` events were applied: a reading of `epic.accounts` asked
     /// before the last of them is older than what the window shows, and is dropped (the
@@ -1364,6 +1383,7 @@ impl Default for BackendRust {
             plan_seq: 0,
             install_jobs: QString::from("[]"),
             can_epic: false,
+            can_epic_ways: false,
             epic_state: QString::from("{}"),
             epic_news: 0,
             jobs: install_link::Jobs::default(),
@@ -1953,6 +1973,10 @@ impl qobject::Backend {
             .link
             .as_ref()
             .is_some_and(|link| !link.client.is_closed() && epic_link::can_epic(link));
+        let can_epic_ways = self
+            .link
+            .as_ref()
+            .is_some_and(|link| !link.client.is_closed() && epic_link::can_sign_in_ways(link));
         let can_add_games = self.add_link().is_some();
         let can_saves = self
             .link
@@ -2017,6 +2041,7 @@ impl qobject::Backend {
         self.as_mut().set_can_queue(can_queue);
         self.as_mut().set_can_plan(can_plan);
         self.as_mut().set_can_epic(can_epic);
+        self.as_mut().set_can_epic_ways(can_epic_ways);
         if let Some(link) = self
             .link
             .clone()
@@ -2803,10 +2828,25 @@ impl qobject::Backend {
         }
     }
 
-    pub fn epic_sign_in(self: Pin<&mut Self>, get_tool: bool, account: &QString) {
+    pub fn epic_sign_in(self: Pin<&mut Self>, get_tool: bool, account: &QString, way: &QString) {
         let account = account.to_string();
+        let way = epic_link::way_of(&way.to_string());
+        // The browser way only with a daemon that has it: an older one would refuse the
+        // unknown field's value, or worse, ignore it and open a window.
+        if way == asobia_rpc::methods::epic::EpicSignInWay::Browser && !self.can_epic_ways {
+            self.epic_acted(QString::from("sign_in"), QString::from("link.unsupported"));
+            return;
+        }
         self.epic_call("sign_in", move |link| {
-            epic_link::sign_in(link, get_tool, &account)
+            epic_link::sign_in(link, get_tool, &account, way)
+        });
+    }
+
+    pub fn epic_sign_in_code(self: Pin<&mut Self>, text: &QString) {
+        // Moved into the call's thread and dropped there once sent (epic_link wipes it).
+        let text = text.to_string();
+        self.epic_call("sign_in_code", move |link| {
+            epic_link::sign_in_code(link, text)
         });
     }
 
@@ -2982,6 +3022,13 @@ impl qobject::Backend {
             return;
         }
         self.set_install_jobs(json.clone());
+    }
+
+    pub fn smoke_epic_window(&self, available: bool) {
+        if std::env::var("ASOBIA_SMOKE").as_deref() != Ok("1") {
+            return;
+        }
+        crate::fake_epic::set_window_available(available);
     }
 
     pub fn smoke_folder_calls(&self) -> QString {

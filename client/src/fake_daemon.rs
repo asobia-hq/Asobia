@@ -25,8 +25,9 @@
 //! there instead, such as a trailer a real daemon downloaded, to watch it play. The hostile
 //! mode answers a URL and a `file:` share there, which the window must not play.
 //!
-//! Epic accounts (protocol 1.17): a made-up legendary and sign-in in a few steps
-//! (`fake_epic.rs`); nothing is downloaded and no window opens.
+//! Epic accounts (protocol 1.17; 1.18: the window way and the browser way): a made-up
+//! legendary and sign-in in a few steps (`fake_epic.rs`); nothing is downloaded, no window
+//! or browser opens.
 //!
 //! Adding games (protocol 1.5, `library.inspect` and `library.add`): made-up answers by the
 //! path's text, and the games added are kept for the life of the process (`fake_add.rs`).
@@ -231,6 +232,9 @@ fn start_full(
             crate::install_link::FEATURE_INSTALLS.into(),
             // Epic accounts (protocol 1.17): a made-up legendary and sign-in, `fake_epic.rs`.
             crate::epic_link::FEATURE_EPIC_ACCOUNTS.into(),
+            // Its two ways to sign in (protocol 1.18): the window, or the browser and a pasted
+            // code, `fake_epic.rs`.
+            crate::epic_link::FEATURE_EPIC_SIGN_IN_WAYS.into(),
             // The Download dialog's questions (draft): made-up disks, `fake_install.rs`.
             asobia_rpc::methods::install_plan::FEATURE.into(),
         ],

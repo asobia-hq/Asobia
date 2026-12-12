@@ -1,11 +1,20 @@
-//! Epic accounts in the fake daemon (protocol 1.17, feature `epic_accounts`): a made-up
-//! legendary that is "downloaded" and "signs in" in a few made-up steps, without any
-//! program, window or network.
+//! Epic accounts in the fake daemon (protocol 1.17, feature `epic_accounts`; 1.18, feature
+//! `epic_sign_in_ways`): a made-up legendary that is "downloaded" and "signs in" in a few
+//! made-up steps, without any program, window, browser or network.
 //!
 //! - legendary starts `missing`: Add asks the user first, then `epic.sign_in {get_tool}`
-//!   "downloads" it (`downloading` in four steps), then `waiting` (as if legendary's window
-//!   were open), `reading`, `done`. Each new account gets the next made-up name ("Fake
-//!   Player", "Second Player", ...), 12 games and none installed.
+//!   "downloads" it (`downloading` in four steps), then the way asked for, `reading`, `done`.
+//!   Each new account gets the next made-up name ("Fake Player", "Second Player", ...), 12
+//!   games and none installed.
+//!
+//! | Way | What the fake does |
+//! |---|---|
+//! | `window` (the default) | `waiting` (as if Asobia's sign-in window were open) for three steps, then on |
+//! | `browser` | `waiting_code` with [`FAKE_BROWSER_URL`] until `epic.sign_in_code` brings [`FAKE_CODE`] (alone, in a `code=` address or as the `authorizationCode` of a JSON page); any other text is `epic.code_bad` and it keeps waiting |
+//!
+//! - The window "cannot open" while the smoke test says so ([`set_window_available`]): the
+//!   window way is refused at once with `epic.window_unavailable`, or, after a download of
+//!   legendary, ends `failed` with it.
 //! - `epic.sign_in_cancel` while it waits: `cancelled`.
 //! - The `fail` mode: the first sign-in fails (`epic.sign_in_failed`); the next works.
 //! - The `hostile` mode: an account is there already, signed out, with a 5000-character
@@ -22,8 +31,9 @@ use std::time::Duration;
 use asobia_rpc::error::codes;
 use asobia_rpc::method::{NoParams, NoResult};
 use asobia_rpc::methods::epic::{
-    EpicAccount, EpicAccountRef, EpicAccounts, EpicChangedEvent, EpicSignIn, EpicSignInCancel,
-    EpicSignInParams, EpicSignInPhase, EpicSignInState, EpicSignOut, EpicState, EpicTool,
+    EPIC_CODE_TEXT_MAX_BYTES, EpicAccount, EpicAccountRef, EpicAccounts, EpicChangedEvent,
+    EpicSignIn, EpicSignInCancel, EpicSignInCode, EpicSignInCodeParams, EpicSignInParams,
+    EpicSignInPhase, EpicSignInState, EpicSignInWay, EpicSignOut, EpicState, EpicTool,
     EpicToolState,
 };
 use asobia_rpc::{EventBus, Router, RpcError};
@@ -35,6 +45,44 @@ const NAMES: [&str; 3] = ["Fake Player", "Second Player", "Third Player"];
 
 /// The made-up size of legendary.
 const TOOL_BYTES: u64 = 17_654_404;
+
+/// The page the browser way "opens": a name that never resolves (`.invalid`), so nothing is
+/// ever reached even if a window opened it.
+pub const FAKE_BROWSER_URL: &str = "https://example.invalid/sign-in";
+
+/// The only code the fake takes: 32 hex digits, the shape of Epic's.
+pub const FAKE_CODE: &str = "fa4ec0defa4ec0defa4ec0defa4ec0de";
+
+/// How long the browser way waits for a code before it gives up, as the daemon's limit.
+const CODE_WAIT: Duration = Duration::from_secs(10 * 60);
+
+/// Whether the fake sign-in window can open (the smoke test turns it off and on again).
+static WINDOW_AVAILABLE: AtomicBool = AtomicBool::new(true);
+
+/// Lets the window way work (`true`, the default) or fail with `epic.window_unavailable`.
+pub fn set_window_available(available: bool) {
+    WINDOW_AVAILABLE.store(available, Ordering::Release);
+}
+
+fn window_available() -> bool {
+    WINDOW_AVAILABLE.load(Ordering::Acquire)
+}
+
+/// Whether `text` holds [`FAKE_CODE`] the ways a player may paste it: the code alone, an
+/// address with `code=<code>`, or Epic's JSON page with `"authorizationCode": "<code>"`.
+fn holds_fake_code(text: &str) -> bool {
+    let text = text.trim();
+    if text == FAKE_CODE {
+        return true;
+    }
+    if let Ok(serde_json::Value::Object(page)) = serde_json::from_str(text) {
+        return page.get("authorizationCode").and_then(|c| c.as_str()) == Some(FAKE_CODE);
+    }
+    text.starts_with("https://")
+        && text
+            .split(['?', '&'])
+            .any(|part| part.strip_prefix("code=") == Some(FAKE_CODE))
+}
 
 fn step() -> Duration {
     let ms = std::env::var("ASOBIA_FAKE_EPIC_STEP_MS")
@@ -50,6 +98,8 @@ struct Inner {
     sign_in: Option<EpicSignInState>,
     running: bool,
     cancel: Arc<AtomicBool>,
+    /// The browser way's code came (set by `epic.sign_in_code`, read by the sign-in's thread).
+    code_given: Arc<AtomicBool>,
     made: usize,
     failed_once: bool,
 }
@@ -82,6 +132,7 @@ impl FakeEpic {
                 sign_in: None,
                 running: false,
                 cancel: Arc::new(AtomicBool::new(false)),
+                code_given: Arc::new(AtomicBool::new(false)),
                 made: 0,
                 failed_once: false,
             }),
@@ -128,9 +179,23 @@ impl FakeEpic {
         self.emit();
     }
 
+    /// The phase that waits for the player: Asobia's window open, or the code from the
+    /// browser (with the page to open).
+    fn wait_for_player(&self, way: EpicSignInWay) {
+        self.inner().sign_in = Some(match way {
+            EpicSignInWay::Window => view(EpicSignInPhase::Waiting, None),
+            EpicSignInWay::Browser => EpicSignInState {
+                browser_url: Some(FAKE_BROWSER_URL.to_owned()),
+                ..view(EpicSignInPhase::WaitingCode, None)
+            },
+        });
+        self.emit();
+    }
+
     fn sign_in(self: &Arc<Self>, params: &EpicSignInParams) -> Result<(), RpcError> {
         let again = params.account.clone();
-        let (cancel, download) = {
+        let way = params.way();
+        let (cancel, code_given, download) = {
             let mut inner = self.inner();
             if let Some(key) = &again
                 && !inner.accounts.iter().any(|a| &a.account == key)
@@ -144,30 +209,43 @@ impl FakeEpic {
             if inner.running {
                 return Err(RpcError::new(codes::EPIC_BUSY));
             }
+            // With legendary here the window's absence is known at once.
+            if way == EpicSignInWay::Window && !download && !window_available() {
+                return Err(RpcError::new(codes::EPIC_WINDOW_UNAVAILABLE));
+            }
             inner.running = true;
             inner.cancel = Arc::new(AtomicBool::new(false));
+            inner.code_given = Arc::new(AtomicBool::new(false));
             if download {
                 inner.tool = EpicToolState::Downloading;
             }
-            (Arc::clone(&inner.cancel), download)
+            (
+                Arc::clone(&inner.cancel),
+                Arc::clone(&inner.code_given),
+                download,
+            )
         };
-        self.set(
-            if download {
-                EpicSignInPhase::Downloading
-            } else {
-                EpicSignInPhase::Waiting
-            },
-            download.then_some(0),
-        );
+        if download {
+            self.set(EpicSignInPhase::Downloading, Some(0));
+        } else {
+            self.wait_for_player(way);
+        }
         let me = Arc::clone(self);
         std::thread::Builder::new()
             .name("fake epic sign-in".into())
-            .spawn(move || me.run(again, download, &cancel))
+            .spawn(move || me.run(again, way, download, &cancel, &code_given))
             .map(|_| ())
             .map_err(|_| RpcError::internal())
     }
 
-    fn run(&self, again: Option<String>, download: bool, cancel: &AtomicBool) {
+    fn run(
+        &self,
+        again: Option<String>,
+        way: EpicSignInWay,
+        download: bool,
+        cancel: &AtomicBool,
+        code_given: &AtomicBool,
+    ) {
         let stopped = |d: Duration| {
             let until = std::time::Instant::now() + d;
             while std::time::Instant::now() < until {
@@ -187,10 +265,34 @@ impl FakeEpic {
                 self.set(EpicSignInPhase::Downloading, Some(TOOL_BYTES * quarter / 4));
             }
             self.inner().tool = EpicToolState::Ready;
-            self.set(EpicSignInPhase::Waiting, None);
+            if way == EpicSignInWay::Window && !window_available() {
+                return self.end(EpicSignInState {
+                    error: Some(RpcError::new(codes::EPIC_WINDOW_UNAVAILABLE)),
+                    ..view(EpicSignInPhase::Failed, None)
+                });
+            }
+            self.wait_for_player(way);
         }
-        if stopped(step() * 3) {
-            return self.end(view(EpicSignInPhase::Cancelled, None));
+        match way {
+            EpicSignInWay::Window => {
+                if stopped(step() * 3) {
+                    return self.end(view(EpicSignInPhase::Cancelled, None));
+                }
+            }
+            EpicSignInWay::Browser => {
+                let until = std::time::Instant::now() + CODE_WAIT;
+                while !code_given.load(Ordering::Acquire) {
+                    if std::time::Instant::now() > until {
+                        return self.end(EpicSignInState {
+                            error: Some(RpcError::new(codes::EPIC_SIGN_IN_FAILED)),
+                            ..view(EpicSignInPhase::Failed, None)
+                        });
+                    }
+                    if stopped(Duration::from_millis(50)) {
+                        return self.end(view(EpicSignInPhase::Cancelled, None));
+                    }
+                }
+            }
         }
         let fail = {
             let mut inner = self.inner();
@@ -250,6 +352,31 @@ impl FakeEpic {
         self.emit();
     }
 
+    /// `epic.sign_in_code`: takes [`FAKE_CODE`] for the sign-in that waits in
+    /// `waiting_code`. The text is only compared, never kept.
+    fn sign_in_code(&self, text: &str) -> Result<(), RpcError> {
+        if text.len() > EPIC_CODE_TEXT_MAX_BYTES {
+            return Err(RpcError::new(codes::EPIC_CODE_BAD));
+        }
+        let code_given = {
+            let inner = self.inner();
+            let waits = inner.running
+                && inner
+                    .sign_in
+                    .as_ref()
+                    .is_some_and(|s| s.state == EpicSignInPhase::WaitingCode);
+            if !waits {
+                return Err(RpcError::new(codes::EPIC_NOT_WAITING));
+            }
+            Arc::clone(&inner.code_given)
+        };
+        if !holds_fake_code(text) {
+            return Err(RpcError::new(codes::EPIC_CODE_BAD));
+        }
+        code_given.store(true, Ordering::Release);
+        Ok(())
+    }
+
     fn sign_out(&self, account: &str) -> Result<(), RpcError> {
         {
             let mut inner = self.inner();
@@ -277,7 +404,8 @@ fn view(state: EpicSignInPhase, done: Option<u64>) -> EpicSignInState {
 
 /// The `epic_accounts` methods over `epic`.
 pub fn methods(router: Router, epic: Arc<FakeEpic>) -> Router {
-    let (getter, signer, canceller, leaver) = (
+    let (getter, signer, coder, canceller, leaver) = (
+        Arc::clone(&epic),
         Arc::clone(&epic),
         Arc::clone(&epic),
         Arc::clone(&epic),
@@ -287,6 +415,9 @@ pub fn methods(router: Router, epic: Arc<FakeEpic>) -> Router {
         .method::<EpicAccounts, _>(move |_: NoParams, _| Ok(getter.state()))
         .method::<EpicSignIn, _>(move |params: EpicSignInParams, _| {
             signer.sign_in(&params).map(|()| NoResult {})
+        })
+        .method::<EpicSignInCode, _>(move |params: EpicSignInCodeParams, _| {
+            coder.sign_in_code(&params.text).map(|()| NoResult {})
         })
         .method::<EpicSignInCancel, _>(move |_: NoParams, _| {
             canceller.inner().cancel.store(true, Ordering::Release);
@@ -311,7 +442,7 @@ mod tests {
             ServerInfo {
                 name: "fake".into(),
                 version: "0".into(),
-                features: vec!["epic_accounts".into()],
+                features: vec!["epic_accounts".into(), "epic_sign_in_ways".into()],
             },
         );
         epic.set_events(server.events());
@@ -369,5 +500,101 @@ mod tests {
             .call::<EpicAccounts>(&NoParams {})
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert!(after.accounts.is_empty());
+
+        // The window that cannot open (one test only: the switch is the process's): with
+        // legendary here the window way is refused at once, the browser way still starts.
+        set_window_available(false);
+        let refused = client.call::<EpicSignIn>(&EpicSignInParams::default());
+        set_window_available(true);
+        assert!(
+            matches!(&refused, Err(asobia_rpc::CallError::Rpc(e)) if e.kind == "epic.window_unavailable"),
+            "{refused:?}"
+        );
+    }
+
+    fn waiting_code(events: &asobia_rpc::EventStream) -> EpicSignInState {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "no waiting_code");
+            let Ok(event) = events.recv_timeout(Duration::from_millis(50)) else {
+                continue;
+            };
+            let Some(Ok(changed)) = event.event::<EpicChangedEvent>() else {
+                continue;
+            };
+            if let Some(s) = changed.payload.sign_in
+                && s.state == EpicSignInPhase::WaitingCode
+            {
+                return s;
+            }
+        }
+    }
+
+    fn code(client: &Client, text: &str) -> Result<NoResult, asobia_rpc::CallError> {
+        client.call::<EpicSignInCode>(&EpicSignInCodeParams { text: text.into() })
+    }
+
+    fn kind(answer: Result<NoResult, asobia_rpc::CallError>) -> String {
+        match answer {
+            Err(asobia_rpc::CallError::Rpc(e)) => e.kind,
+            other => format!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_browser_way_waits_for_the_code_and_takes_it_from_a_pasted_page() {
+        let (client, events) = client(Mode::Normal);
+        assert_eq!(kind(code(&client, FAKE_CODE)), "epic.not_waiting");
+        client
+            .call::<EpicSignIn>(&EpicSignInParams {
+                get_tool: true,
+                account: None,
+                way: Some(EpicSignInWay::Browser),
+            })
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        let waiting = waiting_code(&events);
+        assert_eq!(waiting.browser_url.as_deref(), Some(FAKE_BROWSER_URL));
+        // Wrong pastes are refused and the sign-in keeps waiting.
+        assert_eq!(kind(code(&client, "hello")), "epic.code_bad");
+        assert_eq!(
+            kind(code(&client, &"a".repeat(EPIC_CODE_TEXT_MAX_BYTES + 1))),
+            "epic.code_bad"
+        );
+        assert_eq!(
+            kind(code(&client, r#"{"authorizationCode":"0000"}"#)),
+            "epic.code_bad"
+        );
+        let still = client
+            .call::<EpicAccounts>(&NoParams {})
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(
+            still.sign_in.map(|s| s.state),
+            Some(EpicSignInPhase::WaitingCode)
+        );
+        // Epic's whole page, as copied from the browser.
+        let page = format!(
+            r#"{{"warning":"Do not share this code","redirectUrl":"https://localhost/launcher/authorized?code={FAKE_CODE}","authorizationCode":"{FAKE_CODE}","sid":null}}"#
+        );
+        code(&client, &page).unwrap_or_else(|e| panic!("{e:?}"));
+        let state = end(&events);
+        assert_eq!(
+            state.sign_in.as_ref().map(|s| s.state),
+            Some(EpicSignInPhase::Done)
+        );
+        assert_eq!(state.accounts.len(), 1);
+    }
+
+    #[test]
+    fn the_code_is_found_alone_in_an_address_or_in_a_page() {
+        assert!(holds_fake_code(&format!("  {FAKE_CODE}\n")));
+        assert!(holds_fake_code(&format!(
+            "https://localhost/launcher/authorized?code={FAKE_CODE}"
+        )));
+        assert!(holds_fake_code(&format!(
+            r#"{{"authorizationCode": "{FAKE_CODE}"}}"#
+        )));
+        assert!(!holds_fake_code(&format!("http://x/?code={FAKE_CODE}")));
+        assert!(!holds_fake_code(&format!("{FAKE_CODE}0")));
+        assert!(!holds_fake_code(""));
     }
 }
