@@ -10,9 +10,12 @@ import QtQuick
 // - `tone` "theme" (fill `primary`, track `secondaryContainer`) or "art" (on a game's art:
 //   fill `contentArt`, track the same at Theme.artTrackOpacity).
 // - `waiting` (queued, paused, waiting for the network): the fill in `outline` (on art
-//   `contentArtQuiet`). `failed`: the fill in `error`, stopped where it stood.
+//   `contentArt` at Theme.artWaitingOpacity). `failed`: the fill in `error` (on art the error
+//   that reads on it, Theme.artErrorFor), stopped where it stood.
 // - Motion only toward a new number (kit ProgressMotion): nothing runs while the numbers stand,
-//   while the line is hidden or `frozen`, or with less motion.
+//   while the line is hidden or `frozen`, or with less motion. With less motion an unknown
+//   size stands as a third of the track in its middle, without a stop dot: neither empty nor
+//   done.
 // - Screen readers hear a progress bar named `label` with its value in percent.
 Item {
     id: line
@@ -23,10 +26,9 @@ Item {
     property bool waiting: false
     property bool failed: false
     property string label: ""
-    // Tone "art": what stands on the game's art (the app gives the page's colours; by default
+    // Tone "art": what stands on the game's art (the app gives the page's colour; by default
     // the dark scheme's, which the art keeps in either theme).
     property color contentArt: Theme.darkContentSurface
-    property color contentArtQuiet: Theme.darkContentSurfaceVariant
     // The owner stops all motion (the window is unloaded while a game runs, say).
     property bool frozen: false
 
@@ -34,8 +36,10 @@ Item {
     readonly property real unknownShare: 1 / 3
     readonly property bool unknown: progress < 0
     readonly property bool art: tone === "art"
-    readonly property bool still: Theme.reducedMotion || frozen || !visible || !Window.window
-                                  || !Window.window.visible || Window.window.visibility === Window.Minimized
+    // Not on screen (or stopped by the owner): not a single frame of motion, colours too.
+    readonly property bool hidden: frozen || !visible || !Window.window || !Window.window.visible
+                                   || Window.window.visibility === Window.Minimized
+    readonly property bool still: Theme.reducedMotion || hidden
     readonly property alias motion: motion
     // What the fill and track show now (the smoke test reads them).
     readonly property color fillColour: fillTone.value
@@ -60,23 +64,25 @@ Item {
     ColourSpring {
         id: fillTone
         key: line.failed ? "failed" : line.waiting ? "waiting" : "active"
-        colourOf: k => k === "failed" ? Theme.error
-                     : k === "waiting" ? (line.art ? line.contentArtQuiet : Theme.outline)
+        still: line.hidden
+        colourOf: k => k === "failed" ? (line.art ? Theme.artErrorFor(line.contentArt) : Theme.error)
+                     : k === "waiting" ? (line.art ? Theme.alpha(line.contentArt, Theme.artWaitingOpacity) : Theme.outline)
                      : (line.art ? line.contentArt : Theme.primary)
     }
     ColourSpring {
         id: trackTone
         key: line.tone
+        still: line.hidden
         colourOf: k => k === "art" ? Theme.alpha(line.contentArt, Theme.artTrackOpacity) : Theme.secondaryContainer
     }
 
     // ---- geometry: the fill (or the unknown segment), then the track on either side of it
     readonly property real h: height
     readonly property real gap: Theme.progressGap
-    // Less motion: an unknown size stands as one full line.
-    readonly property bool fullUnknown: unknown && Theme.reducedMotion
-    readonly property real segmentWidth: fullUnknown ? width : unknown ? width * unknownShare : width * motion.fill
-    readonly property real segmentX: unknown && !fullUnknown ? (width - segmentWidth) * motion.sweep : 0
+    // Less motion: an unknown size stands still in the middle of the track.
+    readonly property bool stillUnknown: unknown && Theme.reducedMotion
+    readonly property real segmentWidth: unknown ? width * unknownShare : width * motion.fill
+    readonly property real segmentX: !unknown ? 0 : (width - segmentWidth) * (stillUnknown ? 0.5 : motion.sweep)
     readonly property bool segmentShown: segmentWidth >= 0.5
     // The track before the segment (only for an unknown size) and after it.
     readonly property real beforeWidth: segmentShown ? segmentX - gap : 0

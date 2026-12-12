@@ -74,8 +74,9 @@ QtObject {
     // Running text: at most Theme.readingWidth, never wider than its column.
     readonly property real readingWidth: Math.min(columnWidth, Theme.readingWidth)
 
-    // The side pane: its width, the page width from which it pushes, and whether it does.
-    readonly property real sidePaneWidth: fixedWidth
+    // The side pane: its width (never wider than the page), the page width from which it
+    // pushes, and whether it does.
+    readonly property real sidePaneWidth: Math.max(0, Math.min(fixedWidth, Math.round(pageWidth)))
     readonly property real sidePanePushWidth: Theme.panePrimaryMin + spacer + sidePaneWidth + 2 * margin
     readonly property bool sidePanePushes: wide && pageWidth >= sidePanePushWidth
 }

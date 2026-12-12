@@ -16,15 +16,21 @@ import QtQuick.Shapes
 // inside tells the value. The label is drawn twice: once cut to the fill in the fill's
 // content colour, once cut to the rest in the track's, so it reads across both.
 //
-// - Never narrower than Theme.playPillMinWidth; its width follows the label on a spatial
+// - Never narrower than Theme.playPillMinWidth, never wider than Theme.playPillMaxWidth (a
+//   longer label ends in an ellipsis); its width follows the label on a spatial
 //   spring, its colours on effects springs, the fill on progressGlide (kit ProgressMotion:
 //   only toward a new number). Digits are tabular, so a percentage does not shift.
 // - After every change of mode it takes no press for Theme.pillTapGuard ms: a double click
 //   on Download does not open the panel, a click at the very moment it is done does not start
 //   the game.
 // - From "job" to "play" it squeezes once (spatialFast); with less motion it does not.
+//   Hidden, minimised or `frozen`: every change lands at once, colours too.
+// - An unknown size: a third of the pill that moves to the other end on each `tick`; with
+//   less motion it stands in the middle (neither empty nor done).
 // - `tone` "art": on the game page in its banner's colour, the job's fill is `contentArt`
-//   and its track the same at Theme.artTrackOpacity; the other modes keep their roles.
+//   (waiting: the same at Theme.artWaitingOpacity) and its track the same at
+//   Theme.artTrackOpacity; what stands on the fill is the art's own surface (worked out from
+//   `contentArt`, Theme.artSurfaceFor). The other modes keep their roles.
 Item {
     id: pill
 
@@ -38,9 +44,9 @@ Item {
     property bool waiting: false
     property string tone: "theme"
     property color contentArt: Theme.darkContentSurface
-    property color contentArtQuiet: Theme.darkContentSurfaceVariant
-    // What stands on the job's fill in tone "art": the art's own dark colour.
-    property color artSurface: Theme.darkSurface
+    // What stands on the job's fill in tone "art": the surface `contentArt` stands on (dark
+    // under light ink, light under the light island's dark ink).
+    property color artSurface: Theme.artSurfaceFor(contentArt)
     property bool frozen: false
     readonly property bool hovered: hover.hovered
     readonly property bool pressed: tap.pressed
@@ -61,13 +67,16 @@ Item {
                                  : mode === "failed" ? "refresh"
                                  : mode === "play" ? "play_arrow" : ""
     readonly property real leading: Theme.space300
-    readonly property real trailing: Theme.space400 - Theme.space50
+    readonly property real trailing: Theme.space300
     readonly property real iconSize: Theme.iconMedium
     readonly property real iconRoom: icon !== "" ? iconSize + Theme.space100 : 0
-    readonly property real needed: Math.max(Theme.playPillMinWidth,
-                                            Math.ceil(leading + iconRoom + measure.implicitWidth + trailing))
-    readonly property bool still: Theme.reducedMotion || frozen || !visible || !Window.window
-                                  || !Window.window.visible || Window.window.visibility === Window.Minimized
+    readonly property real needed: Math.min(Theme.playPillMaxWidth, Math.max(Theme.playPillMinWidth,
+                                            Math.ceil(leading + iconRoom + measure.implicitWidth + trailing)))
+    // The room the label has at the width the pill is heading to (the drawn copies elide to it).
+    readonly property real labelRoom: Math.max(0, needed - leading - iconRoom - trailing)
+    readonly property bool hidden: frozen || !visible || !Window.window || !Window.window.visible
+                                   || Window.window.visibility === Window.Minimized
+    readonly property bool still: Theme.reducedMotion || hidden
 
     implicitHeight: Theme.space700
     implicitWidth: grow.value
@@ -88,7 +97,7 @@ Item {
     property string _lastMode: mode
     onModeChanged: {
         if (_lastMode === "job" && mode === "play" && !still)
-            squeeze.from(1 - (1 - Theme.openPressScale) * 2, 0)
+            squeeze.from(Theme.playPillSqueeze, 0)
         _lastMode = mode
         guard.restart()
     }
@@ -104,10 +113,10 @@ Item {
         still: pill.still
     }
     // The fill: from the start up to the progress, or for an unknown size a third of the
-    // width that moves to the other end on each tick (with less motion the whole width).
+    // width that moves to the other end on each tick (with less motion it stands in the middle).
     readonly property bool unknown: progress < 0
-    readonly property real fillWidth: !job ? 0 : unknown ? (Theme.reducedMotion ? width : width / 3) : motion.fill * width
-    readonly property real fillX: job && unknown && !Theme.reducedMotion ? (width - fillWidth) * motion.sweep : 0
+    readonly property real fillWidth: !job ? 0 : unknown ? width / 3 : motion.fill * width
+    readonly property real fillX: job && unknown ? (width - fillWidth) * (Theme.reducedMotion ? 0.5 : motion.sweep) : 0
     Spring {
         id: grow
         motion: "spatialDefault"
@@ -133,7 +142,8 @@ Item {
     ColourSpring {
         id: container
         key: pill.colourKey + pill.tone
-        colourOf: k => k.startsWith("disabled") ? Theme.alpha(Theme.contentSurface, 0.10)
+        still: pill.hidden
+        colourOf: k => k.startsWith("disabled") ? Theme.alpha(Theme.contentSurface, Theme.disabledContainerOpacity)
                      : k.startsWith("failed") ? Theme.errorContainer
                      : k.startsWith("job") || k.startsWith("waiting")
                        ? (pill.art ? Theme.alpha(pill.contentArt, Theme.artTrackOpacity) : Theme.secondaryContainer)
@@ -142,6 +152,7 @@ Item {
     ColourSpring {
         id: content
         key: pill.colourKey + pill.tone
+        still: pill.hidden
         colourOf: k => k.startsWith("disabled") ? Theme.alpha(Theme.contentSurface, Theme.disabledOpacity)
                      : k.startsWith("failed") ? Theme.contentErrorContainer
                      : k.startsWith("job") || k.startsWith("waiting")
@@ -151,12 +162,14 @@ Item {
     ColourSpring {
         id: fillTone
         key: (pill.waiting ? "waiting" : "job") + pill.tone
-        colourOf: k => k.startsWith("waiting") ? (pill.art ? pill.contentArtQuiet : Theme.outline)
+        still: pill.hidden
+        colourOf: k => k.startsWith("waiting") ? (pill.art ? Theme.alpha(pill.contentArt, Theme.artWaitingOpacity) : Theme.outline)
                      : (pill.art ? pill.contentArt : Theme.primary)
     }
     ColourSpring {
         id: fillContent
         key: (pill.waiting ? "waiting" : "job") + pill.tone
+        still: pill.hidden
         colourOf: k => pill.art ? pill.artSurface : k.startsWith("waiting") ? Theme.surface : Theme.contentPrimary
     }
 
@@ -193,10 +206,12 @@ Item {
         // The label's copy on the fill.
         M3Text {
             x: pill.leading + pill.iconRoom - fillClip.x
+            width: pill.labelRoom
             anchors.verticalCenter: parent.verticalCenter
             role: "titleMedium"
             emphasized: true
             text: pill.label
+            elide: Text.ElideRight
             color: pill.fillContentColour
             font.features: ({ "tnum": 1 })
         }
@@ -230,14 +245,18 @@ Item {
             x: !pill.job ? 0 : afterFill ? pill.fillX + pill.fillWidth : 0
             width: !pill.job ? pill.width : afterFill ? Math.max(0, pill.width - x) : pill.fillX
             height: pill.height
-            clip: pill.job
+            // Also outside "job": while the width catches up with a longer label, the label
+            // stays inside the pill.
+            clip: true
             visible: width >= 0.5
             M3Text {
                 x: pill.leading + pill.iconRoom - restClip.x
+                width: pill.labelRoom
                 anchors.verticalCenter: parent.verticalCenter
                 role: "titleMedium"
                 emphasized: true
                 text: pill.label
+                elide: Text.ElideRight
                 color: pill.contentColour
                 font.features: ({ "tnum": 1 })
             }

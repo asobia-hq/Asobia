@@ -3,8 +3,10 @@ import QtQuick.Shapes
 
 // M3 Expressive icon button. Round at rest; on press the corners spring towards a rounded
 // square (the Expressive "shape morph on press"), with the bouncy spatial-fast spring.
-// Variants: standard, tonal, filled, outlined, and inverse (a standard button on an inverse
-// surface: a snackbar's close). `toggle` + `selected` for toggle buttons.
+// Variants: standard, tonal, filled, outlined, inverse (a standard button on an inverse
+// surface: a snackbar's close) and art (on a game's art, beside the PlayPill: `contentArt` on
+// the same at Theme.artTrackOpacity, as the pill's track). `toggle` + `selected` for toggle
+// buttons.
 Item {
     id: btn
 
@@ -16,6 +18,8 @@ Item {
     // The tooltip beside the button, not below it (see Tooltip.beside).
     property bool tipBeside: false
     property real size: 40
+    // Variant "art": what stands on the art (the page's colour, as the PlayPill's `contentArt`).
+    property color contentArt: Theme.darkContentSurface
     property real iconSize: size >= 56 ? Theme.iconLarge : Theme.iconMedium
     readonly property bool hovered: hover.hovered
     readonly property bool pressed: tap.pressed
@@ -39,6 +43,8 @@ Item {
             return toggle && selected ? Theme.secondary : Theme.secondaryContainer
         if (variant === "outlined" && toggle && selected)
             return Theme.inverseSurface
+        if (variant === "art")
+            return Theme.alpha(contentArt, Theme.artTrackOpacity)
         return "transparent"
     }
     readonly property color contentColor: {
@@ -50,6 +56,8 @@ Item {
             return Theme.inverseOnSurface
         if (variant === "inverse")
             return Theme.inverseOnSurface
+        if (variant === "art")
+            return contentArt
         return toggle && selected ? Theme.primary : Theme.contentSurfaceVariant
     }
 

@@ -7,10 +7,14 @@ import QtQuick.Effects
 //
 // It fills the room it is given (the window after the rail) and decides how to stand there:
 // - pushes: when the page keeps its primary minimum beside it (PaneLayout.sidePanePushes),
-//   it stands beside the content, and `pushWidth` tells the owner how much narrower to lay the
-//   content out (it follows the slide, so the content reflows on the same spring);
+//   it stands beside the content as one more page pane (the page's `surface`, every corner
+//   extra large, no shadow), and `pushWidth` tells the owner how much narrower to lay the
+//   content out: the pane and the spacer before it (it follows the slide, so the content
+//   reflows on the same spring; a resize across the threshold moves it on a spring too);
 // - overlays: on a narrower page it comes over the content with a scrim; it is modal then:
-//   Tab stays inside, a press on the scrim dismisses it.
+//   Tab stays inside, a press on the scrim dismisses it. The scrim reaches `scrimLeading`
+//   past the pane's leading edge: the owner gives the rail's width, so the whole window is
+//   dimmed and nothing beside the pane takes a press.
 //
 // The same contract as the kit's dialogs: the owner sets `open`; Esc (and the scrim) emit
 // `dismissed`, the owner then sets `open` to false. On opening the focus goes to its first
@@ -25,22 +29,30 @@ FocusScope {
     // The window's width: the breakpoint (the room given may be narrower: the rail).
     property real windowWidth: width
     property Item returnFocus: null
+    // How far the scrim reaches past the leading edge (the rail beside the room given).
+    property real scrimLeading: 0
     default property alias content: body.data
     readonly property alias panel: panel
     readonly property alias body: body
+    readonly property alias scrim: scrim
     readonly property bool pushes: layout.sidePanePushes
     readonly property bool modal: open && !pushes
     readonly property real paneWidth: layout.sidePaneWidth
     // How far the pane stands in now, 0..1 (its slide, kept inside the window).
     readonly property real shown: Math.max(0, Math.min(1, slide.value))
-    // How much narrower the owner lays out the content beside a pushing pane, now.
-    readonly property real pushWidth: pushes ? Math.round(paneWidth * shown) : 0
+    // How much narrower the owner lays out the content beside a pushing pane, now: the pane
+    // and the spacer between it and the content.
+    readonly property real pushWidth: Math.round((paneWidth + Theme.paneSpacer) * shown
+                                                 * Math.max(0, Math.min(1, pushing.value)))
     // At rest: fully in or fully out.
-    readonly property bool settled: !slide.running
+    readonly property bool settled: !slide.running && !pushing.running
     signal dismissed()
 
-    visible: open || slide.value > 0.002
-    enabled: open
+    // Open as far as its controls go: set after the focus has gone back on closing, so the
+    // focus never drops out of a pane that turned off under it first.
+    property bool _live: false
+    visible: _live || slide.value > 0.002
+    enabled: _live
 
     PaneLayout {
         id: layout
@@ -55,6 +67,14 @@ FocusScope {
         target: pane.open ? 1 : 0
         onTargetChanged: if (Theme.reducedMotion) snap()
     }
+    // Pushing (1) or over the content (0): a resize across the threshold while it is open.
+    Spring {
+        id: pushing
+        motion: "spatialDefault"
+        epsilon: 0.002
+        target: pane.pushes ? 1 : 0
+        onTargetChanged: if (Theme.reducedMotion || !pane.open) snap()
+    }
     Spring {
         id: fade
         motion: "effectsDefault"
@@ -66,6 +86,7 @@ FocusScope {
     onOpenChanged: {
         if (open) {
             _focusBefore = Window.activeFocusItem
+            _live = true
             if (modal)
                 Modals.opened(pane)
             Qt.callLater(focusFirst)
@@ -74,24 +95,45 @@ FocusScope {
             _lastInside = null
             const back = returnFocus ? returnFocus : _focusBefore
             _focusBefore = null
+            // The focus goes back when it was in the pane, or nowhere in particular (the
+            // window's own content item, or a scope the pane stands in).
             const now = Window.activeFocusItem
-            if (back && (now === null || holds(now) || now === pane))
+            const nowhere = now === null || now === pane || holds(now)
+                            || (Window.window && now === Window.window.contentItem)
+                            || (now !== null && isAncestor(now, pane))
+            if (back && back !== now && nowhere)
                 back.forceActiveFocus(Qt.OtherFocusReason)
+            _live = false
         }
     }
     // Pushing on a wide window, modal on a narrow one: a resize can turn it from one into
-    // the other while it is open.
+    // the other while it is open; turning modal, it takes the focus in.
     onModalChanged: {
-        if (modal)
+        if (modal) {
             Modals.opened(pane)
-        else
+            if (!holds(Window.activeFocusItem))
+                Qt.callLater(focusFirst)
+        } else {
             Modals.closed(pane)
+        }
+    }
+    // Open from the start (no change to react to).
+    Component.onCompleted: {
+        if (open) {
+            _live = true
+            if (modal)
+                Modals.opened(pane)
+        }
     }
     Component.onDestruction: Modals.closed(pane)
 
     function holds(item) {
+        return isAncestor(panel, item)
+    }
+    // `item` is `outer` or stands inside it.
+    function isAncestor(outer, item) {
         for (let p = item; p; p = p.parent)
-            if (p === panel)
+            if (p === outer)
                 return true
         return false
     }
@@ -183,9 +225,13 @@ FocusScope {
         _trapping = false
     }
 
-    // ---- the scrim (modal only): takes every press, wheel turn and hover of the content
+    // ---- the scrim (modal only): takes every press, wheel turn and hover of the content, and
+    // of the rail beside it (`scrimLeading`)
     Item {
-        anchors.fill: parent
+        id: scrim
+        x: -pane.scrimLeading
+        width: pane.width + pane.scrimLeading
+        height: pane.height
         visible: fade.value > 0.002
         TapHandler {
             enabled: pane.modal
@@ -224,16 +270,18 @@ FocusScope {
             blur: Theme.sheetShadowBlur
             color: Theme.alpha(Theme.shadow, Theme.sheetShadowAlpha)
         }
+        // Over the content: a sheet with its leading corners. Beside it: a page pane.
         Surface {
             anchors.fill: parent
-            role: "surfaceContainerLow"
+            role: pane.pushes ? "surface" : "surfaceContainerLow"
             elevation: pane.modal ? 1 : 0
-            topLeftRadius: Theme.cornerLarge
-            bottomLeftRadius: Theme.cornerLarge
-            topRightRadius: 0
-            bottomRightRadius: 0
+            topLeftRadius: pane.pushes ? Theme.cornerExtraLarge : Theme.cornerLarge
+            bottomLeftRadius: pane.pushes ? Theme.cornerExtraLarge : Theme.cornerLarge
+            topRightRadius: pane.pushes ? Theme.cornerExtraLarge : 0
+            bottomRightRadius: pane.pushes ? Theme.cornerExtraLarge : 0
         }
-        // Presses on the pane stay on it (on the scrim they would close it).
+        // Presses on the pane stay on it (on the scrim they would close it), and so do wheel
+        // turns over its empty parts (what stands under a pushing pane must not scroll).
         TapHandler {
             acceptedButtons: Qt.AllButtons
             gesturePolicy: TapHandler.WithinBounds
@@ -242,7 +290,7 @@ FocusScope {
             anchors.fill: parent
             hoverEnabled: true
             acceptedButtons: Qt.NoButton
-            onWheel: wheel => wheel.accepted = false
+            onWheel: wheel => wheel.accepted = true
         }
         Item {
             id: body

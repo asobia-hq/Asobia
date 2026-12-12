@@ -7,8 +7,9 @@ import QtQuick
 // One action at most (`actionLabel`, a text button in `inversePrimary`; pressing it emits
 // `actionTriggered` and hides the bar). A `sticky` snackbar (a failure that needs an answer)
 // stays until it is answered or closed with its close button (`closeTip` names it) and then
-// emits `dismissed`; any other one hides by itself after Theme.snackbarDuration. Both buttons
-// take the keyboard's focus in the usual Tab order.
+// emits `dismissed`; any other one hides by itself after Theme.snackbarDuration (later while
+// the keyboard's focus is on its action). Both buttons take the keyboard's focus in the usual
+// Tab order.
 Item {
     id: bar
 
@@ -40,7 +41,7 @@ Item {
         shown = false
     }
 
-    readonly property real maxWidth: 560
+    readonly property real maxWidth: Theme.snackbarMaxWidth
     readonly property real pad: Theme.space200
     width: Math.min(maxWidth, row.implicitWidth + 2 * pad - (sticky ? Theme.space100 : 0))
     // Read out by screen readers when it appears.
@@ -67,7 +68,13 @@ Item {
     Timer {
         id: hideTimer
         interval: Theme.snackbarDuration
-        onTriggered: bar.shown = false
+        // Not while the keyboard's focus is on its action: it waits for the focus to leave.
+        onTriggered: {
+            if (action.activeFocus)
+                restart()
+            else
+                bar.shown = false
+        }
     }
 
     Surface {

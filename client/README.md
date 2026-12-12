@@ -106,12 +106,13 @@ client/
     qml/ModalDialog.qml     questions and warnings: a dialog in the middle of the window
     qml/ModalSheet.qml      the bottom sheet (the filters; kept for a phone-sized window)
     qml/Marquee.qml         a line that runs like a ticker when it does not fit (card titles)
-    qml/ProgressLine.qml    a download's line (M3 Expressive: fill, gap, track, stop dot); CircularProgress.qml its ring
+    qml/ProgressLine.qml    a download's line (M3 Expressive: fill, gap, track, stop dot); CircularProgress.qml its ring (no dot)
     qml/ProgressMotion.qml  how both move: only toward the daemon's newest number, never on their own
     qml/PlayPill.qml        the game page's Play that becomes the download and then Play again
     qml/ChoiceCard.qml      a card to choose one of several by (the drives of the Download dialog)
     qml/SidePane.qml        a pane from the trailing edge: beside the content when there is room, over it otherwise
-    qml/ColourSpring.qml    a colour that blends to its new state on an effects spring
+                            (its scrim then reaches over the rail too: `scrimLeading`)
+    qml/ColourSpring.qml    a colour that blends to its new state on an effects spring (at once while hidden)
     qml/...                 buttons, chips, badge, rail, search bar, snackbar, shapes,
                             the brand mark
     assets/fonts/           Roboto Flex (OFL-1.1), Material Symbols Rounded (Apache-2.0), subset
@@ -607,10 +608,11 @@ caught at its start: take those with the visible window.
 
 `ASOBIA_PROBE=installkit` is the gallery of the kit's download parts (`qml/SmokeInstallKit.qml`):
 in a window of its own (offscreen, never on a screen) it lays out every part in every state
-(lines and rings in the theme and the art tones at several widths, Play in each mode, drive
-cards in groups of 1, 2, 3 and 5, the rail with Downloads collapsed and expanded at 600, 1080
-and 1440 px, the side pane at 960, 1280 and 1920 px, the danger button, the snackbar's action,
-the menu's note), on the dark and the light theme, and saves each with `grabToImage` into
+(lines and rings in the theme tone, on dark art and on the game page's light island at several
+widths, Play in each mode on the same three, drive cards in groups of 1, 2, 3 and 5, the rail
+with Downloads collapsed and expanded at 600, 1080 and 1440 px, the side pane at 960, 1280 and
+1920 px, the danger button, the snackbar's action, the menu's note), on the dark and the light
+theme, and saves each with `grabToImage` into
 `ASOBIA_GALLERY_DIR`, one PNG per scene (`lines-dark.png`, `rail-collapsed-600.png`, ...).
 With less motion on, so each part stands at its state. `ASOBIA_SMOKE_ONLY=installkit` runs only
 their walk (states, motion and keyboard paths), which the ordinary walk runs after the

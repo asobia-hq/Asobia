@@ -11,8 +11,11 @@ import QtQuick
 //   property: a drive's bar), `note` under it.
 // - `available: false` (a drive without room): it greys out but still takes the focus and
 //   says why (`note` in `error`, also its accessible description); it cannot be chosen.
-// - Keyboard: the arrows move the focus to the previous or next card of the group (wrapping),
+// - Keyboard: the group is one Tab stop (a radio group): Tab comes to the chosen card (the
+//   first one while none is chosen, or the one the arrows left the focus on) and goes on past
+//   the group. The arrows move the focus to the previous or next card of the group (wrapping),
 //   Space or Enter chooses the focused one. The owner sets `selected` in `chosen`.
+// - Cards side by side do not even out their heights: the owner gives them the tallest one's.
 Item {
     id: card
 
@@ -25,7 +28,7 @@ Item {
     property string icon: ""
     default property alias content: body.data
     readonly property bool hovered: hover.hovered
-    readonly property bool pressed: tap.pressed
+    readonly property bool pressed: tap.pressed && available
     readonly property alias bodyItem: body
     signal chosen()
 
@@ -35,7 +38,19 @@ Item {
     implicitWidth: Theme.paneFixedExpanded
     implicitHeight: Math.max(Theme.driveCardMinHeight, column.implicitHeight + 2 * pad)
     height: implicitHeight
-    activeFocusOnTab: true
+    // One Tab stop for the group: the card that has the focus, or else the chosen one, or
+    // else the first.
+    readonly property bool tabStop: {
+        const cards = group()
+        if (cards.some(c => c.activeFocus))
+            return activeFocus
+        const chosen = cards.filter(c => c.selected)
+        return chosen.length > 0 ? chosen[0] === card : cards[0] === card
+    }
+    activeFocusOnTab: tabStop
+    // Not on screen: colours and the check land at once, without a frame.
+    readonly property bool hidden: !visible || !Window.window || !Window.window.visible
+                                   || Window.window.visibility === Window.Minimized
     Accessible.role: Accessible.RadioButton
     Accessible.name: supporting !== "" ? title + ", " + supporting : title
     Accessible.description: note
@@ -85,11 +100,13 @@ Item {
     ColourSpring {
         id: container
         key: card.selected ? "selected" : "rest"
+        still: card.hidden
         colourOf: k => k === "selected" ? Theme.secondaryContainer : Theme.surfaceContainerLow
     }
     ColourSpring {
         id: content
         key: card.selected ? "selected" : "rest"
+        still: card.hidden
         colourOf: k => k === "selected" ? Theme.contentSecondaryContainer : Theme.contentSurface
     }
     readonly property color containerColour: container.value
@@ -108,7 +125,7 @@ Item {
         radius: Theme.cornerMedium
         color: card.contentColour
         hovered: hover.hovered && card.available
-        pressed: tap.pressed
+        pressed: card.pressed
         focused: card.activeFocus && Theme.keyboard
         pressX: tap.point.pressPosition.x
         pressY: tap.point.pressPosition.y
@@ -165,7 +182,7 @@ Item {
                     motion: "spatialFast"
                     epsilon: 0.003
                     target: card.selected ? 1 : 0
-                    onTargetChanged: if (Theme.reducedMotion) snap()
+                    onTargetChanged: if (Theme.reducedMotion || card.hidden) snap()
                 }
             }
         }

@@ -54,6 +54,10 @@ Item {
     property string jobsTip: ""
     // The window is unloaded or hidden: the ring does not move.
     property bool jobsFrozen: false
+    // Frozen, or the window hidden or minimised: Downloads comes, goes and changes without a
+    // frame (its ring, colours and badge land at once).
+    readonly property bool jobsStill: jobsFrozen || !Window.window || !Window.window.visible
+                                      || Window.window.visibility === Window.Minimized
     signal jobsClicked()
     readonly property real e: Math.max(0, Math.min(1.08, morph.value))
     // True while the rail grows or shrinks.
@@ -480,7 +484,8 @@ Item {
         readonly property real pillWidth: rail.expandedWidth - 24 - 48 - 8
         // The room Downloads takes above the theme and the settings: its button (48 round,
         // a 56 pill expanded) and a gap, as it comes in.
-        readonly property real jobsRoom: (48 + 8 * rail.e + 8) * Math.max(0, Math.min(1, jobsIn.value))
+        readonly property real jobsRoom: (Theme.space600 + Theme.space100 * rail.e + Theme.space100)
+                                         * Math.max(0, Math.min(1, jobsIn.value))
         anchors.bottom: parent.bottom
         anchors.bottomMargin: rail.minGap + (rail.fullBottomMargin - rail.minGap) * rail.fit
         width: rail.width
@@ -491,7 +496,14 @@ Item {
             motion: "spatialDefault"
             epsilon: 0.002
             target: rail.jobsShown ? 1 : 0
-            onTargetChanged: if (Theme.reducedMotion) snap()
+            onTargetChanged: if (Theme.reducedMotion || rail.jobsStill) snap()
+        }
+        Connections {
+            target: rail
+            function onJobsStillChanged() {
+                if (rail.jobsStill)
+                    jobsIn.snap()
+            }
         }
 
         // Downloads: a round button collapsed, a pill expanded (as the settings below).
@@ -500,10 +512,10 @@ Item {
             readonly property real appear: Math.max(0, Math.min(1, jobsIn.value))
             readonly property bool ringShown: !(rail.jobsDone && rail.jobsCount === 0)
             readonly property color content: Theme.contentSurfaceVariant
-            x: foot.collapsedX + (12 - foot.collapsedX) * rail.e
+            x: foot.collapsedX + (Theme.space150 - foot.collapsedX) * rail.e
             y: 0
-            width: 48 + (rail.expandedWidth - 24 - 48) * rail.e
-            height: 48 + 8 * rail.e
+            width: Theme.space600 + (rail.expandedWidth - 2 * Theme.space150 - Theme.space600) * rail.e
+            height: Theme.space600 + Theme.space100 * rail.e
             scale: Theme.reducedMotion ? 1 : 0.8 + 0.2 * appear
             opacity: appear
             visible: appear > 0.01
@@ -523,20 +535,23 @@ Item {
                 color: jobsButton.content
                 hovered: jobsHover.hovered
                 pressed: jobsTap.pressed
+                focused: jobsButton.activeFocus && Theme.keyboard
                 pressX: jobsTap.point.pressPosition.x
                 pressY: jobsTap.point.pressPosition.y
             }
-            // The ring and the icon in it: the whole button collapsed, the pill's start expanded.
+            // The ring and the icon in it: the whole button collapsed; expanded, a smaller ring
+            // centred on the icon column, so the label beside it keeps its air.
             Item {
                 id: jobsGlyph
-                x: 4 * rail.e
+                readonly property real ring: Theme.railJobRing + (Theme.railJobRingExpanded - Theme.railJobRing) * rail.e
+                x: Theme.space100 * rail.e
                 anchors.verticalCenter: parent.verticalCenter
-                width: Theme.railJobRing
-                height: Theme.railJobRing
+                width: ring
+                height: ring
                 CircularProgress {
                     id: jobsRing
                     anchors.fill: parent
-                    size: Theme.railJobRing
+                    size: jobsGlyph.ring
                     standalone: false
                     visible: jobsButton.ringShown
                     progress: rail.jobsProgress
@@ -546,24 +561,27 @@ Item {
                     frozen: rail.jobsFrozen
                 }
                 Icon {
+                    id: jobsIcon
                     anchors.centerIn: parent
                     name: jobsButton.ringShown ? "download" : "download_done"
                     size: jobsButton.ringShown ? Theme.iconSmall : Theme.iconMedium
                     color: jobsButton.content
                 }
-                // A count from two downloads on, or "!" for a failure not seen yet.
+                // A count from two downloads on, or "!" for a failure not seen yet: on the icon's
+                // top trailing corner (M3), not on the ring's edge.
                 Badge {
-                    x: parent.width - width + 2
-                    y: -2
+                    x: jobsIcon.x + jobsIcon.width - Theme.space100
+                    y: jobsIcon.y - height + Theme.space100
                     z: 110
+                    still: rail.jobsStill
                     text: rail.jobsFailed > 0 ? "!" : rail.jobsCount >= 2 ? String(rail.jobsCount) : ""
                     role: rail.jobsFailed > 0 ? "error" : "primary"
                     contentRole: rail.jobsFailed > 0 ? "contentError" : "contentPrimary"
                 }
             }
             Column {
-                x: 56
-                width: Math.max(0, parent.width - x - 12)
+                x: Theme.space700
+                width: Math.max(0, parent.width - x - Theme.space150)
                 anchors.verticalCenter: parent.verticalCenter
                 opacity: Math.max(0, Math.min(1, rail.e * 2 - 1))
                 visible: opacity > 0.01

@@ -3,11 +3,12 @@ import QtQuick.Shapes
 
 // M3 Expressive circular progress for a long job: the rail's Downloads ring and the ring
 // around a card's pause button. (LoadingIndicator is a morph for a short wait, not this.)
-// The same rules as ProgressLine: from twelve o'clock the fill, a gap, the rest of the track
-// and a stop dot at the track's end in the fill's colour; tones "theme" and "art"; `waiting`
-// in `outline`, `failed` in `error`; an unknown size is a third of a turn that moves half a
-// turn on each `tick`; motion only toward a new number, none while hidden, `frozen` or with
-// less motion. The stroke is Theme.downloadBarHeight thick, as the line.
+// The same rules as ProgressLine: from twelve o'clock the fill, a gap and the rest of the
+// track (no stop dot: M3 gives the circular indicator none); tones "theme" and "art";
+// `waiting` in `outline`, `failed` in `error` (on art as the line); an unknown size is a third
+// of a turn that moves half a turn on each `tick` (with less motion it stands centred on
+// twelve o'clock); motion only toward a new number, none while hidden, `frozen` or with less
+// motion. The stroke is Theme.downloadBarHeight thick, as the line.
 //
 // Standing alone it is a progress bar for screen readers (`label`, the value in percent);
 // inside a button set `standalone: false`: it only draws, the button says what it is.
@@ -23,14 +24,14 @@ Item {
     property string label: ""
     property bool standalone: true
     property color contentArt: Theme.darkContentSurface
-    property color contentArtQuiet: Theme.darkContentSurfaceVariant
     property bool frozen: false
 
     readonly property real unknownShare: 1 / 3
     readonly property bool unknown: progress < 0
     readonly property bool art: tone === "art"
-    readonly property bool still: Theme.reducedMotion || frozen || !visible || !Window.window
-                                  || !Window.window.visible || Window.window.visibility === Window.Minimized
+    readonly property bool hidden: frozen || !visible || !Window.window || !Window.window.visible
+                                   || Window.window.visibility === Window.Minimized
+    readonly property bool still: Theme.reducedMotion || hidden
     readonly property alias motion: motion
     readonly property color fillColour: fillTone.value
     readonly property color trackColour: trackTone.value
@@ -54,13 +55,15 @@ Item {
     ColourSpring {
         id: fillTone
         key: ring.failed ? "failed" : ring.waiting ? "waiting" : "active"
-        colourOf: k => k === "failed" ? Theme.error
-                     : k === "waiting" ? (ring.art ? ring.contentArtQuiet : Theme.outline)
+        still: ring.hidden
+        colourOf: k => k === "failed" ? (ring.art ? Theme.artErrorFor(ring.contentArt) : Theme.error)
+                     : k === "waiting" ? (ring.art ? Theme.alpha(ring.contentArt, Theme.artWaitingOpacity) : Theme.outline)
                      : (ring.art ? ring.contentArt : Theme.primary)
     }
     ColourSpring {
         id: trackTone
         key: ring.tone
+        still: ring.hidden
         colourOf: k => k === "art" ? Theme.alpha(ring.contentArt, Theme.artTrackOpacity) : Theme.secondaryContainer
     }
 
@@ -72,18 +75,17 @@ Item {
     // The round caps reach half the stroke past each end: the gap between two arcs is the
     // token plus one stroke, as an angle.
     readonly property real gapDeg: r > 0 ? (Theme.progressGap + thickness) / r * 180 / Math.PI : 0
-    readonly property bool fullUnknown: unknown && Theme.reducedMotion
-    readonly property real sweepDeg: fullUnknown ? 360 : unknown ? 360 * unknownShare : 360 * motion.fill
-    // Where the fill (or the unknown segment) starts: twelve o'clock, or turning with ticks.
-    readonly property real startDeg: unknown && !fullUnknown ? -90 + 180 * motion.phase : -90
+    readonly property bool stillUnknown: unknown && Theme.reducedMotion
+    readonly property real sweepDeg: unknown ? 360 * unknownShare : 360 * motion.fill
+    // Where the fill (or the unknown segment) starts: twelve o'clock, or turning with ticks;
+    // with less motion the segment stands centred on twelve o'clock (a known fill never does).
+    readonly property real startDeg: stillUnknown ? -90 - sweepDeg / 2
+                                   : unknown ? -90 + 180 * motion.phase : -90
     readonly property bool fillShown: sweepDeg >= 0.5
     readonly property real trackStart: fillShown ? startDeg + sweepDeg + gapDeg : startDeg
     // The track's sweep: to the start again, a gap short of it (two gaps with a fill).
     readonly property real trackSweep: fillShown ? 360 - sweepDeg - 2 * gapDeg : 360 - gapDeg
-    readonly property bool trackShown: !fullUnknown && trackSweep > 1
-    // The stop dot sits on the track's end (no dot for an unknown size).
-    readonly property real dotDeg: trackStart + trackSweep
-    readonly property bool dotShown: !unknown && trackShown && trackSweep > 2 * gapDeg
+    readonly property bool trackShown: trackSweep > 1
 
     Shape {
         anchors.fill: parent
@@ -116,14 +118,5 @@ Item {
                 sweepAngle: ring.fillShown ? Math.min(359.9, ring.sweepDeg) : 0
             }
         }
-    }
-    Rectangle {
-        width: Theme.progressStopDot
-        height: width
-        radius: width / 2
-        x: ring.cx + ring.r * Math.cos(ring.dotDeg * Math.PI / 180) - width / 2
-        y: ring.cy + ring.r * Math.sin(ring.dotDeg * Math.PI / 180) - height / 2
-        color: ring.fillColour
-        visible: ring.dotShown
     }
 }

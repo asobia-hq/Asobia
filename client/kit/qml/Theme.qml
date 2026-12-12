@@ -126,10 +126,25 @@ QtObject {
     // A few of the dark scheme's roles, in either theme: what stands on a game's art keeps the
     // dark theme's colours on the light theme's dark island too, so switching the theme does
     // not swap them through a flash (blended like the rest).
-    readonly property var _darkExtras: [16, 17, 19]
+    readonly property var _darkExtras: [16, 17, 19, 12]
     readonly property color darkSurface: _role(roleCount)
     readonly property color darkContentSurface: _role(roleCount + 1)
     readonly property color darkContentSurfaceVariant: _role(roleCount + 2)
+    // A failure on a game's art (kit ProgressLine, CircularProgress): the light theme's
+    // `error` is too dark for the art's dark island.
+    readonly property color darkError: _role(roleCount + 3)
+
+    // What stands on a game's art, worked out from the colour the page gives for it
+    // (`contentArt`: light on dark art, the light theme's dark ink on a light island):
+    // - the surface that colour stands on, for what is drawn on a fill of it;
+    // - the error colour that reads there.
+    function inkIsLight(c) { return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b > 0.5 }
+    function artSurfaceFor(contentArt) {
+        return inkIsLight(contentArt) ? darkSurface : (dark ? contentSurface : surface)
+    }
+    function artErrorFor(contentArt) {
+        return inkIsLight(contentArt) || dark ? darkError : error
+    }
 
     // packed: "#source,<37 dark roles>,<37 light roles>" from Backend.requestScheme().
     function setScheme(packed, animate) {
@@ -432,15 +447,26 @@ QtObject {
     // The track of a download on a game's art (tone "art"): the content colour on the art,
     // this faint.
     readonly property real artTrackOpacity: 0.24
+    // A download that waits, on a game's art: the content colour this strong (between the
+    // track and an active fill, so waiting does not rest on a hue nobody can see there).
+    readonly property real artWaitingOpacity: 0.56
     // The shade under a download's line on a cover: this tall, from `scrim` at this much at
     // the cover's bottom edge to nothing.
     readonly property real jobScrimHeight: space600
     readonly property real jobScrimOpacity: 0.5
     // The game page's Play while it is a download (kit PlayPill): never narrower, so the
     // percentages do not make it twitch.
+    // A snackbar is never wider than this; a longer message wraps to two lines.
+    readonly property real snackbarMaxWidth: 560
     readonly property real playPillMinWidth: 240
+    // ... and never wider: a longer label ends in an ellipsis.
+    readonly property real playPillMaxWidth: paneFixedLarge
+    // From a download to Play it squeezes once: this far in (twice the open press).
+    readonly property real playPillSqueeze: 1 - 2 * (1 - openPressScale)
     // The rail's Downloads: the ring around its icon (kit NavRail).
     readonly property real railJobRing: space600
+    // ... in the expanded rail's pill, centred on the icon column, so the label keeps its air.
+    readonly property real railJobRingExpanded: space500
     // A small cover (2:3) in the downloads panel and the Download dialog.
     readonly property real jobCoverWidth: 48
     readonly property real jobCoverHeight: space900
@@ -522,6 +548,8 @@ QtObject {
     readonly property real trailerLoadedOpacity: 0.38
     // A control that cannot be used now (M3's disabled content).
     readonly property real disabledOpacity: 0.38
+    // A container that cannot be used now (M3's disabled container: on-surface this faint).
+    readonly property real disabledContainerOpacity: 0.10
     // How much of `scrim` darkens a trailer's still while it says in words why it cannot play.
     readonly property real viewerVideoDim: 0.62
     // Paging the viewer by dragging the picture: a drag over this share of the window's width,

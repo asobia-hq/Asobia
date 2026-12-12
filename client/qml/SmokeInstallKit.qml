@@ -263,6 +263,7 @@ Item {
                 width: st.width - rail.width
                 height: st.height
                 windowWidth: st.width
+                scrimLeading: rail.width
                 title: qsTrId("downloads.title")
                 onDismissed: open = false
                 Column {
@@ -355,6 +356,33 @@ Item {
             },
             () => {
                 smoke.check("line: waiting is outline", sameColour(s.line.fillColour, Theme.outline))
+                // Back and forth in the middle of a blend: it goes on from where it stood.
+                s.line.waiting = false
+                return "next"
+            },
+            40,
+            () => {
+                const l = s.line
+                const before = l.fillColour
+                smoke.check("line: half way between outline and primary (a blend runs)",
+                            !sameColour(before, Theme.outline) && !sameColour(before, Theme.primary))
+                l.waiting = true
+                smoke.check("line: a state flip mid-blend goes on from the colour on screen, no jump",
+                            sameColour(l.fillColour, before))
+                return waitUntil(() => sameColour(l.fillColour, Theme.outline), 3000)
+            },
+            () => {
+                // Hidden or frozen: a new state's colour lands at once, without a frame.
+                const l = s.line
+                l.frozen = true
+                l.waiting = false
+                smoke.check("line: frozen, a new state's colour lands at once",
+                            sameColour(l.fillColour, Theme.primary))
+                l.waiting = true
+                l.frozen = false
+                return waitUntil(() => sameColour(s.line.fillColour, Theme.outline), 3000)
+            },
+            () => {
                 s.line.waiting = false
                 s.line.failed = true
                 return waitUntil(() => sameColour(s.line.fillColour, Theme.error), 3000)
@@ -367,9 +395,20 @@ Item {
                 return waitUntil(() => sameColour(s.line.trackColour, Theme.alpha(s.line.contentArt, Theme.artTrackOpacity)), 3000)
             },
             () => {
+                const l = s.line
                 smoke.check("line: tone art, the art's content colour on a faint track",
-                            sameColour(s.line.fillColour, s.line.contentArt)
-                            && close(s.line.trackColour.a, Theme.artTrackOpacity, 0.02))
+                            sameColour(l.fillColour, l.contentArt)
+                            && close(l.trackColour.a, Theme.artTrackOpacity, 0.02))
+                l.frozen = true
+                l.failed = true
+                smoke.check("line: on art a failure takes the error that reads there (the dark scheme's)",
+                            sameColour(l.fillColour, Theme.darkError))
+                l.waiting = true
+                l.failed = false
+                smoke.check("line: on art waiting is the art's colour at artWaitingOpacity",
+                            sameColour(l.fillColour, Theme.alpha(l.contentArt, Theme.artWaitingOpacity)))
+                l.waiting = false
+                l.frozen = false
                 s.line.tone = "theme"
                 // Unknown size: the segment stands until a tick.
                 s.line.progress = -1
@@ -413,8 +452,9 @@ Item {
                 smoke.check("line: less motion, a new number lands at once",
                             !s.line.motion.fillSpring.running && close(s.line.motion.fill, 0.1, 0.001))
                 s.line.progress = -1
-                smoke.check("line: less motion, an unknown size stands as the whole line",
-                            close(s.line.segmentWidth, s.line.width, 0.5))
+                smoke.check("line: less motion, an unknown size stands as a third in the middle, without a stop dot",
+                            close(s.line.segmentWidth, s.line.width / 3, 0.5)
+                            && close(s.line.segmentX, s.line.width / 3, 0.5) && !s.line.stopDotShown)
                 s.line.tick += 1
                 smoke.check("line: less motion, a tick moves nothing", !s.line.motion.phaseSpring.running)
                 Theme.reducedMotion = false
@@ -426,7 +466,7 @@ Item {
                 const r = s.ring
                 smoke.check("ring: half a turn of fill from twelve o'clock, then the gap and the track",
                             close(r.sweepDeg, 180, 0.5) && close(r.startDeg, -90, 0.01)
-                            && close(r.trackStart, -90 + 180 + r.gapDeg, 0.01) && r.trackShown && r.dotShown)
+                            && close(r.trackStart, -90 + 180 + r.gapDeg, 0.01) && r.trackShown)
                 smoke.check("ring: a progress bar for screen readers at 50 %",
                             r.Accessible.role === Accessible.ProgressBar && r.value === 50)
                 r.progress = -1
@@ -441,6 +481,10 @@ Item {
             },
             () => {
                 smoke.check("ring: waiting is outline", sameColour(s.ring.fillColour, Theme.outline))
+                Theme.reducedMotion = true
+                smoke.check("ring: less motion, an unknown size stands centred on twelve o'clock",
+                            close(s.ring.startDeg + s.ring.sweepDeg / 2, -90, 0.5) && close(s.ring.sweepDeg, 120, 0.5))
+                Theme.reducedMotion = false
                 s.ring.standalone = false
                 smoke.check("ring: inside a button it only draws", s.ring.Accessible.ignored)
                 // ---- PlayPill
@@ -478,12 +522,19 @@ Item {
                             p.progressItem.visible && p.progressItem.Accessible.role === Accessible.ProgressBar
                             && p.progressItem.value === 40 && p.Accessible.name.indexOf(qsTrId("downloads.title")) === 0)
                 p.tone = "art"
-                return waitUntil(() => sameColour(p.fillColour, p.contentArt), 3000)
+                return waitUntil(() => sameColour(p.fillColour, p.contentArt) && sameColour(p.fillContentColour, p.artSurface), 3000)
             },
             () => {
                 const p = s.pill
                 smoke.check("play: tone art fills with the art's content colour, the label on it in the art's own",
-                            sameColour(p.fillColour, p.contentArt) && sameColour(p.fillContentColour, p.artSurface))
+                            sameColour(p.fillColour, p.contentArt) && sameColour(p.fillContentColour, p.artSurface)
+                            && sameColour(p.artSurface, Theme.darkSurface))
+                // The light island: dark ink on light art; what stands on its fill is light.
+                const ink = p.contentArt
+                p.contentArt = Theme.darkSurface
+                smoke.check("play: on a light island the label on the fill is light, not dark on dark",
+                            Theme.inkIsLight(p.artSurface))
+                p.contentArt = ink
                 p.tone = "theme"
                 p.progress = 1
                 return waitUntil(() => !p.motion.fillSpring.running, 4000)
@@ -507,6 +558,11 @@ Item {
                 const p = s.pill
                 smoke.check("play: failed is errorContainer with refresh", p.icon === "refresh"
                             && sameColour(p.contentColour, Theme.contentErrorContainer))
+                const label = p.label
+                p.label = "Herunterladen wird vorbereitet, Speicherplatz wird geprüft und reserviert"
+                smoke.check("play: a long label stops at playPillMaxWidth (" + Math.round(p.needed) + ")",
+                            p.needed <= Theme.playPillMaxWidth && p.labelRoom < p.needed)
+                p.label = label
                 Theme.reducedMotion = true
                 p.mode = "job"
                 p.progress = 0.2
@@ -534,7 +590,18 @@ Item {
                 smoke.check("choice: Up wraps from the first to the last", c[4].activeFocus)
                 smoke.check("choice: radio buttons for screen readers",
                             c[4].Accessible.role === Accessible.RadioButton && c[4].Accessible.checkable)
+                // One Tab stop for the group: the card with the focus, else the chosen one.
+                smoke.check("choice: the group is one Tab stop (" + c.filter(x => x.activeFocusOnTab).length + ")",
+                            c.filter(x => x.activeFocusOnTab).length === 1 && c[4].activeFocusOnTab)
+                k.shell.tabFocus(true)
+                smoke.check("choice: Tab leaves the group in one step", !c.some(x => x.activeFocus))
+                smoke.check("choice: away from the group, its Tab stop is the chosen card",
+                            c.filter(x => x.activeFocusOnTab).length === 1 && c[3].activeFocusOnTab)
+                k.shell.tabFocus(false)
+                smoke.check("choice: Shift+Tab comes back to the chosen card", c[3].activeFocus)
                 const two = k.cardsIn(s.pair)
+                smoke.check("choice: none chosen, the first card is the Tab stop",
+                            two[0].activeFocusOnTab && !two[1].activeFocusOnTab)
                 two[0].forceActiveFocus(Qt.TabFocusReason)
                 key(Qt.Key_Right)
                 smoke.check("choice: Right moves along a row of two", two[1].activeFocus)
@@ -565,7 +632,8 @@ Item {
                 smoke.check("side pane: it stands at the trailing edge (" + Math.round(pane.panel.x) + ")",
                             close(pane.panel.x + pane.panel.width, pane.width, 1))
                 if (pane.pushes)
-                    smoke.check("side pane: pushing, the content gives up its width", close(pane.pushWidth, pane.paneWidth, 1))
+                    smoke.check("side pane: pushing, the content gives up the pane and a spacer",
+                                close(pane.pushWidth, pane.paneWidth + Theme.paneSpacer, 1))
                 else
                     smoke.check("side pane: over the content it is modal", pane.modal && Modals.top === pane && pane.pushWidth === 0)
                 key(Qt.Key_Escape)
@@ -573,6 +641,49 @@ Item {
             },
             () => {
                 smoke.check("side pane: Esc closes it and gives the focus back", !s.pane.open && s.opener.activeFocus)
+                // No returnFocus: it gives the focus back to what had it before (Ctrl+J from
+                // anywhere).
+                s.pane.returnFocus = null
+                s.danger.forceActiveFocus(Qt.TabFocusReason)
+                s.pane.open = true
+                return waitUntil(() => s.pane.settled && s.pane.shown > 0.999, 4000)
+            },
+            () => {
+                smoke.check("side pane: open without returnFocus, the focus is inside", s.pane.holds(k.shell.activeFocusItem))
+                key(Qt.Key_Escape)
+                return waitUntil(() => !s.pane.visible, 4000)
+            },
+            () => {
+                smoke.check("side pane: without returnFocus the focus goes back to what had it", s.danger.activeFocus)
+                // Open beside the content, then the window narrows: it turns modal and takes the
+                // focus in.
+                s.pane.returnFocus = s.opener
+                s.opener.forceActiveFocus(Qt.TabFocusReason)
+                s.pane.width = 1500
+                s.pane.windowWidth = 1600
+                s.pane.open = true
+                return waitUntil(() => s.pane.settled && s.pane.shown > 0.999, 4000)
+            },
+            () => {
+                const pane = s.pane
+                smoke.check("side pane: wide, it pushes", pane.pushes && !pane.modal)
+                s.opener.forceActiveFocus(Qt.MouseFocusReason)
+                pane.width = 864
+                pane.windowWidth = 960
+                smoke.check("side pane: a resize across the threshold moves the content on a spring",
+                            pane.pushWidth > 0 && !pane.settled)
+                return waitUntil(() => pane.settled && pane.holds(k.shell.activeFocusItem), 4000)
+            },
+            () => {
+                const pane = s.pane
+                smoke.check("side pane: turned modal by a resize, the focus moves inside", pane.modal && pane.holds(k.shell.activeFocusItem))
+                smoke.check("side pane: turned modal, the content gets its width back", pane.pushWidth === 0)
+                const sc = pane.scrim.mapToItem(s, 0, 0)
+                smoke.check("side pane: the scrim covers the rail too (" + Math.round(sc.x) + ")",
+                            close(sc.x, 0, 0.5) && close(pane.scrim.width, pane.width + s.rail.width, 0.5))
+                Theme.reducedMotion = true
+                key(Qt.Key_Escape)
+                Theme.reducedMotion = false
                 // The same pane over a narrow page: modal, Tab stays inside.
                 s.pane.width = 864
                 s.pane.windowWidth = 960
@@ -616,6 +727,20 @@ Item {
                 rail.jobsShown = true
                 return waitUntil(() => !rail.jobsItem.visible || rail.jobsItem.opacity > 0.999, 4000)
             },
+            () => {
+                // Frozen (the window unloaded): Downloads comes and goes without a frame.
+                const rail = s.rail
+                rail.jobsFrozen = true
+                rail.jobsShown = false
+                smoke.check("rail: frozen, Downloads goes at once", !rail.jobsItem.visible)
+                rail.jobsShown = true
+                rail.jobsCount = 2
+                smoke.check("rail: frozen, Downloads and its count come at once",
+                            rail.jobsItem.opacity > 0.999 && k.badgeOf(rail).scale > 0.999)
+                rail.jobsCount = 1
+                rail.jobsFrozen = false
+                return "next"
+            },
             1200,
             () => {
                 const rail = s.rail
@@ -647,17 +772,35 @@ Item {
                 const rail = s.rail
                 smoke.check("rail: expanded, Downloads is a pill as wide as the rail's pills",
                             close(rail.jobsItem.width, rail.expandedWidth - 24, 1) && k.noOverlap(rail))
+                rail.jobsDone = false
+                rail.jobsCount = 2
+                const ring = rail.jobsRingItem
+                const ringBox = ring.mapToItem(rail, 0, 0)
+                const labelX = rail.jobsItem.mapToItem(rail, Theme.space700, 0).x
+                const badge = k.badgeOf(rail)
+                const badgeRight = badge.mapToItem(rail, badge.width, 0).x
+                smoke.check("rail: expanded, a smaller ring on the icon column, 8 px clear of the label ("
+                            + Math.round(ringBox.x) + ".." + Math.round(ringBox.x + ring.width) + ", label " + Math.round(labelX) + ")",
+                            close(ring.width, Theme.railJobRingExpanded, 0.5)
+                            && labelX - (ringBox.x + ring.width) >= Theme.space100 - 0.5)
+                smoke.check("rail: expanded, the count badge stays off the label (" + Math.round(badgeRight) + ")",
+                            badgeRight <= labelX - Theme.space50)
+                rail.jobsCount = 0
+                rail.jobsDone = true
                 // Every window height, collapsed and expanded: nothing overlaps (each laid out
                 // at rest, one after another).
                 k.railCases = [[600, false], [600, true], [1080, false], [1080, true], [1440, false], [1440, true]]
                 k.railBad = []
-                steps.unshift(k.railCaseSet, k.railCaseCheck)
+                k.railMoved = []
+                steps.unshift(k.railCaseSet, k.railCaseShow, k.railCaseCheck)
                 return "next"
             },
             () => {
                 const rail = s.rail
                 smoke.check("rail: with Downloads nothing overlaps at 600, 1080, 1440, collapsed or expanded ("
                             + k.railBad.join(", ") + ")", k.railBad.length === 0)
+                smoke.check("rail: Downloads moves neither the destinations nor Continue at 600, 1080, 1440 ("
+                            + k.railMoved.join(", ") + ")", k.railMoved.length === 0)
                 rail.height = s.height
                 rail.expanded = false
                 rail.jobsShown = false
@@ -670,6 +813,13 @@ Item {
             },
             () => {
                 smoke.check("snackbar: the action shows", s.snackbar.actionButton.visible && !s.snackbar.closeButton.visible)
+                s.snackbar.actionButton.forceActiveFocus(Qt.TabFocusReason)
+                smoke.hangGuard.restart()
+                return "next"
+            },
+            Theme.snackbarDuration + 400,
+            () => {
+                smoke.check("snackbar: it stays while the keyboard's focus is on its action", s.snackbar.shown)
                 s.snackbar.actionButton.clicked()
                 smoke.check("snackbar: the action is told and the bar hides", s.actions === 1 && !s.snackbar.shown)
                 s.snackbar.show(qsTrId("install.error.no_space").arg("Zinnia Falls"), "info", k.pickDriveText, true)
@@ -737,20 +887,38 @@ Item {
     }
     property var railCases: []
     property var railBad: []
+    // Each case: laid out without Downloads, the places of the destinations and Continue
+    // noted, then with Downloads: nothing overlaps and nothing moved.
+    property var railPlaces: null
+    function railPlacesNow() {
+        return { dest: s.rail.destinationItem(0).mapToItem(s.rail, 0, 0).y,
+                 cont: s.rail.shownParts().filter(p => p.name === "continue")[0].rect.y }
+    }
     function railCaseSet() {
         const c = railCases[0]
+        s.rail.jobsShown = false
         s.rail.height = c[0]
         s.rail.expanded = c[1]
-        return waitUntil(() => !s.rail.moving, 4000)
+        return waitUntil(() => !s.rail.moving && !s.rail.jobsItem.visible, 4000)
+    }
+    function railCaseShow() {
+        railPlaces = railPlacesNow()
+        s.rail.jobsShown = true
+        return waitUntil(() => s.rail.jobsItem.opacity > 0.999 && !s.rail.moving, 4000)
     }
     function railCaseCheck() {
         const c = railCases.shift()
+        const name = c[0] + (c[1] ? " expanded" : " collapsed")
         if (!noOverlap(s.rail))
-            railBad.push(c[0] + (c[1] ? " expanded" : " collapsed"))
+            railBad.push(name)
+        const now = railPlacesNow()
+        if (!close(now.dest, railPlaces.dest, 0.5) || !close(now.cont, railPlaces.cont, 0.5))
+            railMoved.push(name)
         if (railCases.length > 0)
-            steps.unshift(railCaseSet, railCaseCheck)
+            steps.unshift(railCaseSet, railCaseShow, railCaseCheck)
         return "next"
     }
+    property var railMoved: []
     // The ChoiceCards of a row or column (its Repeater is among the children too).
     function cardsIn(box) {
         return Array.from(box.children).filter(c => c.chosen !== undefined)
@@ -806,8 +974,8 @@ Item {
         const list = []
         for (const dark of [true, false]) {
             const t = dark ? "dark" : "light"
-            list.push({ name: "lines-" + t, scene: "lines", dark: dark, w: 1400, h: 980 })
-            list.push({ name: "pills-" + t, scene: "pills", dark: dark, w: 1100, h: 760 })
+            list.push({ name: "lines-" + t, scene: "lines", dark: dark, w: 1400, h: 1420 })
+            list.push({ name: "pills-" + t, scene: "pills", dark: dark, w: 1640, h: 760 })
             for (const n of [1, 2, 3, 5])
                 list.push({ name: "choices-" + n + "-" + t, scene: "choices", choices: n, dark: dark, w: 640, h: n >= 3 ? 860 : 420 })
             list.push({ name: "misc-" + t, scene: "misc", dark: dark, w: 1100, h: 620 })
@@ -818,6 +986,8 @@ Item {
         for (const w of [960, 1280, 1920])
             list.push({ name: "pane-" + w, scene: "pane", dark: true, w: w, h: 800 })
         list.push({ name: "pane-1280-light", scene: "pane", dark: false, w: 1280, h: 800 })
+        list.push({ name: "pane-960-light", scene: "pane", dark: false, w: 960, h: 800 })
+        list.push({ name: "rail-expanded-1080-light", scene: "rail", expanded: true, dark: false, w: 1000, h: 1080 })
         shots = list
         gallery = galleryComponent.createObject(k)
         gallery.visible = true
@@ -889,19 +1059,25 @@ Item {
                 y: 24
                 spacing: 18
                 Repeater {
-                    model: ["theme", "art"]
+                    // "island": the light island of the game page, dark ink on light art.
+                    model: ["theme", "art", "island"]
                     delegate: Rectangle {
                         id: toneBox
                         required property string modelData
+                        readonly property string tone: modelData === "theme" ? "theme" : "art"
+                        readonly property color ink: modelData === "island" ? Theme.darkSurface : Theme.darkContentSurface
+                        readonly property color quiet: modelData === "art" ? Theme.darkContentSurfaceVariant
+                                                     : modelData === "island" ? Theme.darkSurface : Theme.contentSurfaceVariant
                         width: 1352
                         height: 440
                         radius: Theme.cornerLarge
-                        color: modelData === "art" ? Theme.darkSurface : Theme.surfaceContainerLow
+                        color: modelData === "art" ? Theme.darkSurface
+                             : modelData === "island" ? Theme.darkContentSurface : Theme.surfaceContainerLow
                         Caption {
                             x: 16
                             y: 8
                             text: "tone " + toneBox.modelData
-                            color: toneBox.modelData === "art" ? Theme.darkContentSurfaceVariant : Theme.contentSurfaceVariant
+                            color: toneBox.quiet
                         }
                         Grid {
                             x: 16
@@ -920,12 +1096,13 @@ Item {
                                     width: 200
                                     Caption {
                                         text: cell.st.name + (cell.row < 3 ? "  w" + [80, 140, 200][cell.row] : "  ring")
-                                        color: toneBox.modelData === "art" ? Theme.darkContentSurfaceVariant : Theme.contentSurfaceVariant
+                                        color: toneBox.quiet
                                     }
                                     ProgressLine {
                                         visible: cell.row < 3
                                         width: [80, 140, 200][Math.min(2, cell.row)]
-                                        tone: toneBox.modelData
+                                        tone: toneBox.tone
+                                        contentArt: toneBox.ink
                                         progress: cell.st.p
                                         waiting: cell.st.waiting === true
                                         failed: cell.st.failed === true
@@ -935,14 +1112,16 @@ Item {
                                         spacing: 12
                                         CircularProgress {
                                             size: Theme.railJobRing
-                                            tone: toneBox.modelData
+                                            tone: toneBox.tone
+                                            contentArt: toneBox.ink
                                             progress: cell.st.p
                                             waiting: cell.st.waiting === true
                                             failed: cell.st.failed === true
                                         }
                                         CircularProgress {
                                             size: Theme.space500
-                                            tone: toneBox.modelData
+                                            tone: toneBox.tone
+                                            contentArt: toneBox.ink
                                             progress: cell.st.p
                                             waiting: cell.st.waiting === true
                                             failed: cell.st.failed === true
@@ -958,17 +1137,20 @@ Item {
                             spacing: 14
                             ProgressLine {
                                 width: Theme.paneFixedLarge - 2 * Theme.space150
-                                tone: toneBox.modelData
+                                tone: toneBox.tone
+                                contentArt: toneBox.ink
                                 progress: 0.34
                             }
                             ProgressLine {
                                 width: 900
-                                tone: toneBox.modelData
+                                tone: toneBox.tone
+                                contentArt: toneBox.ink
                                 progress: 0.62
                             }
                             ProgressLine {
                                 width: 900
-                                tone: toneBox.modelData
+                                tone: toneBox.tone
+                                contentArt: toneBox.ink
                                 progress: 0.62
                                 waiting: true
                             }
@@ -1002,14 +1184,18 @@ Item {
                 y: 24
                 spacing: 24
                 Repeater {
-                    model: ["theme", "art"]
+                    // "island": the light island of the game page, dark ink on light art.
+                    model: ["theme", "art", "island"]
                     delegate: Rectangle {
                         id: box
                         required property string modelData
+                        readonly property string tone: modelData === "theme" ? "theme" : "art"
+                        readonly property color ink: modelData === "island" ? Theme.darkSurface : Theme.darkContentSurface
                         width: 514
                         height: 712
                         radius: Theme.cornerLarge
-                        color: modelData === "art" ? Theme.darkSurface : Theme.surfaceContainerLow
+                        color: modelData === "art" ? Theme.darkSurface
+                             : modelData === "island" ? Theme.darkContentSurface : Theme.surfaceContainerLow
                         Column {
                             x: 16
                             y: 16
@@ -1025,18 +1211,21 @@ Item {
                                         label: prow.modelData.label
                                         progress: prow.modelData.p === undefined ? 0 : prow.modelData.p
                                         waiting: prow.modelData.waiting === true
-                                        tone: box.modelData
+                                        tone: box.tone
+                                        contentArt: box.ink
                                     }
                                     IconButton {
                                         visible: prow.modelData.mode === "job"
                                         size: Theme.space700
-                                        variant: "tonal"
+                                        variant: box.tone === "art" ? "art" : "tonal"
+                                        contentArt: box.ink
                                         icon: prow.modelData.waiting ? "download" : "pause"
                                     }
                                     IconButton {
                                         visible: prow.modelData.mode === "job"
                                         size: Theme.space700
-                                        variant: "tonal"
+                                        variant: box.tone === "art" ? "art" : "tonal"
+                                        contentArt: box.ink
                                         icon: "close"
                                     }
                                 }
@@ -1102,12 +1291,13 @@ Item {
                             Item {
                                 width: parent.width
                                 height: Theme.downloadBarHeight
-                                // The drive's bar: taken, this game, free.
+                                // The drive's bar: taken, this game, free (outlineVariant: it
+                                // must not vanish on a chosen card's secondaryContainer).
                                 Rectangle {
                                     width: parent.width
                                     height: parent.height
                                     radius: height / 2
-                                    color: Theme.secondaryContainer
+                                    color: Theme.outlineVariant
                                 }
                                 Rectangle {
                                     width: parent.width * (drive.full ? 0.96 : 0.45)
@@ -1219,6 +1409,7 @@ Item {
                 width: ps.width - 96
                 height: ps.height
                 windowWidth: ps.width
+                scrimLeading: 96
                 title: qsTrId("downloads.title")
                 open: true
                 Column {

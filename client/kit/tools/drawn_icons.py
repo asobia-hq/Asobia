@@ -178,13 +178,21 @@ def link_shape():
 
 
 def refresh_shape():
-    """A circle open at its top right, with an arrowhead there (Material's "refresh")."""
+    """Material's "refresh": a circle open on its right side, from about two o'clock round
+    to about half past four, with a filled arrowhead at the upper end. The arrowhead is a
+    right triangle with its right angle at the bottom right (Material's 13,11 / 20,11 /
+    20,4), drawn as a small closed stroke that the round joins fill in, plus a stroke
+    through its middle so no hole is left."""
     pen = Pen()
-    cx, cy, r = 12, 12.5, 7
-    a0 = -40
-    start = (cx + r * math.cos(math.radians(a0)), cy + r * math.sin(math.radians(a0)))
-    pen.move(*start).arc(cx, cy, r, a0, 270)
-    pen.move(start[0], start[1] - 4.5).line(*start).line(start[0] - 4.5, start[1])
+    cx, cy, r = 12, 12, 7
+    end = 14  # degrees, y down: the lower end of the opening
+    pen.move(cx + r * math.cos(math.radians(end)), cy + r * math.sin(math.radians(end)))
+    pen.arc(cx, cy, r, end, 315)
+    # The triangle one unit inside Material's filled one (the stroke adds the unit back).
+    corner = (19, 10)
+    leg = 6 - math.sqrt(2)
+    pen.move(corner[0], corner[1] - leg).line(*corner).line(corner[0] - leg, corner[1]).close()
+    pen.move(*corner).line(corner[0] - leg / 2, corner[1] - leg / 2)
     return pen
 
 
