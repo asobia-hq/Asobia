@@ -22,7 +22,7 @@ use asobia_core::launch::{Clock, PortError, Processes, Sample, Timings, Tracker,
 use asobia_daemon::{
     Config, EpicRuns, LaunchWorld, NoQuiet, Outcome, Outside, SteamRuns, run_with_installs,
 };
-use asobia_install::{FakeEngine, InstallEngine, Verb};
+use asobia_install::{Failure, FakeEngine, FakeGame, InstallEngine, Verb};
 use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_platform::channel::{ChannelName, Stream};
 use asobia_platform::opener::{Opener, StoreLink};
@@ -770,6 +770,69 @@ fn launch(client: &Client, id: &str) -> Result<JobId, CallError> {
             pre_snapshot: PreSnapshotPolicy::Skip,
         })
         .map(|t| t.job)
+}
+
+/// Q9: an update whose engine failed before it touched a file (here the network switch
+/// off) leaves the game playable; one that failed on the way does not.
+#[test]
+fn rt2_an_update_that_fails_at_once_leaves_the_game_playable() {
+    let s = setup("untouched");
+    let fails = |failure: Failure| FakeGame {
+        fail: Some((0, failure)),
+        ..FakeGame::default()
+    };
+    let engine = Arc::new(
+        FakeEngine::new("fake", &["epic", "steam"])
+            .with_tick(Duration::from_millis(1))
+            .with_game("10", fails(Failure::untouched("install.network_off", true))),
+    );
+    own_steam_ten(&s);
+    let daemon = start(&s, &engine);
+    let (client, events) = connect(&s);
+    let mut heard = Heard::default();
+    let update = client
+        .call::<GameUpdate>(&game("steam-10"))
+        .unwrap()
+        .job
+        .unwrap();
+    heard.wait_state(&events, &update, InstallPhase::Failed);
+    launch(&client, "steam-10").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while listed(&client, "steam-10").state != PlayState::Running {
+        assert!(Instant::now() < deadline, "the game never ran");
+        thread::sleep(Duration::from_millis(20));
+    }
+    s.game.exit();
+    while listed(&client, "steam-10").state != PlayState::Idle {
+        assert!(Instant::now() < deadline, "the game never ended");
+        thread::sleep(Duration::from_millis(20));
+    }
+    client.close();
+    stop(daemon);
+
+    // A failure on the way may have changed files: no launch until a check of them.
+    let s = setup("touched");
+    let engine = Arc::new(
+        FakeEngine::new("fake", &["epic", "steam"])
+            .with_tick(Duration::from_millis(1))
+            .with_game("10", fails(Failure::new("install.unreachable", true))),
+    );
+    own_steam_ten(&s);
+    let daemon = start(&s, &engine);
+    let (client, events) = connect(&s);
+    let mut heard = Heard::default();
+    let update = client
+        .call::<GameUpdate>(&game("steam-10"))
+        .unwrap()
+        .job
+        .unwrap();
+    heard.wait_state(&events, &update, InstallPhase::Failed);
+    assert_eq!(
+        error_kind(launch(&client, "steam-10")),
+        "install.files_unfinished"
+    );
+    client.close();
+    stop(daemon);
 }
 
 #[test]

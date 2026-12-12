@@ -59,7 +59,7 @@ use asobia_rpc::methods::library::{GameSummary, InstallBlock, PlayState};
 use asobia_rpc::{EventBus, RpcError};
 use uuid::Uuid;
 
-use crate::launch::{EngineFiles, LaunchGate, Launcher, UninstallCopy};
+use crate::launch::{EngineFiles, EngineKeeps, LaunchGate, Launcher, UninstallCopy};
 use crate::library::{EngineCopyState, Library};
 use crate::log::Log;
 
@@ -155,6 +155,7 @@ impl Installs {
         });
         let hooks = Arc::new(DaemonHooks {
             launcher: Arc::clone(&setup.launcher),
+            engines: setup.engines.clone(),
         });
         let scheduler = Scheduler::new(queue, setup.engines, hooks, sink, Timing::default());
         setup
@@ -652,6 +653,27 @@ pub fn failure_error(failure: &Failure) -> RpcError {
 /// uninstall (`Launcher::copy_before_uninstall`), unless its files already go.
 struct DaemonHooks {
     launcher: Arc<Launcher>,
+    /// The scheduler's engines: whether the job's engine still keeps files of the game.
+    engines: Vec<Arc<dyn InstallEngine>>,
+}
+
+impl DaemonHooks {
+    /// What the job's engine keeps of the game: files, unless it surely forgot the game
+    /// (`InstallEngine::forgot`: a run whose end the daemon never heard). Then its run
+    /// changes no file, so its folder, gone with it, is not asked for: the engine runs and
+    /// says how the job ends (an uninstall finished, an update `install.not_installed`).
+    /// "Cannot tell" is files.
+    fn keeps(&self, job: &Job) -> EngineKeeps {
+        let forgot = self
+            .engines
+            .iter()
+            .any(|e| e.id() == job.engine && e.forgot(&job.target));
+        if forgot {
+            EngineKeeps::Nothing
+        } else {
+            EngineKeeps::Files
+        }
+    }
 }
 
 impl Hooks for DaemonHooks {
@@ -660,12 +682,18 @@ impl Hooks for DaemonHooks {
         let lock = match job.verb {
             // Files of a game that is not installed: nothing to start meanwhile.
             Verb::Install => return Ok(None),
-            Verb::Update | Verb::Repair => self.launcher.lock_for_files(&game),
-            // Q8: a restart goes on deleting, with no copy of a half-deleted folder.
-            Verb::Uninstall if job.files_going => self.launcher.lock_for_files(&game),
-            Verb::Uninstall => self
-                .launcher
-                .copy_before_uninstall(&game, uninstall_copy(job.saves_copy)),
+            Verb::Update | Verb::Repair => self.launcher.lock_for_files(&game, self.keeps(job)),
+            Verb::Uninstall => {
+                let keeps = self.keeps(job);
+                // Q8: a restart goes on deleting, with no copy of a half-deleted folder. An
+                // engine that keeps nothing of the game deletes nothing: no copy either.
+                if job.files_going || keeps == EngineKeeps::Nothing {
+                    self.launcher.lock_for_files(&game, keeps)
+                } else {
+                    self.launcher
+                        .copy_before_uninstall(&game, uninstall_copy(job.saves_copy))
+                }
+            }
         };
         match lock {
             Ok(lock) => Ok(Some(Box::new(lock))),

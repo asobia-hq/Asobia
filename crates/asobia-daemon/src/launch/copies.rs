@@ -59,7 +59,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use super::home::{self, DaemonHome, PlaceholderValues};
-use super::{EngineFiles, Launcher};
+use super::{EngineFiles, EngineKeeps, Launcher};
 use crate::save_sources::{Located, ManifestState, Source};
 
 /// The operation names the jobs carry in `job.progress`.
@@ -587,11 +587,14 @@ impl Launcher {
     /// update, a repair, an uninstall whose files already go): held until the engine
     /// returned, so neither Asobia nor another program starts the game meanwhile. Refused
     /// while a program runs from the game's folder (the player started it by hand), or
-    /// nobody can tell (an engine installed it and its folder is not known).
-    pub fn lock_for_files(&self, id: &GameId) -> Result<File, RpcError> {
+    /// nobody can tell (an engine keeps files of it and their folder is not known). An
+    /// engine that keeps nothing of the game any more ([`EngineKeeps::Nothing`]) changes no
+    /// file: a folder nobody knows is then no reason to refuse (`install.md`, "The folder
+    /// of a game an engine installed").
+    pub fn lock_for_files(&self, id: &GameId, keeps: EngineKeeps) -> Result<File, RpcError> {
         let key = GameKey::new(id.0.clone()).map_err(|_| RpcError::new(codes::UNKNOWN_GAME))?;
         let lock = self.hold_for_saves(&key)?;
-        self.prepare_with(&key, false)?;
+        self.prepare_checked(&key, false, keeps)?;
         Ok(lock)
     }
 
@@ -631,6 +634,16 @@ impl Launcher {
     /// [`Launcher::prepare`]; `need_rules` false for the recovery of a restore, which needs
     /// only the placeholders (the journal names every file).
     fn prepare_with(&self, key: &GameKey, need_rules: bool) -> Result<Work, RpcError> {
+        self.prepare_checked(key, need_rules, EngineKeeps::Files)
+    }
+
+    /// [`Launcher::prepare_with`], for an engine that keeps `keeps` of the game.
+    fn prepare_checked(
+        &self,
+        key: &GameKey,
+        need_rules: bool,
+        keeps: EngineKeeps,
+    ) -> Result<Work, RpcError> {
         let owned = key.clone();
         let copies = self
             .setup
@@ -670,6 +683,13 @@ impl Launcher {
             copy.as_ref().map(|c| &c.record),
             &values,
         );
+        // An engine's folder is `<base>` even with no copy in the store's files; one it
+        // does not say makes `<base>` and `<root>` rules a gap, never "no saves".
+        let home = match &engine {
+            EngineFiles::NotOurs => home,
+            EngineFiles::At(dir) => home.engine_installed(Some(dir)),
+            EngineFiles::Unknown => home.engine_installed(None),
+        };
         if need_rules && located.is_empty() {
             return Err(RpcError::new(codes::UNKNOWN_PATHS));
         }
@@ -693,9 +713,9 @@ impl Launcher {
                 .filter(|d| usable_dir(d, os))
                 .collect(),
         };
-        // An engine installed it somewhere nobody knows: whether a program runs from there
-        // cannot be told, so nothing that needs it goes on (never "nothing runs").
-        if dirs.is_empty() && engine == EngineFiles::Unknown {
+        // An engine keeps files of it somewhere nobody knows: whether a program runs from
+        // there cannot be told, so nothing that needs it goes on (never "nothing runs").
+        if dirs.is_empty() && engine == EngineFiles::Unknown && keeps == EngineKeeps::Files {
             return Err(RpcError::new(codes::GAME_BUSY));
         }
         if !dirs.is_empty() {

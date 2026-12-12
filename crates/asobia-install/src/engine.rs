@@ -67,6 +67,16 @@ pub trait InstallEngine: Send + Sync {
         None
     }
 
+    /// Whether it surely keeps nothing of a game it installed any more (it forgot it: a run
+    /// whose end the daemon never heard, before a restart). Only when it can tell for sure
+    /// (every list it keeps was read, and none names the game): a run of an update, a
+    /// repair or an uninstall of the game then changes no file, it only says how the job
+    /// ends. The daemon then asks neither for the game's folder nor for a copy of its saves
+    /// first. False when it still keeps the game or cannot tell; false by default.
+    fn forgot(&self, _target: &Target) -> bool {
+        false
+    }
+
     /// Does the work, on the scheduler's thread, until it finished, was asked to stop, or
     /// failed. A failure's kind is one of [`crate::kinds`] or a key the protocol knows.
     fn run(&self, work: &Work, control: &dyn Control) -> Result<RunEnd, Failure>;

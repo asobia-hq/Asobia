@@ -101,7 +101,13 @@ engine (`scheduler/tests.rs`), the daemon's over the protocol
   install or an uninstall of it finishes (or its engine let it go, below): a
   cancelled update leaves half of it on the disk. Its launch is
   `install.files_unfinished`; the window's end of such a job says to check the
-  files first. Kept in the file (`unfinished`).
+  files first. Kept in the file (`unfinished`). A run whose engine failed
+  before it touched any file (`Failure::untouched`: the network switch off,
+  no sign-in, its program missing, nothing to work on, an account held) takes
+  back the mark it set, so an update that fails at once leaves the game
+  playable; a mark an earlier job set stays, and so does one after any other
+  failure or a stop (the engine cannot tell what it changed). After a restart
+  mid-run the mark stays.
 
 Beside the queue, two rules keep a game off files that change:
 
@@ -166,7 +172,8 @@ A failure is a machine key and whether a retry may help: `install.no_space`,
 game: `gone`, with the folder files stayed in, which the window names),
 `install.not_installed` (an update or a repair of a game the engine no longer
 has), each with an error code of its own (`ipc.md`, 16xx). A key the protocol
-does not know becomes `install.failed`. An uninstall of a game the engine no
+does not know becomes `install.failed`. A failure may say the engine touched
+no file of the game (`untouched`, Q9). An uninstall of a game the engine no
 longer has (every list of it read: a run whose end the daemon never heard,
 before a restart) finished: nothing is left to delete.
 
@@ -204,7 +211,26 @@ is not a root (`trust.rs`), and then:
 
 An engine that does not say (or names a folder that fails the checks): the
 store's own folder if it has one, else nothing that needs the folder goes on
-(`saves.game_busy`): never "no saves" or "nothing runs" by default.
+(`saves.game_busy`): never "no saves" or "nothing runs" by default. The
+engine's folder is `<base>` even when the store's files have no copy of the
+game; with no folder, a `<base>` or `<root>` rule of the game is a gap ("cannot
+be found right now": the copy is incomplete and asks "without a copy?"), never
+"not on this computer", which would let a copy without them pass for complete.
+
+**An engine that forgot the game** (`InstallEngine::forgot`: it can tell for
+sure that it keeps nothing of it any more, every list it keeps read; a run
+whose end the daemon never heard, before a restart) changes no file when it
+runs. A job of such a game (an uninstall whose files already went, an update,
+a repair, also an uninstall still queued) takes the game's launch lock, but
+asks neither for the engine's folder (gone with the game) nor for a copy of
+the saves (nothing is deleted): the engine runs and says how it ends (an
+uninstall finished, the owner goes; an update or a repair
+`install.not_installed`). Before, such a job ended `saves.game_busy` and the
+owner stayed for ever. "Cannot tell" (a list that cannot be read) is "keeps
+it": the folder rule above stays. Not done yet: a game whose stale owner has
+no job on its way still answers `saves.game_busy` to every saves request
+until it is downloaded again (forgetting an owner outside a job is the
+author's call).
 
 ## Uninstalling
 

@@ -592,3 +592,71 @@ fn without_epic_the_state_says_unsupported() {
     client.close();
     stop((stop_flag, handle));
 }
+
+/// Every file named `name` under `dir`, at any depth.
+fn rt2_find(dir: &Path, name: &str, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            rt2_find(&path, name, found);
+        } else if path.file_name().is_some_and(|n| n == name) {
+            found.push(path);
+        }
+    }
+}
+
+/// An uninstall whose files began to go goes on after a restart (Q8). When legendary
+/// already forgot the game meanwhile (its end was never heard), there is no folder to
+/// look at and nothing of the engine's left on the disk: the engine still runs, says
+/// "finished", and the owner goes.
+#[test]
+fn rt2_an_uninstall_going_on_after_legendary_forgot_the_game_forgets_the_owner() {
+    let s = setup("rt2-gone");
+    let daemon = start(&s, tool_there(&s));
+    let (client, events) = connect(&s);
+    client
+        .call::<EpicSignIn>(&EpicSignInParams::default())
+        .unwrap();
+    sign_in_end(&events);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while listed(&client, &s.game).install_block.is_some() {
+        assert!(Instant::now() < deadline, "Download never came");
+        thread::sleep(Duration::from_millis(50));
+    }
+    client
+        .call::<GameInstall>(&GameRef {
+            game: GameId(s.game.clone()),
+        })
+        .unwrap();
+    assert_eq!(job_end(&events).state, InstallPhase::Done);
+    client.close();
+    stop(daemon);
+    let mut lists = Vec::new();
+    rt2_find(&s.data, "installed.json", &mut lists);
+    assert_eq!(lists.len(), 1);
+    write(&lists[0], "{}");
+    let file = s.data.join("installs.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let target = saved["owners"][0]["target"].clone();
+    saved["jobs"] = serde_json::json!([{
+        "id": "rt2-job", "game": s.game, "target": target, "verb": "uninstall",
+        "engine": "legendary", "disk": "?", "phase": "queued", "order": 99,
+        "files_going": true
+    }]);
+    write(&file, serde_json::to_string(&saved).unwrap());
+    let daemon = start(&s, tool_there(&s));
+    let (client, _events) = connect(&s);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut by = listed(&client, &s.game).installed_by;
+    while by.is_some() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(100));
+        by = listed(&client, &s.game).installed_by;
+    }
+    client.close();
+    stop(daemon);
+    assert_eq!(by, None);
+}

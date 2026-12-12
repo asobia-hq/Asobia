@@ -15,7 +15,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use asobia_api::CopyRecord;
+use asobia_api::{CopyRecord, HostPath};
 use asobia_launch_host::{GameSaves, LastRestore, SaveHome};
 use asobia_provider_manual::games_file::{GAMES_FILE, GamesFile};
 use asobia_saves::{Anchor, Exclusion, GameInfo, GameKey, Placeholders, SaveRule, Var};
@@ -81,6 +81,28 @@ impl DaemonHome {
             vault_dir: vault_dir.to_path_buf(),
             places,
         }
+    }
+}
+
+impl DaemonHome {
+    /// For a game an install engine of Asobia installed: `<base>` is the engine's folder
+    /// (`folder`, when it is a local absolute one), whatever copy the store's files have.
+    /// A `<base>` or `<root>` still without a folder is "cannot be found right now" (its
+    /// rules are a failure: the copy says it is incomplete), never "not on this computer",
+    /// which would let a copy without them pass for complete.
+    pub fn engine_installed(mut self, folder: Option<&HostPath>) -> Self {
+        let os = asobia_platform::host_os();
+        if let Some(dir) = folder.filter(|d| d.is_local_absolute(os)) {
+            let _ = self
+                .places
+                .set_folder(Anchor::Base, PathBuf::from(dir.as_str()));
+        }
+        for anchor in [Anchor::Base, Anchor::Root] {
+            if self.places.folder(anchor).is_none() {
+                self.places.set_unavailable(anchor);
+            }
+        }
+        self
     }
 }
 
@@ -349,5 +371,52 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
         fs::write(dir.path().join(DEVICE_FILE), "{").unwrap();
         assert!(device_id(dir.path()).unwrap_err().contains("damaged"));
+    }
+
+    /// A game an engine of Asobia installed: `<base>` is the engine's folder even when the
+    /// store's files have no copy of it; with no folder, a `<base>` or `<root>` rule is a
+    /// gap (the copy says it is incomplete). Before, with no copy, `<base>` was "not on
+    /// this computer": a copy with none of those saves looked complete.
+    #[test]
+    fn rt2_an_engines_game_has_its_base_or_a_gap() {
+        use asobia_saves::StdFs;
+        use asobia_saves::scan::{ScanOptions, scan};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("asobia.db")).unwrap();
+        let game_dir = dir.path().join("Game");
+        fs::create_dir_all(game_dir.join("Saved")).unwrap();
+        fs::write(game_dir.join("Saved/slot1.sav"), "forty hours").unwrap();
+        let rules = [
+            SaveRule::parse("<base>/Saved").unwrap(),
+            SaveRule::parse("<home>/asobia-rt2-no-such-folder-5c1e").unwrap(),
+        ];
+        let home = || {
+            DaemonHome::new(
+                store.clone(),
+                dir.path(),
+                &dir.path().join("vault"),
+                None,
+                &PlaceholderValues::default(),
+            )
+        };
+        let options = ScanOptions::default();
+        let folder = HostPath::new(game_dir.to_str().unwrap());
+        let at = scan(
+            &StdFs,
+            home().engine_installed(Some(&folder)).places(),
+            &rules,
+            &options,
+        );
+        assert_eq!(at.files.len(), 1);
+        assert!(at.looks_complete());
+        let unknown = scan(
+            &StdFs,
+            home().engine_installed(None).places(),
+            &rules,
+            &options,
+        );
+        assert!(unknown.files.is_empty());
+        assert!(!unknown.looks_complete(), "a gap, never \"no saves\"");
+        store.close().unwrap();
     }
 }

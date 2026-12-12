@@ -168,7 +168,8 @@ impl LegendaryEngine {
                 }
             }
             Err(RunFailed::Unavailable) => Once::Unavailable,
-            Err(RunFailed::Tool(_)) => Once::Failed(Failure::new(kinds::FAILED, false)),
+            // The program was never started.
+            Err(RunFailed::Tool(_)) => Once::Failed(Failure::untouched(kinds::FAILED, false)),
             Err(RunFailed::Run(_)) => Once::Failed(Failure::new(kinds::FAILED, true)),
             // legendary forgets a game whose files it could not all delete, and ends well:
             // the engine no longer has it, and the window names the folder that stayed.
@@ -190,7 +191,7 @@ impl LegendaryEngine {
                 Said::CannotWrite => Once::Failed(Failure::new(kinds::CANNOT_WRITE, false)),
                 Said::SignedOut => Once::SignedOut,
                 Said::Unreachable => Once::Failed(Failure::new(kinds::UNREACHABLE, true)),
-                Said::NotInstalled => Once::Failed(Failure::new(kinds::FAILED, false)),
+                Said::NotInstalled => Once::Failed(Failure::untouched(kinds::FAILED, false)),
                 Said::FilesLeft => Once::Failed(Failure::new(kinds::FILES_LEFT, false)),
                 Said::Aborted | Said::Other => Once::Failed(Failure::new(kinds::FAILED, true)),
             },
@@ -280,27 +281,43 @@ impl InstallEngine for LegendaryEngine {
         self.game_folder(&app).map(|f| f.as_path().to_path_buf())
     }
 
+    /// Every account's list of installed games was read and none names the game.
+    fn forgot(&self, target: &Target) -> bool {
+        let Some(app) = AppName::new(&target.external_id) else {
+            return false;
+        };
+        let accounts = self.core.accounts();
+        target.provider == PROVIDER
+            && accounts.all_lists_readable()
+            && accounts.owner_of(&app).is_none()
+    }
+
+    /// Every failure before legendary began its work is [`Failure::untouched`] (no file of
+    /// the game changed): nothing to work on, the network switch off, the program missing,
+    /// every account refused by legendary before it starts (not in its list, its sign-in
+    /// gone) or held by a sign-in or a sign-out.
     fn run(&self, work: &Work, control: &dyn Control) -> Result<RunEnd, Failure> {
         let Some(app) = AppName::new(&work.target.external_id) else {
-            return Err(Failure::new(kinds::FAILED, false));
+            return Err(Failure::untouched(kinds::FAILED, false));
         };
         let Some(command) = self.command(&app, work.verb) else {
-            return Err(Failure::new(kinds::CANNOT_WRITE, false));
+            return Err(Failure::untouched(kinds::CANNOT_WRITE, false));
         };
         let accounts = self.accounts_for(&app, work.verb);
         if accounts.is_empty() {
             return Err(match work.verb {
-                Verb::Install => Failure::new(kinds::SIGNED_OUT, false),
-                // Every account's list was read and none names the game (a run whose end
-                // the queue never heard, before a restart): nothing is left to delete.
+                Verb::Install => Failure::untouched(kinds::SIGNED_OUT, false),
+                // Every list was read and none names the game (a run whose end the queue
+                // never heard, before a restart; or no account is left at all): nothing is
+                // left to delete.
                 Verb::Uninstall if self.core.accounts().all_lists_readable() => {
                     return Ok(RunEnd::Finished);
                 }
                 Verb::Update | Verb::Repair if self.core.accounts().all_lists_readable() => {
-                    Failure::new(kinds::NOT_INSTALLED, false)
+                    Failure::untouched(kinds::NOT_INSTALLED, false)
                 }
                 // A list that cannot be read is not "not there": try again later.
-                _ => Failure::new(kinds::FAILED, true),
+                _ => Failure::untouched(kinds::FAILED, true),
             });
         }
         // An account that does not own the game, whose sign-in no longer works or that a
@@ -310,7 +327,7 @@ impl InstallEngine for LegendaryEngine {
         let mut unavailable = false;
         for key in &accounts {
             if command.profile().online && !(self.online)() {
-                return Err(Failure::new(kinds::NETWORK_OFF, true));
+                return Err(Failure::untouched(kinds::NETWORK_OFF, true));
             }
             match self.run_once(key, &app, &command, work.resume_from, control) {
                 Once::Finished => return Ok(RunEnd::Finished),
@@ -321,13 +338,14 @@ impl InstallEngine for LegendaryEngine {
                 Once::Unavailable => unavailable = true,
             }
         }
-        // The account whose sign-in went may be the one that owns it.
+        // The account whose sign-in went may be the one that owns it. Each account was
+        // refused before legendary began (it checks the sign-in and the list first).
         if signed_out {
-            Err(Failure::new(kinds::SIGNED_OUT, false))
+            Err(Failure::untouched(kinds::SIGNED_OUT, false))
         } else if unavailable {
-            Err(Failure::new(kinds::FAILED, true))
+            Err(Failure::untouched(kinds::FAILED, true))
         } else {
-            Err(Failure::new(kinds::NOT_OWNED, false))
+            Err(Failure::untouched(kinds::NOT_OWNED, false))
         }
     }
 }

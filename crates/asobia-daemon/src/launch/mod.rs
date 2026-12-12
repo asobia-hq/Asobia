@@ -224,6 +224,18 @@ pub enum EngineFiles {
     Unknown,
 }
 
+/// What the engine of a job that changes a game's files still keeps of the game
+/// ([`Launcher::lock_for_files`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineKeeps {
+    /// Its files: no program may run from their folder, and a folder nobody knows is
+    /// refused.
+    Files,
+    /// Nothing, for sure (`InstallEngine::forgot`: a run whose end the daemon never
+    /// heard). Its run changes no file; it only says how the job ends.
+    Nothing,
+}
+
 /// The daemon's launches; see the module docs.
 pub struct Launcher {
     setup: LaunchSetup,

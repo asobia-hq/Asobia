@@ -711,6 +711,42 @@ fn files_left_by_an_uninstall_forget_the_owner() {
     assert!(again.launch_starts("h").is_ok());
 }
 
+/// Q9: an update whose engine failed before it touched any file (the network switch off,
+/// no sign-in) leaves the game whole: the mark its run set goes. A mark an earlier job set
+/// stays, and so does one after any other failure.
+#[test]
+fn q9_a_failure_that_touched_nothing_takes_back_its_mark() {
+    let mut q = Queue::new(1);
+    installed(&mut q, "g");
+    q.add(request("u", "g", Verb::Update, "D")).unwrap();
+    q.take_starts();
+    assert!(q.begin_work(&id("u")));
+    assert!(q.is_unfinished("g"));
+    q.finished(
+        &id("u"),
+        End::Failed(Failure::untouched(crate::kinds::NETWORK_OFF, true)),
+    );
+    assert_eq!(phase(&q, "u"), Phase::Failed);
+    assert!(!q.is_unfinished("g"));
+    assert!(q.launch_starts("g").is_ok());
+    q.set_playing(false);
+    // Half an update stays from a cancelled one: a later untouched failure keeps the mark.
+    q.add(request("u2", "g", Verb::Update, "D")).unwrap();
+    q.take_starts();
+    assert!(q.begin_work(&id("u2")));
+    q.cancel(&id("u2")).unwrap();
+    q.finished(&id("u2"), End::Stopped);
+    assert!(q.is_unfinished("g"));
+    q.add(request("u3", "g", Verb::Update, "D")).unwrap();
+    q.take_starts();
+    assert!(q.begin_work(&id("u3")));
+    q.finished(
+        &id("u3"),
+        End::Failed(Failure::untouched(crate::kinds::SIGNED_OUT, false)),
+    );
+    assert_eq!(q.launch_starts("g"), Err(LaunchRefused::Unfinished));
+}
+
 /// Jobs of an engine that is not there this run fail at once instead of waiting for ever.
 #[test]
 fn jobs_of_an_engine_that_is_not_there_fail() {

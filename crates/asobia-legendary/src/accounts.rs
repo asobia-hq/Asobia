@@ -177,12 +177,39 @@ impl Accounts {
             .and_then(|text| install_path(&text, app))
     }
 
-    /// Whether every account's list of installed games can be read (none cut short or too
-    /// large), and there is at least one account: only then does "no account lists it"
-    /// mean the game is not there.
+    /// Whether every list of installed games Asobia may hold can be read: each listed
+    /// account's (none cut short or too large), and no account folder outside the list
+    /// holds one (a list of accounts that could not be read is put aside, while its
+    /// folders stay). Only then does "no account lists it" mean the game is not there.
+    /// With no account and no such folder, no account can hold the game: the game is gone
+    /// (the player signed out of the last account after its games went).
     pub fn all_lists_readable(&self) -> bool {
         let list = self.list();
-        !list.is_empty() && list.iter().all(|a| self.installed(&a.key).is_some())
+        list.iter().all(|a| self.installed(&a.key).is_some()) && !self.lists_outside(&list)
+    }
+
+    /// Whether an account folder that is not in `list` holds a list of installed games, or
+    /// the folder of the accounts cannot be read (cannot tell). None there at all: no.
+    fn lists_outside(&self, list: &[Account]) -> bool {
+        let entries = match std::fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return true;
+            };
+            let name = entry.file_name();
+            let Some(key) = name.to_str().and_then(AccountKey::new) else {
+                continue;
+            };
+            let listed = list.iter().any(|a| a.key == key);
+            if !listed && std::fs::symlink_metadata(self.folder(&key).join(INSTALLED_FILE)).is_ok()
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// The text of the account's `installed.json`: `Ok(None)` when there is none yet,

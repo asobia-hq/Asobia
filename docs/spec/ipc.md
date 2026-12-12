@@ -423,7 +423,7 @@ Every failed call answers with this error object:
 | 1611 | `install.network_off` | yes | (1.16) a job failed: the network switch (`trailers.download`) is off |
 | 1612 | `install.files_left` | no | (1.16) an uninstall could not delete all of the game's files; what stays is to be deleted by hand (the engine forgot the game all the same, so the owner goes and the library changes). `params.folder`: the folder files stayed in, when known (for the window only) |
 | 1613 | `install.not_installed` | no | (1.16) a job failed: an update or a repair of a game its engine no longer has (its record of the game went): there is nothing to update; Download offers it again |
-| 1614 | `install.files_unfinished` | no | (1.16) `game.launch`: an update, a repair or an uninstall of the game began and did not finish (cancelled, failed): its files may be half done until an update, a repair, an install or an uninstall of it finishes ("Check files") |
+| 1614 | `install.files_unfinished` | no | (1.16) `game.launch`: an update, a repair or an uninstall of the game began and did not finish (cancelled, failed): its files may be half done until an update, a repair, an install or an uninstall of it finishes ("Check files"). Not after a job whose engine failed before it touched a file (the network switch off, the sign-in gone) |
 | 1701 | `epic.unsupported` | no | (1.16) `epic.sign_in`: no legendary is pinned for this system |
 | 1702 | `epic.tool_missing` | no | (1.16) `epic.sign_in`: legendary is not downloaded; the window asks the user, then calls again with `get_tool` |
 | 1703 | `epic.busy` | no | (1.16) `epic.sign_in`: a sign-in is on its way already |

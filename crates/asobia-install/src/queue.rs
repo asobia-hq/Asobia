@@ -23,6 +23,8 @@
 //! - **Q9** a game whose files an update, a repair or an uninstall began to change and
 //!   that did not finish is **unfinished**: no launch until an update, a repair, an
 //!   install or an uninstall of it finishes (cancelling keeps half an update on the disk).
+//!   A run whose engine failed before it touched any file ([`Failure::untouched`]) takes
+//!   back the mark it set; a mark set earlier stays.
 
 use std::collections::{HashMap, HashSet};
 
@@ -117,6 +119,12 @@ pub struct Failure {
     /// it). Personal: never in a log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// The engine surely changed no file of the game before it failed (it never began its
+    /// work: the network switch off, no sign-in, its program missing, the game not
+    /// there): a game this job's run marked unfinished is whole again (Q9). False when
+    /// the engine cannot tell.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub untouched: bool,
 }
 
 impl Failure {
@@ -126,6 +134,16 @@ impl Failure {
             retryable,
             gone: false,
             folder: None,
+            untouched: false,
+        }
+    }
+
+    /// A failure before the engine changed any file of the game (see
+    /// [`Failure::untouched`]).
+    pub fn untouched(kind: &str, retryable: bool) -> Self {
+        Self {
+            untouched: true,
+            ..Self::new(kind, retryable)
         }
     }
 
@@ -147,6 +165,7 @@ impl std::fmt::Debug for Failure {
             .field("retryable", &self.retryable)
             .field("gone", &self.gone)
             .field("folder", &self.folder.is_some())
+            .field("untouched", &self.untouched)
             .finish()
     }
 }
@@ -215,6 +234,10 @@ pub struct Job {
     /// engine that stops without any ask failed. Never saved.
     #[serde(skip)]
     pub stop_asked: bool,
+    /// This run marked the game unfinished (Q9; it was whole before): a failure that
+    /// touched no file takes the mark back. Never saved: after a restart the mark stays.
+    #[serde(skip)]
+    pub marked_unfinished: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -545,6 +568,7 @@ impl Queue {
             rate_bps: None,
             files_going: false,
             stop_asked: false,
+            marked_unfinished: false,
         });
         self.next_order = self.next_order.saturating_add(1);
         Ok(Added::New(id))
@@ -721,7 +745,11 @@ impl Queue {
     /// to stop meanwhile (paused or cancelled while the saves were copied): the engine
     /// then never starts. One step, so no pause slips in between the check and the start.
     pub fn begin_work(&mut self, id: &JobId) -> bool {
-        let Some(job) = self.running_mut(id) else {
+        let Some(job) = self
+            .jobs
+            .iter_mut()
+            .find(|j| &j.id == id && j.phase == Phase::Running)
+        else {
             return false;
         };
         if job.stopping.is_some() {
@@ -731,12 +759,12 @@ impl Queue {
         if job.verb == Verb::Uninstall {
             job.files_going = true;
         }
-        // Q9: from here the game's files may be half changed until a job of it finishes.
-        if job.verb != Verb::Install {
-            let game = job.game.clone();
-            if !self.unfinished.contains(&game) {
-                self.unfinished.push(game);
-            }
+        // Q9: from here the game's files may be half changed until a job of it finishes
+        // (or its engine says it touched none).
+        job.marked_unfinished = false;
+        if job.verb != Verb::Install && !self.unfinished.contains(&job.game) {
+            job.marked_unfinished = true;
+            self.unfinished.push(job.game.clone());
         }
         true
     }
@@ -754,9 +782,12 @@ impl Queue {
             return;
         };
         let stopping = job.stopping.take();
+        let marked_unfinished = std::mem::take(&mut job.marked_unfinished);
         job.rate_bps = None;
         job.stage = Stage::default();
         let mut owner_change = None;
+        // Q9: a run that marked the game unfinished and touched no file takes the mark back.
+        let mut whole_again = false;
         match end {
             End::Finished => {
                 job.phase = Phase::Done;
@@ -797,6 +828,7 @@ impl Queue {
                 if failure.gone && job.verb == Verb::Uninstall {
                     owner_change = Some((job.game.clone(), None));
                 }
+                whole_again = failure.untouched && marked_unfinished;
                 if stopping == Some(Stop::Cancel) && !failure.gone {
                     job.phase = Phase::Cancelled;
                 } else {
@@ -805,9 +837,10 @@ impl Queue {
                 }
             }
         }
-        if let Some((game, _)) = &owner_change {
-            // Q9: a job of the game finished (or its engine let it go): whole again.
-            self.unfinished.retain(|g| g != game);
+        let game = job.game.clone();
+        if owner_change.is_some() || whole_again {
+            // Q9: a job of the game finished (or its engine let it go, or touched nothing).
+            self.unfinished.retain(|g| *g != game);
         }
         match owner_change {
             Some((game, Some(owner))) => {

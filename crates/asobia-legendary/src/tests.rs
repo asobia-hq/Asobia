@@ -1116,3 +1116,97 @@ fn a_runs_own_temp_goes_with_it() {
     assert_eq!(distinct.len(), temps.len(), "one TEMP per run");
     assert!(temps.iter().all(|t| !t.exists()), "every run's TEMP went");
 }
+
+// ----- after the second look at the Epic installs (12.12.2026) ---------------------------
+
+/// The player removed the game, then signed out of the last account (it goes, its games
+/// are gone). An uninstall that goes on after a restart (its end was never heard) has no
+/// account to read: none can hold the game, so it finished. Before, "no account" was "a
+/// list that cannot be read" and the owner could never be cleared.
+#[test]
+fn rt2_uninstall_again_with_no_account_left_ends_well() {
+    let w = world();
+    let signed = sign_in(&w);
+    let e = engine(&w, Arc::new(AtomicBool::new(true)));
+    first_install(&e);
+    assert_eq!(
+        e.run(&work("Sugar", Verb::Uninstall), &Ctl::default()),
+        Ok(RunEnd::Finished)
+    );
+    w.core
+        .sign_out(&signed.key, false)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(w.core.accounts().list().is_empty());
+    let target = work("Sugar", Verb::Uninstall).target;
+    assert!(e.forgot(&target), "nothing can hold it");
+    let again = e.run(&work("Sugar", Verb::Uninstall), &Ctl::default());
+    assert_eq!(
+        again.map_err(|f| (f.kind, f.retryable)),
+        Ok(RunEnd::Finished)
+    );
+    // An update or a check of its files: not there, touching nothing.
+    for verb in [Verb::Update, Verb::Repair] {
+        let failure = e.run(&work("Sugar", verb), &Ctl::default()).err();
+        assert_eq!(
+            failure.map(|f| (f.kind, f.untouched)),
+            Some((kinds::NOT_INSTALLED.to_owned(), true)),
+            "{verb:?}"
+        );
+    }
+}
+
+/// A list of accounts that could not be read is put aside and the list starts empty, but
+/// the accounts' folders stay: their lists of installed games still count. "No account"
+/// is then not "gone": the uninstall may be tried again, and the engine cannot say it
+/// forgot the game.
+#[test]
+fn rt2_folders_of_a_list_put_aside_still_hold_the_game() {
+    let w = world();
+    let _signed = sign_in(&w);
+    let e = engine(&w, Arc::new(AtomicBool::new(true)));
+    first_install(&e);
+    let root = w.core.accounts().root().to_path_buf();
+    std::fs::write(root.join(crate::accounts::ACCOUNTS_FILE), b"{broken")
+        .unwrap_or_else(|e| panic!("{e}"));
+    let reopened = crate::accounts::Accounts::open(&root);
+    assert!(reopened.list().is_empty());
+    assert!(
+        !reopened.all_lists_readable(),
+        "a folder outside the list holds a list"
+    );
+    // No folder of accounts at all: nothing can hold a game.
+    assert!(crate::accounts::Accounts::open(&w.data.join("nowhere")).all_lists_readable());
+}
+
+/// An update that fails before legendary begins (the network switch off, the sign-in
+/// gone) changed no file: its failure says so, so the game stays playable (Q9).
+#[test]
+fn rt2_an_update_that_fails_at_once_touched_nothing() {
+    let w = world();
+    let signed = sign_in(&w);
+    let online = Arc::new(AtomicBool::new(true));
+    let e = engine(&w, Arc::clone(&online));
+    first_install(&e);
+    online.store(false, Ordering::Release);
+    let failure = e.run(&work("Sugar", Verb::Update), &Ctl::default()).err();
+    assert_eq!(
+        failure.map(|f| (f.kind, f.retryable, f.untouched)),
+        Some((kinds::NETWORK_OFF.to_owned(), true, true))
+    );
+    online.store(true, Ordering::Release);
+    steer(
+        &w.core.accounts().folder(&signed.key),
+        &["install=signed_out"],
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let failure = e.run(&work("Sugar", Verb::Update), &Ctl::default()).err();
+    assert_eq!(
+        failure.map(|f| (f.kind, f.untouched)),
+        Some((kinds::SIGNED_OUT.to_owned(), true))
+    );
+    // A failure on the way (here the program crashing) may have changed files.
+    steer(&w.core.accounts().folder(&signed.key), &["install=crash"])
+        .unwrap_or_else(|e| panic!("{e}"));
+    let failure = e.run(&work("Sugar", Verb::Update), &Ctl::default()).err();
+    assert_eq!(failure.map(|f| f.untouched), Some(false));
+}

@@ -166,6 +166,14 @@ folder and has no command to switch; the author's decision, 11.12.2026):
   list read): an uninstall is finished (a run whose end the daemon never
   heard, before a restart), an update or a repair is `install.not_installed`;
   a list that cannot be read is `install.failed` (retryable), never "gone".
+  "Every list" is each listed account's and any account folder outside the
+  list that holds an `installed.json` (a list of accounts that could not be
+  read is put aside, its folders stay): such a folder is a list that cannot
+  be read. With no account and no such folder, no account can hold the game:
+  it is gone (the player removed it and signed out of the last account), so
+  a repeated uninstall finishes and the owner goes. That certainty is also
+  what the engine answers to `forgot` (`install.md`, "An engine that forgot
+  the game").
 - **The game's folder** is its `install_path` in the owner's `installed.json`
   (`InstallEngine::folder`, checked by the daemon: `install.md`, "The folder
   of a game an engine installed"): its saves' `<base>`, the folder no program
@@ -271,6 +279,14 @@ download goes through the same switch.
 | silent for 10 minutes, ran out of time, could not start, anything else | `install.failed` (retryable) |
 | the program is not there or not the pinned one | `install.failed` |
 
+A failure before legendary began its work is `untouched` (`install.md`, Q9):
+nothing to work on, the switch off before the run, the program missing, every
+account held by a sign-in or a sign-out, and legendary's own refusals that it
+prints before it changes anything (the sign-in gone, not in the list of
+games, not installed; read from its source: `install` checks the sign-in and
+the game first). Any other failure, and a run the switch ended, may have
+changed files.
+
 ## Tests
 
 - `crates/asobia-legendary/src/tests.rs`: sign-in, sign-out, the engine and
@@ -306,6 +322,9 @@ download goes through the same switch.
   at all (PyInstaller builds may ignore `PYTHON*` variables): nothing depends
   on them (lines are decoded leniently, any bytes are a sign of life); the
   fake demands the first only as a check of Asobia's own environment.
+- That legendary 0.21.1 changes no file of a game before it prints a failed
+  sign-in or "not in the list" for an update or a repair (read from its
+  source only; the failure is then `untouched` and the game stays playable).
 - What the real legendary prints for an uninstall over files that are gone,
   and whether "please remove manually" comes on every uninstall that leaves
   the player's own files (saves) in the folder.
