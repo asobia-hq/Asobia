@@ -1984,12 +1984,12 @@
             <translation>%1/с</translation>
         </message>
         <message id="install.cancelled_uninstall">
-            <source>I didn't delete “%1”: it stays on the disk.</source>
-            <translation>Я не стал удалять «%1»: игра осталась на диске.</translation>
+            <source>I won&apos;t delete “%1”, it stays on the disk.</source>
+            <translation>Удалять «%1» не стану, игра на месте.</translation>
         </message>
         <message id="install.cancelled">
-            <source>I stopped “%1”. What's downloaded stays for next time.</source>
-            <translation>Я остановил загрузку «%1». Скачанное останется до следующего раза.</translation>
+            <source>I&apos;ve stopped “%1”. I&apos;ll keep what&apos;s downloaded for next time.</source>
+            <translation>Не скачиваю «%1» дальше. Скачанное сохраню до следующего раза.</translation>
         </message>
         <message id="install.done.update">
             <source>“%1” is up to date.</source>
@@ -2004,8 +2004,8 @@
             <translation>Игра «%1» удалена с диска.</translation>
         </message>
         <message id="install.done.install">
-            <source>“%1” is downloaded. Have fun!</source>
-            <translation>Игра «%1» скачана. Можно играть!</translation>
+            <source>“%1” is ready. Have fun!</source>
+            <translation>«%1» на месте. Можно играть!</translation>
         </message>
         <message id="install.error.no_space">
             <source>There isn't enough room on the disk for “%1”.</source>
@@ -2090,10 +2090,6 @@
         <message id="game.uninstall_confirm.delete">
             <source>Delete</source>
             <translation>Удалить</translation>
-        </message>
-        <message id="downloads.count">
-            <source>Downloads · %1</source>
-            <translation>Загрузки · %1</translation>
         </message>
         <message id="downloads.title">
             <source>Downloads</source>
@@ -2402,6 +2398,106 @@
         <message id="game.menu.wait_for_job">
             <source>Wait until I&apos;m done with this game first</source>
             <translation>Сначала дождись, пока я закончу с этой игрой</translation>
+        </message>
+        <message id="downloads.empty_title">
+            <source>Nothing downloading</source>
+            <translation>Ничего не скачиваю</translation>
+        </message>
+        <message id="downloads.empty_body">
+            <source>Peek at the library: some of your games aren&apos;t on disk yet.</source>
+            <translation>Загляни в библиотеку: там есть игры, которых ещё нет на диске.</translation>
+        </message>
+        <message id="downloads.pause_all">
+            <source>Pause all</source>
+            <translation>Пауза для всех</translation>
+        </message>
+        <message id="downloads.resume_all">
+            <source>Resume all</source>
+            <translation>Продолжить все</translation>
+        </message>
+        <message id="downloads.resume_one">
+            <source>Resume</source>
+            <translation>Продолжить</translation>
+        </message>
+        <message id="downloads.finished">
+            <source>Done</source>
+            <translation>Готово</translation>
+        </message>
+        <message id="downloads.clear_finished">
+            <source>Clear finished</source>
+            <translation>Убрать готовые</translation>
+        </message>
+        <message id="downloads.dismiss">
+            <source>Dismiss</source>
+            <translation>Убрать</translation>
+        </message>
+        <message id="downloads.open_game">
+            <source>Open the game&apos;s page</source>
+            <translation>Открыть страницу игры</translation>
+        </message>
+        <message id="downloads.more">
+            <source>More: “%1”</source>
+            <translation>Ещё: «%1»</translation>
+        </message>
+        <message id="downloads.row.installed">
+            <source>On disk</source>
+            <translation>На диске</translation>
+        </message>
+        <message id="downloads.row.updated">
+            <source>Updated</source>
+            <translation>Обновление на месте</translation>
+        </message>
+        <message id="downloads.row.checked">
+            <source>Files in order</source>
+            <translation>Файлы в порядке</translation>
+        </message>
+        <message id="downloads.row.removed">
+            <source>Off the disk</source>
+            <translation>Больше нет на диске</translation>
+        </message>
+        <message id="downloads.row.stopped">
+            <source>Stopped</source>
+            <translation>Остановлено</translation>
+        </message>
+        <message id="downloads.sign_in_again">
+            <source>Sign in again</source>
+            <translation>Войти снова</translation>
+        </message>
+        <message id="downloads.turn_on">
+            <source>Turn on</source>
+            <translation>Включить</translation>
+        </message>
+        <message id="downloads.show">
+            <source>Show me</source>
+            <translation>Посмотреть</translation>
+        </message>
+        <message id="downloads.away_both">
+            <source>While you were away: %1 done, %2 didn&apos;t work</source>
+            <translation>Пока тебя не было: готово %1, не получилось %2</translation>
+        </message>
+        <message id="downloads.away_done">
+            <source>While you were away: %1 done</source>
+            <translation>Пока тебя не было: готово %1</translation>
+        </message>
+        <message id="downloads.away_failed">
+            <source>While you were away: %1 didn&apos;t work</source>
+            <translation>Пока тебя не было: не получилось %1</translation>
+        </message>
+        <message id="downloads.batch_both">
+            <source>%1 done, %2 didn&apos;t work</source>
+            <translation>Готово %1, не получилось %2</translation>
+        </message>
+        <message id="downloads.batch_done">
+            <source>%1 done</source>
+            <translation>Готово %1</translation>
+        </message>
+        <message id="downloads.batch_failed">
+            <source>%1 didn&apos;t work</source>
+            <translation>Не получилось %1</translation>
+        </message>
+        <message id="downloads.tip">
+            <source>Downloads: %1</source>
+            <translation>Загрузки: %1</translation>
         </message>
     </context>
 </TS>

@@ -15,6 +15,10 @@ import QtQuick.Effects
 //   Tab stays inside, a press on the scrim dismisses it. The scrim reaches `scrimLeading`
 //   past the pane's leading edge: the owner gives the rail's width, so the whole window is
 //   dimmed and nothing beside the pane takes a press.
+// - `inset`: the frame the window keeps around its page panes (the content pane stands that
+//   far from the window's top, bottom and trailing edges). A pushing pane stands inside it,
+//   as one more page pane; over the content it reaches the window's edges. Give the pane the
+//   room up to the window's edges then: the threshold is worked out without the inset.
 //
 // The same contract as the kit's dialogs: the owner sets `open`; Esc (and the scrim) emit
 // `dismissed`, the owner then sets `open` to false. On opening the focus goes to its first
@@ -31,6 +35,8 @@ FocusScope {
     property Item returnFocus: null
     // How far the scrim reaches past the leading edge (the rail beside the room given).
     property real scrimLeading: 0
+    // The window's frame around page panes (see above); 0: none.
+    property real inset: 0
     default property alias content: body.data
     readonly property alias panel: panel
     readonly property alias body: body
@@ -46,6 +52,9 @@ FocusScope {
                                                  * Math.max(0, Math.min(1, pushing.value)))
     // At rest: fully in or fully out.
     readonly property bool settled: !slide.running && !pushing.running
+    // How far the pane stands inside the window's frame now (`inset` when pushing, 0 over the
+    // content; between the two while a resize crosses the threshold).
+    readonly property real frame: inset * Math.max(0, Math.min(1, pushing.value))
     signal dismissed()
 
     // Open as far as its controls go: set after the focus has gone back on closing, so the
@@ -57,7 +66,7 @@ FocusScope {
     PaneLayout {
         id: layout
         windowWidth: pane.windowWidth
-        pageWidth: pane.width
+        pageWidth: pane.width - pane.inset
     }
 
     Spring {
@@ -256,8 +265,9 @@ FocusScope {
     Item {
         id: panel
         width: pane.paneWidth
-        height: pane.height
-        x: pane.width - width * pane.shown
+        height: pane.height - 2 * pane.frame
+        y: pane.frame
+        x: pane.width - (width + pane.frame) * pane.shown
         activeFocusOnTab: false
         Accessible.role: Accessible.Pane
         Accessible.name: pane.title

@@ -172,10 +172,10 @@ QtObject {
         if (!job)
             return ""
         if (job.state === "cancelled" && job.verb === "uninstall")
-            //% "I didn't delete “%1”: it stays on the disk."
+            //% "I won't delete “%1”, it stays on the disk."
             return qsTrId("install.cancelled_uninstall").arg(name)
         if (job.state === "cancelled")
-            //% "I stopped “%1”. What's downloaded stays for next time."
+            //% "I've stopped “%1”. I'll keep what's downloaded for next time."
             return qsTrId("install.cancelled").arg(name)
         if (job.state === "failed")
             return installError(job.error, name)
@@ -189,7 +189,7 @@ QtObject {
         //% "“%1” is off the disk."
         case "uninstall": return qsTrId("install.done.uninstall").arg(name)
         }
-        //% "“%1” is downloaded. Have fun!"
+        //% "“%1” is ready. Have fun!"
         return qsTrId("install.done.install").arg(name)
     }
     // Why a job (or the call that asked for it) did not work. The copy of the saves before an

@@ -1945,12 +1945,12 @@
             <translation>%1/s</translation>
         </message>
         <message id="install.cancelled_uninstall">
-            <source>I didn't delete “%1”: it stays on the disk.</source>
-            <translation>「%1」は削除していません。ディスクに残っています。</translation>
+            <source>I won&apos;t delete “%1”, it stays on the disk.</source>
+            <translation>「%1」は削除しません。ディスクに残ります。</translation>
         </message>
         <message id="install.cancelled">
-            <source>I stopped “%1”. What's downloaded stays for next time.</source>
-            <translation>「%1」を止めました。ダウンロード済みの分は次回に使います。</translation>
+            <source>I&apos;ve stopped “%1”. I&apos;ll keep what&apos;s downloaded for next time.</source>
+            <translation>「%1」のダウンロードを止めました。ダウンロード済みの分は次回のために残します。</translation>
         </message>
         <message id="install.done.update">
             <source>“%1” is up to date.</source>
@@ -1965,8 +1965,8 @@
             <translation>「%1」をディスクから削除しました。</translation>
         </message>
         <message id="install.done.install">
-            <source>“%1” is downloaded. Have fun!</source>
-            <translation>「%1」のダウンロードが終わりました。楽しんでね！</translation>
+            <source>“%1” is ready. Have fun!</source>
+            <translation>「%1」の準備ができました。楽しんでね！</translation>
         </message>
         <message id="install.error.no_space">
             <source>There isn't enough room on the disk for “%1”.</source>
@@ -2051,10 +2051,6 @@
         <message id="game.uninstall_confirm.delete">
             <source>Delete</source>
             <translation>削除</translation>
-        </message>
-        <message id="downloads.count">
-            <source>Downloads · %1</source>
-            <translation>ダウンロード · %1</translation>
         </message>
         <message id="downloads.title">
             <source>Downloads</source>
@@ -2355,6 +2351,106 @@
         <message id="game.menu.wait_for_job">
             <source>Wait until I&apos;m done with this game first</source>
             <translation>このゲームの作業が終わるまで待ってください</translation>
+        </message>
+        <message id="downloads.empty_title">
+            <source>Nothing downloading</source>
+            <translation>何もダウンロードしていません</translation>
+        </message>
+        <message id="downloads.empty_body">
+            <source>Peek at the library: some of your games aren&apos;t on disk yet.</source>
+            <translation>ライブラリをのぞいてみて。まだディスクにないゲームがあります。</translation>
+        </message>
+        <message id="downloads.pause_all">
+            <source>Pause all</source>
+            <translation>すべて一時停止</translation>
+        </message>
+        <message id="downloads.resume_all">
+            <source>Resume all</source>
+            <translation>すべて再開</translation>
+        </message>
+        <message id="downloads.resume_one">
+            <source>Resume</source>
+            <translation>再開</translation>
+        </message>
+        <message id="downloads.finished">
+            <source>Done</source>
+            <translation>完了</translation>
+        </message>
+        <message id="downloads.clear_finished">
+            <source>Clear finished</source>
+            <translation>完了したものを消す</translation>
+        </message>
+        <message id="downloads.dismiss">
+            <source>Dismiss</source>
+            <translation>消す</translation>
+        </message>
+        <message id="downloads.open_game">
+            <source>Open the game&apos;s page</source>
+            <translation>ゲームのページを開く</translation>
+        </message>
+        <message id="downloads.more">
+            <source>More: “%1”</source>
+            <translation>その他：「%1」</translation>
+        </message>
+        <message id="downloads.row.installed">
+            <source>On disk</source>
+            <translation>ディスクにあります</translation>
+        </message>
+        <message id="downloads.row.updated">
+            <source>Updated</source>
+            <translation>更新済み</translation>
+        </message>
+        <message id="downloads.row.checked">
+            <source>Files in order</source>
+            <translation>ファイルは正常です</translation>
+        </message>
+        <message id="downloads.row.removed">
+            <source>Off the disk</source>
+            <translation>ディスクから削除済み</translation>
+        </message>
+        <message id="downloads.row.stopped">
+            <source>Stopped</source>
+            <translation>停止済み</translation>
+        </message>
+        <message id="downloads.sign_in_again">
+            <source>Sign in again</source>
+            <translation>もう一度サインイン</translation>
+        </message>
+        <message id="downloads.turn_on">
+            <source>Turn on</source>
+            <translation>オンにする</translation>
+        </message>
+        <message id="downloads.show">
+            <source>Show me</source>
+            <translation>見る</translation>
+        </message>
+        <message id="downloads.away_both">
+            <source>While you were away: %1 done, %2 didn&apos;t work</source>
+            <translation>留守の間に：完了 %1、失敗 %2</translation>
+        </message>
+        <message id="downloads.away_done">
+            <source>While you were away: %1 done</source>
+            <translation>留守の間に：完了 %1</translation>
+        </message>
+        <message id="downloads.away_failed">
+            <source>While you were away: %1 didn&apos;t work</source>
+            <translation>留守の間に：失敗 %1</translation>
+        </message>
+        <message id="downloads.batch_both">
+            <source>%1 done, %2 didn&apos;t work</source>
+            <translation>完了 %1、失敗 %2</translation>
+        </message>
+        <message id="downloads.batch_done">
+            <source>%1 done</source>
+            <translation>完了 %1</translation>
+        </message>
+        <message id="downloads.batch_failed">
+            <source>%1 didn&apos;t work</source>
+            <translation>失敗 %1</translation>
+        </message>
+        <message id="downloads.tip">
+            <source>Downloads: %1</source>
+            <translation>ダウンロード：%1</translation>
         </message>
     </context>
 </TS>

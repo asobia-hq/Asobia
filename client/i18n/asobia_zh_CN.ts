@@ -1945,12 +1945,12 @@
             <translation>%1/s</translation>
         </message>
         <message id="install.cancelled_uninstall">
-            <source>I didn't delete “%1”: it stays on the disk.</source>
-            <translation>没有删除“%1”，它还在磁盘上。</translation>
+            <source>I won&apos;t delete “%1”, it stays on the disk.</source>
+            <translation>我不会删除“%1”，它还在磁盘上。</translation>
         </message>
         <message id="install.cancelled">
-            <source>I stopped “%1”. What's downloaded stays for next time.</source>
-            <translation>已停止“%1”。已下载的部分会留到下次。</translation>
+            <source>I&apos;ve stopped “%1”. I&apos;ll keep what&apos;s downloaded for next time.</source>
+            <translation>我不再继续下载“%1”。已下载的部分会留到下次。</translation>
         </message>
         <message id="install.done.update">
             <source>“%1” is up to date.</source>
@@ -1965,8 +1965,8 @@
             <translation>“%1”已从磁盘删除。</translation>
         </message>
         <message id="install.done.install">
-            <source>“%1” is downloaded. Have fun!</source>
-            <translation>“%1”下载好了，玩得开心！</translation>
+            <source>“%1” is ready. Have fun!</source>
+            <translation>“%1”准备好了，玩得开心！</translation>
         </message>
         <message id="install.error.no_space">
             <source>There isn't enough room on the disk for “%1”.</source>
@@ -2051,10 +2051,6 @@
         <message id="game.uninstall_confirm.delete">
             <source>Delete</source>
             <translation>删除</translation>
-        </message>
-        <message id="downloads.count">
-            <source>Downloads · %1</source>
-            <translation>下载 · %1</translation>
         </message>
         <message id="downloads.title">
             <source>Downloads</source>
@@ -2355,6 +2351,106 @@
         <message id="game.menu.wait_for_job">
             <source>Wait until I&apos;m done with this game first</source>
             <translation>请等我先处理完这个游戏</translation>
+        </message>
+        <message id="downloads.empty_title">
+            <source>Nothing downloading</source>
+            <translation>我现在什么都没在下载</translation>
+        </message>
+        <message id="downloads.empty_body">
+            <source>Peek at the library: some of your games aren&apos;t on disk yet.</source>
+            <translation>去游戏库看看：有些游戏还不在磁盘上。</translation>
+        </message>
+        <message id="downloads.pause_all">
+            <source>Pause all</source>
+            <translation>全部暂停</translation>
+        </message>
+        <message id="downloads.resume_all">
+            <source>Resume all</source>
+            <translation>全部继续</translation>
+        </message>
+        <message id="downloads.resume_one">
+            <source>Resume</source>
+            <translation>继续</translation>
+        </message>
+        <message id="downloads.finished">
+            <source>Done</source>
+            <translation>已完成</translation>
+        </message>
+        <message id="downloads.clear_finished">
+            <source>Clear finished</source>
+            <translation>清除已完成</translation>
+        </message>
+        <message id="downloads.dismiss">
+            <source>Dismiss</source>
+            <translation>移除</translation>
+        </message>
+        <message id="downloads.open_game">
+            <source>Open the game&apos;s page</source>
+            <translation>打开游戏页面</translation>
+        </message>
+        <message id="downloads.more">
+            <source>More: “%1”</source>
+            <translation>更多：“%1”</translation>
+        </message>
+        <message id="downloads.row.installed">
+            <source>On disk</source>
+            <translation>已在磁盘上</translation>
+        </message>
+        <message id="downloads.row.updated">
+            <source>Updated</source>
+            <translation>已更新</translation>
+        </message>
+        <message id="downloads.row.checked">
+            <source>Files in order</source>
+            <translation>文件没问题</translation>
+        </message>
+        <message id="downloads.row.removed">
+            <source>Off the disk</source>
+            <translation>已从磁盘移除</translation>
+        </message>
+        <message id="downloads.row.stopped">
+            <source>Stopped</source>
+            <translation>已停止</translation>
+        </message>
+        <message id="downloads.sign_in_again">
+            <source>Sign in again</source>
+            <translation>重新登录</translation>
+        </message>
+        <message id="downloads.turn_on">
+            <source>Turn on</source>
+            <translation>打开</translation>
+        </message>
+        <message id="downloads.show">
+            <source>Show me</source>
+            <translation>看看</translation>
+        </message>
+        <message id="downloads.away_both">
+            <source>While you were away: %1 done, %2 didn&apos;t work</source>
+            <translation>你不在时：%1 个完成，%2 个没有成功</translation>
+        </message>
+        <message id="downloads.away_done">
+            <source>While you were away: %1 done</source>
+            <translation>你不在时：%1 个完成</translation>
+        </message>
+        <message id="downloads.away_failed">
+            <source>While you were away: %1 didn&apos;t work</source>
+            <translation>你不在时：%1 个没有成功</translation>
+        </message>
+        <message id="downloads.batch_both">
+            <source>%1 done, %2 didn&apos;t work</source>
+            <translation>%1 个完成，%2 个没有成功</translation>
+        </message>
+        <message id="downloads.batch_done">
+            <source>%1 done</source>
+            <translation>%1 个完成</translation>
+        </message>
+        <message id="downloads.batch_failed">
+            <source>%1 didn&apos;t work</source>
+            <translation>%1 个没有成功</translation>
+        </message>
+        <message id="downloads.tip">
+            <source>Downloads: %1</source>
+            <translation>下载：%1</translation>
         </message>
     </context>
 </TS>
