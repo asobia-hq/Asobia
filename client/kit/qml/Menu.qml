@@ -10,9 +10,12 @@ import QtQuick.Effects
 // the items, Enter or Space triggers, Tab stays inside (as in the kit's ModalDialog), and
 // on closing the focus goes back to `returnFocus` (or to what had it when the menu opened).
 //
-// An item is { label, icon, danger, enabled, group, checked }: `icon` a symbol name for the
-// kit's Icon, `danger` paints it in the error colours (a removal), and a divider stands
-// between two items whose `group` differs. An item with `checked` (true or false) is one
+// An item is { label, icon, danger, enabled, group, checked, note }: `icon` a symbol name for
+// the kit's Icon, `danger` paints it in the error colours (a removal), and a divider stands
+// between two items whose `group` differs. `note` is a second, quieter line under the label:
+// on an item that is off (`enabled: false`) it says why ("Wait until I'm done with this game
+// first"), and such an item still takes the keyboard's focus, so the reason is read out (its
+// accessible description) though it cannot be triggered. An item with `checked` (true or false) is one
 // choice of several: a check marks the chosen one where the icon stands. A `header` (a Component) may sit above the items, with
 // a divider under it: what the menu is about.
 //
@@ -95,7 +98,7 @@ FocusScope {
         for (let i = 1; i <= n; i++) {
             const index = ((from + (forward ? i : -i)) % n + n) % n
             const item = rows.itemAt(index)
-            if (item && item.enabled)
+            if (item && item.focusable)
                 return item
         }
         return null
@@ -295,24 +298,32 @@ FocusScope {
                     readonly property real iconRoom: modelData.icon || choice ? Theme.iconSmall + 12 : 0
                     // The label's colour, and the icon's: the error colour on a danger item.
                     readonly property color contentColor: danger ? Theme.error : Theme.contentSurface
-                    enabled: modelData.enabled === undefined || modelData.enabled
+                    // Can be triggered; and can take the focus (an item that is off but says
+                    // why still does: a disabled item could not hold the focus at all).
+                    readonly property bool usable: modelData.enabled === undefined || modelData.enabled
+                    readonly property string note: modelData.note ?? ""
+                    readonly property bool focusable: usable || note !== ""
+                    enabled: focusable
                     // Only an item the owner turns off dims (M3's disabled item): the menu as a
-                    // whole is disabled while closed, and its rows must not dim with it.
-                    opacity: modelData.enabled === false ? 0.38 : 1
+                    // whole is disabled while closed, and its rows must not dim with it. Its
+                    // note (the reason) stays readable.
+                    readonly property real dim: usable ? 1 : Theme.disabledOpacity
+                    opacity: !usable && note === "" ? Theme.disabledOpacity : 1
                     implicitWidth: pad * 2 + iconRoom + label.implicitWidth
                     width: parent.width
-                    height: gapAbove + menu.rowHeight
+                    height: gapAbove + body.height
                     Accessible.role: Accessible.MenuItem
                     Accessible.name: modelData.label
+                    Accessible.description: note
                     Accessible.checkable: choice
                     Accessible.checked: modelData.checked === true
                     Accessible.focusable: true
                     Accessible.focused: row.activeFocus
-                    Accessible.onPressAction: if (row.enabled) menu.trigger(row.index)
+                    Accessible.onPressAction: if (row.usable) menu.trigger(row.index)
                     Keys.onPressed: event => {
                         if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter
                                 || event.key === Qt.Key_Space) {
-                            if (row.enabled)
+                            if (row.usable)
                                 menu.trigger(row.index)
                             event.accepted = true
                         }
@@ -331,20 +342,20 @@ FocusScope {
                         id: body
                         y: row.gapAbove
                         width: row.width
-                        height: menu.rowHeight
+                        height: Math.max(menu.rowHeight, words.height + 2 * Theme.space100)
                         HoverHandler {
                             id: hover
-                            cursorShape: Qt.PointingHandCursor
+                            cursorShape: row.usable ? Qt.PointingHandCursor : Qt.ArrowCursor
                         }
                         TapHandler {
                             id: tap
-                            enabled: row.enabled
+                            enabled: row.usable
                             onTapped: menu.trigger(row.index)
                         }
                         StateLayer {
                             color: row.contentColor
                             radius: Theme.cornerMedium
-                            hovered: hover.hovered && row.enabled
+                            hovered: hover.hovered && row.usable
                             focused: row.activeFocus && Theme.keyboard
                             pressed: tap.pressed
                             pressX: tap.point.pressPosition.x
@@ -352,19 +363,33 @@ FocusScope {
                         }
                         Icon {
                             x: row.pad
-                            anchors.verticalCenter: parent.verticalCenter
+                            y: row.note === "" ? (parent.height - height) / 2 : words.y + (label.height - height) / 2
+                            opacity: row.dim
                             visible: row.iconRoom > 0 && (!row.choice || row.modelData.checked === true)
                             name: row.choice ? "check" : (row.modelData.icon ?? "")
                             size: Theme.iconSmall
                             color: row.danger ? Theme.error : Theme.contentSurfaceVariant
                         }
-                        M3Text {
-                            id: label
+                        Column {
+                            id: words
                             x: row.pad + row.iconRoom
+                            width: row.width - x - row.pad
                             anchors.verticalCenter: parent.verticalCenter
-                            role: "labelLarge"
-                            text: row.modelData.label
-                            color: row.contentColor
+                            M3Text {
+                                id: label
+                                role: "labelLarge"
+                                text: row.modelData.label
+                                color: row.contentColor
+                                opacity: row.dim
+                            }
+                            M3Text {
+                                width: parent.width
+                                visible: row.note !== ""
+                                role: "bodySmall"
+                                text: row.note
+                                color: Theme.contentSurfaceVariant
+                                wrapMode: Text.Wrap
+                            }
                         }
                     }
                 }

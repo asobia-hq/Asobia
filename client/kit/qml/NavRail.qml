@@ -32,6 +32,29 @@ Item {
     // The settings are open: the settings button is lit. They are no destination of the list
     // (they come over whichever one is current), so `current` stays where it is.
     property bool settingsOpen: false
+    // Downloads, at the top of the bottom group while there is a download or news of one
+    // nobody has seen yet. Collapsed: a round button, `download` in a ring of the progress of
+    // all downloads by bytes; a count badge from two downloads on, an error badge ("!") for a
+    // failure not seen yet; all done and not seen: `download_done` without a ring. Expanded:
+    // a pill as the settings', `jobsTitle` over `jobsLabel` ("2 games · 34 %"). The group
+    // grows upward, so the destinations and Continue stay where they are; only the gap
+    // between the groups gives way (`fit`).
+    property bool jobsShown: false
+    // 0..1 (below 0: not known yet), bumped `jobsTick` per daemon tick (kit ProgressMotion).
+    property real jobsProgress: 0
+    property int jobsTick: 0
+    property int jobsCount: 0
+    property int jobsFailed: 0
+    property bool jobsDone: false
+    // Every download waits (queued, paused, waiting for the network): the ring in `outline`.
+    property bool jobsWaiting: false
+    property string jobsTitle: ""
+    property string jobsLabel: ""
+    // What the tooltip and screen readers say: "Downloads, 2 games, 34 percent".
+    property string jobsTip: ""
+    // The window is unloaded or hidden: the ring does not move.
+    property bool jobsFrozen: false
+    signal jobsClicked()
     readonly property real e: Math.max(0, Math.min(1.08, morph.value))
     // True while the rail grows or shrinks.
     readonly property bool moving: morph.moving
@@ -77,7 +100,8 @@ Item {
     readonly property real fullTopGap: 36
     readonly property real fullBottomMargin: 20
     readonly property real headBottom: fab.visible ? fab.y + fab.height : menu.y + menu.height
-    // 1 with the full gaps, 0 with the smallest (minGap for each of the three).
+    // 1 with the full gaps, 0 with the smallest (minGap for each of the three). The bottom
+    // group's height counts Downloads too, so it takes its room from the gaps first.
     readonly property real fit: Math.max(0, Math.min(1,
         (height - headBottom - items.height - foot.height - 3 * minGap)
         / (fullTopGap + fullBottomMargin + minGap - 3 * minGap)))
@@ -454,17 +478,138 @@ Item {
         id: foot
         readonly property real collapsedX: (rail.collapsedWidth - 48) / 2
         readonly property real pillWidth: rail.expandedWidth - 24 - 48 - 8
+        // The room Downloads takes above the theme and the settings: its button (48 round,
+        // a 56 pill expanded) and a gap, as it comes in.
+        readonly property real jobsRoom: (48 + 8 * rail.e + 8) * Math.max(0, Math.min(1, jobsIn.value))
         anchors.bottom: parent.bottom
         anchors.bottomMargin: rail.minGap + (rail.fullBottomMargin - rail.minGap) * rail.fit
         width: rail.width
-        height: 48 + 8 + 48 + (56 - 104) * rail.e
+        height: jobsRoom + 48 + 8 + 48 + (56 - 104) * rail.e
+
+        Spring {
+            id: jobsIn
+            motion: "spatialDefault"
+            epsilon: 0.002
+            target: rail.jobsShown ? 1 : 0
+            onTargetChanged: if (Theme.reducedMotion) snap()
+        }
+
+        // Downloads: a round button collapsed, a pill expanded (as the settings below).
+        Item {
+            id: jobsButton
+            readonly property real appear: Math.max(0, Math.min(1, jobsIn.value))
+            readonly property bool ringShown: !(rail.jobsDone && rail.jobsCount === 0)
+            readonly property color content: Theme.contentSurfaceVariant
+            x: foot.collapsedX + (12 - foot.collapsedX) * rail.e
+            y: 0
+            width: 48 + (rail.expandedWidth - 24 - 48) * rail.e
+            height: 48 + 8 * rail.e
+            scale: Theme.reducedMotion ? 1 : 0.8 + 0.2 * appear
+            opacity: appear
+            visible: appear > 0.01
+            enabled: rail.jobsShown
+            activeFocusOnTab: rail.jobsShown
+            Accessible.role: Accessible.Button
+            Accessible.name: rail.jobsTip
+            Accessible.onPressAction: rail.jobsClicked()
+            Keys.onPressed: event => {
+                if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                    rail.jobsClicked()
+                    event.accepted = true
+                }
+            }
+            StateLayer {
+                radius: height / 2
+                color: jobsButton.content
+                hovered: jobsHover.hovered
+                pressed: jobsTap.pressed
+                pressX: jobsTap.point.pressPosition.x
+                pressY: jobsTap.point.pressPosition.y
+            }
+            // The ring and the icon in it: the whole button collapsed, the pill's start expanded.
+            Item {
+                id: jobsGlyph
+                x: 4 * rail.e
+                anchors.verticalCenter: parent.verticalCenter
+                width: Theme.railJobRing
+                height: Theme.railJobRing
+                CircularProgress {
+                    id: jobsRing
+                    anchors.fill: parent
+                    size: Theme.railJobRing
+                    standalone: false
+                    visible: jobsButton.ringShown
+                    progress: rail.jobsProgress
+                    tick: rail.jobsTick
+                    waiting: rail.jobsWaiting
+                    failed: rail.jobsFailed > 0 && rail.jobsCount === 0
+                    frozen: rail.jobsFrozen
+                }
+                Icon {
+                    anchors.centerIn: parent
+                    name: jobsButton.ringShown ? "download" : "download_done"
+                    size: jobsButton.ringShown ? Theme.iconSmall : Theme.iconMedium
+                    color: jobsButton.content
+                }
+                // A count from two downloads on, or "!" for a failure not seen yet.
+                Badge {
+                    x: parent.width - width + 2
+                    y: -2
+                    z: 110
+                    text: rail.jobsFailed > 0 ? "!" : rail.jobsCount >= 2 ? String(rail.jobsCount) : ""
+                    role: rail.jobsFailed > 0 ? "error" : "primary"
+                    contentRole: rail.jobsFailed > 0 ? "contentError" : "contentPrimary"
+                }
+            }
+            Column {
+                x: 56
+                width: Math.max(0, parent.width - x - 12)
+                anchors.verticalCenter: parent.verticalCenter
+                opacity: Math.max(0, Math.min(1, rail.e * 2 - 1))
+                visible: opacity > 0.01
+                M3Text {
+                    width: parent.width
+                    role: "labelLarge"
+                    text: rail.jobsTitle
+                    color: Theme.contentSurface
+                    elide: Text.ElideRight
+                }
+                M3Text {
+                    width: parent.width
+                    role: "labelMedium"
+                    text: rail.jobsLabel
+                    color: rail.jobsFailed > 0 ? Theme.error : jobsButton.content
+                    elide: Text.ElideRight
+                    font.features: ({ "tnum": 1 })
+                }
+            }
+            FocusRing {
+                targetRadius: jobsButton.height / 2
+                shown: jobsButton.activeFocus && Theme.keyboard
+            }
+            Tooltip {
+                text: rail.jobsTip
+                shown: jobsHover.hovered && rail.e < 0.5
+                beside: true
+            }
+            HoverHandler {
+                id: jobsHover
+                cursorShape: Qt.PointingHandCursor
+            }
+            TapHandler {
+                id: jobsTap
+                // Takes the press for itself (the rail's empty parts move the window).
+                gesturePolicy: TapHandler.ReleaseWithinBounds
+                onTapped: rail.jobsClicked()
+            }
+        }
 
         IconButton {
             id: themeButton
             tipBeside: true
             size: 48
             x: foot.collapsedX + (rail.width - 12 - 48 - foot.collapsedX) * rail.e
-            y: 4 * rail.e
+            y: foot.jobsRoom + 4 * rail.e
             icon: Theme.dark ? "light_mode" : "dark_mode"
             tip: Theme.dark ? rail.lightThemeTip : rail.darkThemeTip
             onClicked: rail.themeToggled()
@@ -475,7 +620,7 @@ Item {
             id: settingsButton
             readonly property bool selected: rail.settingsOpen
             x: foot.collapsedX + (12 - foot.collapsedX) * rail.e
-            y: 56 * (1 - rail.e)
+            y: foot.jobsRoom + 56 * (1 - rail.e)
             width: 48 + (foot.pillWidth - 48) * rail.e
             height: 48 + 8 * rail.e
             activeFocusOnTab: true
@@ -559,6 +704,10 @@ Item {
         }
     }
 
+    // Downloads' button and its ring (for the smoke test).
+    readonly property alias jobsItem: jobsButton
+    readonly property alias jobsRingItem: jobsRing
+
     // A destination's item (for the smoke test), or null.
     function destinationItem(index) {
         return destinationRepeater.itemAt(index)
@@ -571,7 +720,8 @@ Item {
         const parts = [{ name: "brand", item: brand }, { name: "menu", item: menu }, { name: "continue", item: fab }]
         for (let i = 0; i < destinationRepeater.count; i++)
             parts.push({ name: "destination " + (i + 1), item: destinationRepeater.itemAt(i), scrolls: true })
-        parts.push({ name: "theme", item: themeButton }, { name: "settings", item: settingsButton })
+        parts.push({ name: "downloads", item: jobsButton }, { name: "theme", item: themeButton },
+                   { name: "settings", item: settingsButton })
         const shown = []
         for (const p of parts) {
             if (p.item === null || !p.item.visible)

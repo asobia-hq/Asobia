@@ -18,6 +18,11 @@ import QtQuick
 //   apart, when each gets at least Theme.paneColumnMin (M3: extra width divides, it does not
 //   stretch one column).
 // - Running text stops at `readingWidth`, on its pane's (or column's) leading edge.
+// - A side pane on the trailing edge (kit SidePane, the downloads) is as wide as a fixed
+//   pane. It pushes the page aside only when the page keeps a primary pane of
+//   Theme.panePrimaryMin beside it, with a spacer and both margins (`sidePanePushes`); a
+//   narrower page gets it over its content, with a scrim. The threshold follows from the
+//   tokens, it is no width of its own.
 //
 // Every value is in the page's coordinates and whole pixels. Positions only: what moves when
 // the layout changes (a reflow) is the page's to animate.
@@ -68,4 +73,9 @@ QtObject {
     readonly property real secondColumnX: divided ? primaryWidth - columnWidth : 0
     // Running text: at most Theme.readingWidth, never wider than its column.
     readonly property real readingWidth: Math.min(columnWidth, Theme.readingWidth)
+
+    // The side pane: its width, the page width from which it pushes, and whether it does.
+    readonly property real sidePaneWidth: fixedWidth
+    readonly property real sidePanePushWidth: Theme.panePrimaryMin + spacer + sidePaneWidth + 2 * margin
+    readonly property bool sidePanePushes: wide && pageWidth >= sidePanePushWidth
 }

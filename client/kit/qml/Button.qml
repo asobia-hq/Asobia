@@ -1,9 +1,11 @@
 import QtQuick
 import QtQuick.Shapes
 
-// M3 common button: `variant` "filled", "tonal" or "text", or "window" (the window buttons'
-// family, kit WindowButton: surfaceContainerHigh at rest, secondaryContainer when hot; for a
-// button that stands in their row, as the viewer's "All at once"); `size` "small" (40 px, the
+// M3 common button: `variant` "filled", "tonal" or "text", "danger" (filled in `error` /
+// `contentError`: the one button that deletes, as "Delete" from the disk), or "window" (the
+// window buttons' family, kit WindowButton: surfaceContainerHigh at rest, secondaryContainer
+// when hot; for a button that stands in their row, as the viewer's "All at once"), or
+// "inverseText" (a text button on an inverse surface: a snackbar's action); `size` "small" (40 px, the
 // default) or "medium" (56 px, the Expressive medium button: the game page's Play). Full-round
 // at rest; the corners spring towards a rounded square while pressed (the Expressive shape
 // morph). `badge`
@@ -45,8 +47,9 @@ Item {
     }
     // M3 paddings: 24 at the sides (16 before an icon); a text button 12 (16 after an icon).
     // Medium: 24, and 28 after the label.
-    readonly property real leading: medium ? 24 : (variant === "text" ? 12 : (icon !== "" ? 16 : 24))
-    readonly property real trailing: medium ? 28 : (variant === "text" ? (icon !== "" ? 16 : 12) : 24)
+    readonly property bool textual: variant === "text" || variant === "inverseText"
+    readonly property real leading: medium ? 24 : (textual ? 12 : (icon !== "" ? 16 : 24))
+    readonly property real trailing: medium ? 28 : (textual ? (icon !== "" ? 16 : 12) : 24)
     readonly property real iconSize: medium ? Theme.iconMedium : Theme.iconExtraSmall
     readonly property real iconRoom: icon !== "" ? iconSize + 8 : 0
 
@@ -59,9 +62,11 @@ Item {
 
     readonly property color containerColor: {
         if (!looksEnabled)
-            return variant === "text" ? "transparent" : Theme.alpha(Theme.contentSurface, 0.10)
+            return textual ? "transparent" : Theme.alpha(Theme.contentSurface, 0.10)
         if (variant === "filled")
             return Theme.primary
+        if (variant === "danger")
+            return Theme.error
         if (variant === "tonal")
             return Theme.secondaryContainer
         if (variant === "window")
@@ -73,10 +78,14 @@ Item {
             return Theme.alpha(Theme.contentSurface, 0.38)
         if (variant === "filled")
             return Theme.contentPrimary
+        if (variant === "danger")
+            return Theme.contentError
         if (variant === "tonal")
             return Theme.contentSecondaryContainer
         if (variant === "window")
             return Theme.over(Theme.contentSurfaceVariant, Theme.contentSecondaryContainer, heat.value)
+        if (variant === "inverseText")
+            return Theme.inversePrimary
         return Theme.primary
     }
     // The window family's heat: hovered, pressed or focused from the keyboard, as WindowButton.

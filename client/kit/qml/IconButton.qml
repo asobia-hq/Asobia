@@ -3,7 +3,8 @@ import QtQuick.Shapes
 
 // M3 Expressive icon button. Round at rest; on press the corners spring towards a rounded
 // square (the Expressive "shape morph on press"), with the bouncy spatial-fast spring.
-// Variants: standard, tonal, filled, outlined. `toggle` + `selected` for toggle buttons.
+// Variants: standard, tonal, filled, outlined, and inverse (a standard button on an inverse
+// surface: a snackbar's close). `toggle` + `selected` for toggle buttons.
 Item {
     id: btn
 
@@ -46,6 +47,8 @@ Item {
         if (variant === "tonal")
             return toggle && selected ? Theme.contentSecondary : Theme.contentSecondaryContainer
         if (variant === "outlined" && toggle && selected)
+            return Theme.inverseOnSurface
+        if (variant === "inverse")
             return Theme.inverseOnSurface
         return toggle && selected ? Theme.primary : Theme.contentSurfaceVariant
     }

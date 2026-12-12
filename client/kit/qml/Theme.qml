@@ -259,7 +259,10 @@ QtObject {
         // rises in about 0.45 s.
         openGrow: [262, 0.85],
         heroSettle: [60, 1.0],
-        contentRise: [190, 1.0]
+        contentRise: [190, 1.0],
+        // A download's fill and ring glide to the daemon's newest number (it sends one about
+        // every second): critically damped, there in about a second, never past it.
+        progressGlide: [120, 1.0]
     })
 
     // ------------------------------------------------------------------ type
@@ -419,7 +422,30 @@ QtObject {
     // A download's line (M3's linear progress indicator: a 4 px track), on a cover, on the
     // game page and in the downloads list; the list's width at most.
     readonly property real downloadBarHeight: 4
+    // The downloads panel's width before the side pane (kit SidePane) takes it over; the
+    // surfaces still read it until they move to the pane's paneFixedExpanded / paneFixedLarge.
     readonly property real downloadsWidth: 360
+    // M3 Expressive progress (kit ProgressLine, CircularProgress, PlayPill): the gap between
+    // the fill and the rest of the track, and the stop dot at the track's end (both 4).
+    readonly property real progressGap: space50
+    readonly property real progressStopDot: space50
+    // The track of a download on a game's art (tone "art"): the content colour on the art,
+    // this faint.
+    readonly property real artTrackOpacity: 0.24
+    // The shade under a download's line on a cover: this tall, from `scrim` at this much at
+    // the cover's bottom edge to nothing.
+    readonly property real jobScrimHeight: space600
+    readonly property real jobScrimOpacity: 0.5
+    // The game page's Play while it is a download (kit PlayPill): never narrower, so the
+    // percentages do not make it twitch.
+    readonly property real playPillMinWidth: 240
+    // The rail's Downloads: the ring around its icon (kit NavRail).
+    readonly property real railJobRing: space600
+    // A small cover (2:3) in the downloads panel and the Download dialog.
+    readonly property real jobCoverWidth: 48
+    readonly property real jobCoverHeight: space900
+    // A drive to choose in the Download dialog (kit ChoiceCard): at least this tall.
+    readonly property real driveCardMinHeight: space900
     // A lit (hovered or focused) game card: its tonal container pads the cover by
     // cardActivePad, and its corner is the cover's corner plus that padding (concentric,
     // cornerCardActive + 8 = 32). The caption moves in by cardCaptionInset, so the text keeps
@@ -524,6 +550,15 @@ QtObject {
     // Waits and dwells, not motion: motion is always a Spring.
     readonly property int tooltipDelay: 600
     readonly property int snackbarDuration: 3200
+    // A download that is done keeps its full line on the card this long, then it fades.
+    readonly property int jobDoneHold: 1600
+    // How long a new download shows no time left: the first guesses jump about.
+    readonly property int etaSettle: 8000
+    // After the game page's Play changes what it does (Download, a download, Play), it takes
+    // no press this long: a double click on Download must not start the game.
+    readonly property int pillTapGuard: 400
+    // One step of a fan of small covers appearing one after another (a wait, not motion).
+    readonly property int staggerShort: 40
     readonly property int historyLitHold: 1400         // a day picked on the calendar stays lit in the list
     readonly property int mediaStagger: 35             // screenshot tiles unfolding one after another
     readonly property int viewerSwipeRest: 220         // a touchpad swipe in the viewer ends after this quiet

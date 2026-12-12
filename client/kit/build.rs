@@ -49,6 +49,13 @@ const COMPONENTS: &[&str] = &[
     "qml/TopBar.qml",
     "qml/ScrollEnd.qml",
     "qml/FocusReveal.qml",
+    "qml/ColourSpring.qml",
+    "qml/ProgressMotion.qml",
+    "qml/ProgressLine.qml",
+    "qml/CircularProgress.qml",
+    "qml/PlayPill.qml",
+    "qml/ChoiceCard.qml",
+    "qml/SidePane.qml",
 ];
 
 /// Shaders compiled with Qt's `qsb` into `qrc:/qt/qml/Asobia/Kit/shaders/<name>.qsb`.

@@ -168,6 +168,26 @@ def pause_shape():
     return pen
 
 
+def link_shape():
+    """Two links of a chain and the bar between them (Material's "link")."""
+    pen = Pen()
+    pen.move(10.5, 16.5).line(7.5, 16.5).arc(7.5, 12, 4.5, 90, 270).line(10.5, 7.5)
+    pen.move(13.5, 7.5).line(16.5, 7.5).arc(16.5, 12, 4.5, -90, 90).line(13.5, 16.5)
+    pen.move(8.5, 12).line(15.5, 12)
+    return pen
+
+
+def refresh_shape():
+    """A circle open at its top right, with an arrowhead there (Material's "refresh")."""
+    pen = Pen()
+    cx, cy, r = 12, 12.5, 7
+    a0 = -40
+    start = (cx + r * math.cos(math.radians(a0)), cy + r * math.sin(math.radians(a0)))
+    pen.move(*start).arc(cx, cy, r, a0, 270)
+    pen.move(start[0], start[1] - 4.5).line(*start).line(start[0] - 4.5, start[1])
+    return pen
+
+
 def speaker(pen):
     """A loudspeaker facing right, the body of Material's "volume_up" and "volume_off"."""
     pen.move(3.5, 9.5).line(7, 9.5).line(11.5, 5.5).line(11.5, 18.5).line(7, 14.5)
@@ -358,6 +378,8 @@ def glyphs():
         "volume_up": volume_up_shape(),
         "volume_off": with_slash(speaker(Pen())),
         "videocam_off": with_slash(camera_shape()),
+        "link": link_shape(),
+        "refresh": refresh_shape(),
     }
 
 
