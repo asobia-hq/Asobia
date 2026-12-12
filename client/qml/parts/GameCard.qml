@@ -107,10 +107,11 @@ Item {
     }
     // A download or a check of the files that did not work stays on the card ("Didn't work",
     // the line in the error colour where it stopped, Try again on the button) until the player
-    // tries again; a deletion that did not work leaves the game as it was (the snackbar said
+    // tries again or dismisses it (the downloads pane); a deletion that did not work leaves the game as it was (the snackbar said
     // why).
     readonly property bool failed: job === null && lastJob !== null && lastJob.state === "failed"
                                    && (lastJob.verb === "install" || lastJob.verb === "repair")
+                                   && !(shell && shell.jobDismissed(lastJob))
     // A job that ended done: its line runs to the end, holds Theme.jobDoneHold, then fades
     // with its shade (a deletion's does not: the game left the disk).
     property string _jobGame: ""
@@ -161,10 +162,7 @@ Item {
             shell.controlJob(quickMode, job)
             break
         case "retry":
-            if (lastJob.verb === "repair")
-                shell.repair({ gameId: gameId, name: name })
-            else
-                shell.install({ gameId: gameId, name: name })
+            shell.retryJob(lastJob)
             break
         case "play":
             shell.play({ gameId: gameId, name: name })

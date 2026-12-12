@@ -190,7 +190,7 @@ without a copy ("Delete without a copy", `skip`).
 
 - **Download** of a game a store's engine serves queues a job; the snackbar
   says "“X” is in the downloads". Pressed again while the job is on its way,
-  it opens the downloads list instead.
+  it opens the downloads pane instead.
 - **The card** says what happens under its title ("Downloading · 34%", "Waiting
   my turn", "Paused", "Paused while you play", "Copying the saves first") and
   shows a thin line along its cover's bottom edge over a soft shade. Lit, its
@@ -198,29 +198,37 @@ without a copy ("Delete without a copy", `skip`).
   ring of the same progress around it. A download or a check of the files that
   did not work keeps "Didn't work", the line in the error colour where it
   stopped and Try again on the button, while it is the game's newest job in
-  `installs.list`. A job that ends done runs its line to the end and fades.
-  A game that is not on the disk says "Not on disk"; the library has an "On
-  disk" chip.
+  `installs.list` and not dismissed. A job that ends done runs its line to the
+  end and fades. A game that is not on the disk says "Not on disk"; the library
+  has an "On disk" chip.
 - **The game page**'s Play becomes the job itself (kit `PlayPill`): what
-  happens and how far, filled inside; pressed it opens the downloads. Beside
-  it a pause (or resume) and a stop; under it "1.2 GB of 3.4 GB · 18 MB/s ·
-  about 12 min" (no time for the first seconds, with no size yet the bytes so
-  far), after a failure why. Pressed, pause and stop wait (off) until the
-  job's state moves; an uninstall whose files go has none. The top bar
-  repeats the pill and the pause. A `more_vert` button opens the card's menu.
+  happens and how far, filled inside; pressed it opens the downloads pane.
+  Beside it a pause (or resume) and a stop; under it "1.2 GB of 3.4 GB · 18 MB/s
+  · about 12 min" (no time for the first seconds, with no size yet the bytes so
+  far), after a failure why. Pressed, pause and stop wait (off) until the job's
+  state moves; an uninstall whose files go has none. The top bar repeats the
+  pill and the pause. A `more_vert` button opens the card's menu.
 - **Play** of a game with an update, a check or a deletion on its way says why
-  it waits and opens the downloads list, wherever it is pressed (page, its top
+  it waits and opens the downloads pane, wherever it is pressed (page, its top
   bar, Enter, the card, Ctrl+Enter, the rail's Continue).
-- **The downloads button** sits at the bottom trailing corner while any job is
-  on its way ("Downloading · 34%" for one, "Downloads · 3" for more). It opens
-  a compact list with one row per job and the same two buttons; Esc closes it
-  and gives the focus back to the button. A row belongs to its job: when an
-  earlier job ends, the focus stays on its job. It goes when the queue is
-  empty (the focus, if it was there, goes back to the page), and while it shows
-  the pages keep room for it at their bottom.
-- **The end** of a job is told once in the snackbar: downloaded, up to date,
-  files in order, off the disk, stopped (what's downloaded stays), or why it
-  did not work, in the window's words (`Format.installError`).
+- **Downloads in the rail** stands above the theme and the settings while a job
+  is on its way or an end is not seen yet: a ring of the progress of all jobs by
+  bytes, a count from two jobs on, "!" for a failure not seen, "done" when all
+  is done and not seen ("2 games · 34%" beside it on the expanded rail).
+- **The downloads pane** (the rail's Downloads, Ctrl+J) pushes the page aside on
+  a wide window and comes over it with a scrim on a narrow one. One row per job
+  (cover, what happens, the bar, sizes and speed, pause or resume, a menu with
+  Stop and the game's page), Pause all, and "Done": the jobs that ended (the
+  last 8 of `installs.list`), done with Play, a failure with why and the one
+  action that helps and Dismiss, a stopped one quietly; "Clear finished". Esc
+  closes it and gives the focus back. A row belongs to its job: when an
+  earlier job ends, the focus stays on its job.
+- **The end** of a job is told once in the snackbar with one action: done
+  ("“X” is ready", Play) hides by itself; a failure (why, in the window's words,
+  `Format.installError`, and the action that helps) stays until it is answered
+  or closed; several at once are one summary. What ended while the window was
+  away is told once when it is back ("While you were away: 2 done, 1 didn't
+  work").
 - **The card menu** of a game Asobia installed has "Check files" and "Delete
   from disk"; while a job of the game is on both stay, off, with the reason
   under them. The deletion's question says the files go for good, on a red
@@ -228,10 +236,11 @@ without a copy ("Delete without a copy", `skip`).
 
 Every string is in the nine translations (drafts but English and Russian).
 The smoke test walks it against the fake daemon (`client/qml/SmokeInstalls.qml`):
-queue, card, list, Esc, pause and go on from the page, done, a failed check of
-files, the question before a deletion and the copy of the saves first, Play
-refused while the deletion is on its way, no pause or cancel once its files go,
-a cancelled download. Not walked: two jobs at once, a job held for a game, a
+queue, card, the rail's Downloads, Ctrl+J and Esc on the pane, pause and go on
+from the page, done, a failed check of files (it stays, Dismiss in the pane),
+the question before a deletion and the copy of the saves first, Play refused
+while the deletion is on its way, no pause and Stop off once its files go, a
+download stopped from a row's menu. Not walked: two jobs at once, a job held for a game, a
 failed listing, a restart of the daemon mid-job.
 
 ## Not yet
@@ -261,4 +270,10 @@ failed listing, a restart of the daemon mid-job.
   "dismiss" yet: a newer job of the game, or 8 newer ended jobs, end it.
 - The game's size ("Not on disk · 45.2 GB", "This frees 45.2 GB") is not in
   the protocol yet: the window says it without the size.
+- Which ends were seen is the window's, for its run (`Main.jobsUnseen`): a
+  window started again within the same run of the daemon tells the ended jobs
+  of `installs.list` once more, and a restart of the daemon forgets them. The
+  daemon keeping it (`seen` on `InstallJob`, a call to mark it) is not built.
+- Moving a job in the queue ("Download first", "Move up", "Move down"): the
+  queue has no call for it yet.
 - The queue's file is written (and synced) under the queue's lock.

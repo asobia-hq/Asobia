@@ -64,6 +64,7 @@ client/
     SmokeInstalls.qml       its walk through Asobia's own downloads
     SmokeInstallKit.qml     its walk through the kit's download parts, and their gallery (ASOBIA_PROBE=installkit)
     SmokeInstallUi.qml      pictures of the window's download surfaces in every state (ASOBIA_PROBE=installui)
+    SmokeDownloads.qml      the downloads' pictures in the window: snackbar, pane, rail (ASOBIA_PROBE=downloads)
     SmokeTabs.qml           its walk through the game page's tabs
     VideoBench.qml          the smoke test's scene of clipped videos (probes, bench)
     SmokeCovers.qml         its check of covers at every screen scale, on the GPU (scene: CoverBench.qml)
@@ -250,12 +251,36 @@ and tries a listing that fails twice more before it lets the news through over w
 `Backend.installJobs` is the queue as one JSON array, `Main.qml` reads it into `installJobs`,
 `activeJobs` and `jobOf(id)`. The card says what happens under its title and shows a bar on its
 cover (`parts/DownloadBar.qml`); the game page shows the job where Play is, with a pause (or go
-on) and a cancel (their buttons wait, off, until the job's state moves); the downloads button at
-the bottom trailing corner opens a compact list of the jobs (`parts/Downloads.qml`; rows belong
-to jobs, not places, so the focus stays on its job; Esc closes it), and the pages keep room for
-it at their bottom. An uninstall whose files already go has no pause and no cancel. Play of a
-game with an update, a check or a deletion on its way says why it waits, wherever it is pressed
-(`Main.play`). The end of a job is said once in the snackbar. The card menu of a game Asobia
+on) and a cancel (their buttons wait, off, until the job's state moves). The rail's Downloads
+(kit `NavRail`, `jobs*`) stands above the theme and the settings while a job is on its way or an
+end is not seen yet: a ring of the progress of all jobs by bytes, a count from two jobs on, "!"
+for a failure not seen, `download_done` when all is done and not seen. It, Ctrl+J and Play of a
+game with a job on its way open the downloads pane (`parts/Downloads.qml` on kit `SidePane`): it
+pushes the content aside when the page keeps its primary minimum beside it (the grid reflows on
+the pane's slide, the window buttons stay in the window's corner over it) and comes over the
+content with a scrim on a narrower window (modal: Tab stays inside, a press beside it closes
+it). Its head: close, "Downloads", how far all of it is and Pause all (or Resume all). A row per
+job: the small cover, what happens, its line, the sizes and speed, pause (or resume) and a menu
+(Stop, Open the game's page); a press opens the game's page; Up and Down move between rows,
+Space pauses, Enter opens the game, the menu key opens the menu. Rows belong to jobs, not
+places, so the focus stays on its job. "Done" lists the jobs that ended (the daemon keeps the
+last few): done with Play, a failure in the error colour with the one action that helps (Try
+again; Sign in again, which opens the settings; Turn on, which turns downloads from stores on
+and tries again; a deletion's page) and Dismiss, a stopped one quietly; "Clear finished" takes
+away all but the failures. Nothing at all: "Nothing downloading". Esc closes it and gives the
+focus back. An uninstall whose files already go has no pause and its Stop is off, with why.
+Play of a game with an update, a check or a deletion on its way says why it waits, wherever it
+is pressed (`Main.play`).
+
+The end of a job is said once in the snackbar, with one action: done ("“X” is ready. Have
+fun!" and Play) hides by itself; a failure stays with its action and a close button until it is
+answered or closed; several ends at once are one summary with "Show me" (the pane). What ends
+while the window is away (minimised, hidden, behind another window) or before it opened (the
+first listing of a run) is told once it is back: one end in its own words, more as "While you
+were away: 2 done, 1 didn't work". The window keeps what was seen (`Main.jobsUnseen`, for its
+run only; the daemon does not keep it yet): done is seen once the pane opens, its snackbar was
+shown while the window was there, or the game's page opens; a failure stays until Try again or
+Dismiss; a job the player stopped is seen at once. The card menu of a game Asobia
 installed (`GameSummary.installed_by`, `Backend.installedByOf`) has "Check files" and "Delete
 from disk"; the deletion asks first and says what happens to the saves (a copy first; what can
 be copied when some can't; none when nobody knows where they are or the game keeps none; after a
@@ -629,6 +654,16 @@ with Check files and Delete off while a job is on, and the deletion's question; 
 at `ASOBIA_WINDOW`'s size, one PNG per scene into `ASOBIA_GALLERY_DIR`. On the offscreen
 platform all in one run (software: no hero art); with `ASOBIA_PROBE_HIDDEN=1` and
 `QT_QUICK_BACKEND=rhi` one picture per run (`ASOBIA_PROBE_ONLY`), as the GPU draws it.
+`ASOBIA_PROBE=downloads` takes the downloads' pictures in the window itself
+(`qml/SmokeDownloads.qml`; the window is shown on the offscreen platform, never on a screen):
+the snackbar at a job's end (done, a failure, the summary after the window was minimised), the
+downloads pane at 960x600 (over the content), 1280x800 and 1920x1080 (pushing), nothing at all,
+a row's menu, the snackbar beside the pane, an unknown size and a signed-out account, the grid
+reflowing as the pane comes in, and the rail's Downloads collapsed and expanded at 960x600,
+1920x1080 and 2560x1440 (busy, a failure, all done, gone), on the dark and the light theme,
+saved into `ASOBIA_GALLERY_DIR` in `snackbar/`, `pane/` and `rail/` (the folders must exist).
+The queue is made up (`Main.jobsStandIn`) on the fake daemon's games. Run it with
+`QT_QUICK_BACKEND=rhi`: the software renderer draws no covers.
 
 `ASOBIA_PROBE=jobs` counts the frames the download parts draw (`qml/SmokeInstallKit.qml`): two
 lines, two rings and two Plays (a known size and an unknown one) in the gallery's window, with

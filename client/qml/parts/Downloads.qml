@@ -1,287 +1,633 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Effects
 import Asobia.Kit
 import Asobia.App
 
-// The downloads of Asobia itself (protocol 1.15, docs/spec/install.md, "The window"): a small
-// button at the bottom trailing corner of the pane while any job is on its way, and the list
-// it opens above itself. Each row is a game: what happens to it, how far, and a pause (or go
-// on) and a cancel. A job that waits while a game runs says so; the queue goes on by itself
-// once the game ends. Gone when the queue is empty. Esc closes the list and gives the focus
-// back to the button. Rows belong to jobs, not places: when an earlier job ends, the focus
-// stays on the job it was on (or the next row), never on another game's button in that
-// place. An uninstall whose files already go has no pause and no cancel: it ends by itself.
-Item {
+// The downloads pane (protocol 1.15, docs/spec/install.md, "The window"; the install UI plan,
+// 3.6): a side pane at the window's trailing edge (kit SidePane). It pushes the page aside
+// when the page keeps its primary minimum beside it, and comes over the content with a scrim
+// on a narrower window (modal then: Tab stays inside, a press beside it closes it). The rail's
+// Downloads and Ctrl+J open it from anywhere; Esc, the close button and the scrim close it,
+// and the focus goes back to whoever had it.
+//
+// - The head: "Downloads", a close button, and under it how far all of it is ("2 games ·
+//   34 %") with "Pause all" (or "Resume all").
+// - A row per job on its way: a small cover, the game, what happens ("Downloading · 34 %"),
+//   its line (kit ProgressLine, moving only on the daemon's ticks), the sizes and speed;
+//   pause (or resume) and a menu ("Stop", "Open the game's page"). A press on the row opens
+//   the game's page. The keyboard: Up and Down between the rows, Space pauses or resumes,
+//   Enter opens the game, the menu key (or Shift+F10) opens the row's menu.
+// - "Done": the jobs that ended, newest first (the daemon keeps the last few). Done: what it
+//   is now and Play. Didn't work: why, in the error colour, the one action that helps (Try
+//   again, Sign in again, Turn on) and Dismiss. Stopped: a quiet line. "Clear finished" at
+//   the end takes away the done and stopped ones (a failure waits for an answer).
+// - Nothing at all: "Nothing downloading" and where to look.
+//
+// Rows belong to jobs, not places: when a job comes, goes or moves, the focus stays on the
+// job it was on (or the row now in its place). An uninstall whose files already go has no
+// pause and its Stop is off: it ends by itself. The window decides what a press does
+// (`shell`): the pane only shows the jobs and asks.
+SidePane {
     id: downloads
 
     required property var shell
-    // The jobs that are on their way (the shell's activeJobs), in the order they came.
+    required property var backend
+    // The jobs on their way (the shell's activeJobs), in the order they came.
     property var jobs: []
-    // The jobs' ids in order: the rows. Changed only when a job comes, goes or moves, not
-    // at every piece of news (a few times a second), so the rows (and the focus) stay.
+    // The jobs that ended and were not cleared, newest first.
+    property var ended: []
+    // Bumped at every piece of news of the queue: an unknown size's segment moves on it.
+    property int tick: 0
+    // The window's own buttons stand over the pane's top trailing corner: the head keeps
+    // clear of them.
+    property real trailingInset: 0
+    // The rows: ids only, changed when a job comes, goes or moves, not at every piece of news
+    // (a few times a second), so the rows (and the focus) stay.
     property var jobIds: []
-    property bool expanded: false
-    readonly property bool shown: jobs.length > 0
-    readonly property alias button: pill
-    readonly property alias list: panel
-    readonly property alias rows: rowsRepeater
+    property var endedIds: []
+    readonly property alias activeRows: activeRepeater
+    readonly property alias endedRows: endedRepeater
+    readonly property alias rowMenu: menu
+    readonly property alias list: flick
+    readonly property alias pauseAllButton: pauseAll
+    readonly property alias closeButton: closer
+    readonly property alias clearButton: clearFinished
+    readonly property alias emptyState: emptyNote
+    readonly property bool empty: jobIds.length === 0 && endedIds.length === 0
+    readonly property bool anyPausable: jobs.some(j => downloads.canPause(j) && j.going !== true)
+    readonly property bool anyPaused: jobs.some(j => j.state === "paused")
 
-    implicitWidth: Math.max(pill.implicitWidth, expanded ? panel.width : 0)
-    implicitHeight: pill.implicitHeight
-    opacity: fade.value
-    visible: opacity > 0.01
-    enabled: shown
+    //% "Downloads"
+    title: qsTrId("downloads.title")
 
-    onShownChanged: {
-        if (shown)
-            return
-        // The last job ended with the keyboard in the list: the focus goes back to the page.
-        const hadFocus = panelHasFocus() || pill.activeFocus
-        expanded = false
-        if (hadFocus)
-            shell.focusDestination()
+    function canPause(job) {
+        return job && (job.state === "queued" || job.state === "running" || job.state === "held")
+    }
+    function jobById(list, id) {
+        for (let i = 0; i < list.length; i++) {
+            if (list[i].job === id)
+                return list[i]
+        }
+        return null
+    }
+    function sameIds(a, b) {
+        return a.length === b.length && a.every((id, i) => id === b[i])
     }
     onJobsChanged: {
         const ids = jobs.map(j => j.job)
-        if (ids.length === jobIds.length && ids.every((id, i) => id === jobIds[i]))
+        if (sameIds(ids, jobIds))
             return
         const focus = focusedRow()
         jobIds = ids
         if (focus)
             Qt.callLater(() => restoreFocus(focus))
     }
-
-    // The job of a row, by its id (the newest news of it).
-    function jobById(id) {
-        for (let i = 0; i < jobs.length; i++) {
-            if (jobs[i].job === id)
-                return jobs[i]
-        }
-        return null
+    onEndedChanged: {
+        const ids = ended.map(j => j.job)
+        if (sameIds(ids, endedIds))
+            return
+        const focus = focusedRow()
+        endedIds = ids
+        if (focus)
+            Qt.callLater(() => restoreFocus(focus))
     }
-    // Which row and button has the keyboard: { id, index, cancel }, or null.
+
+    // Every row, the active ones first, in the order they stand.
+    function allRows() {
+        const rows = []
+        for (let i = 0; i < activeRepeater.count; i++)
+            rows.push(activeRepeater.itemAt(i))
+        for (let i = 0; i < endedRepeater.count; i++)
+            rows.push(endedRepeater.itemAt(i))
+        return rows.filter(r => r !== null)
+    }
+    // Which row has the keyboard, and on what: { id, index, part }, or null.
     function focusedRow() {
-        for (let i = 0; i < rowsRepeater.count; i++) {
-            const row = rowsRepeater.itemAt(i)
-            if (row && (row.pauseButton.activeFocus || row.cancelButton.activeFocus))
-                return { id: row.jobId, index: i, cancel: row.cancelButton.activeFocus }
+        const rows = allRows()
+        for (let i = 0; i < rows.length; i++) {
+            const part = rows[i].focusedPart()
+            if (part !== "")
+                return { id: rows[i].jobId, index: i, part: part }
         }
         return null
     }
-    // After the rows changed: the same job's button, else the row now in that place, else
-    // the button at the corner (the page, when the list is gone).
+    // After the rows changed: the same job's part, else the row now in that place, else the
+    // first control of the pane.
     function restoreFocus(focus) {
-        if (!shown || !expanded)
+        if (!open)
             return
-        let row = null
-        for (let i = 0; i < rowsRepeater.count; i++) {
-            const r = rowsRepeater.itemAt(i)
-            if (r && r.jobId === focus.id)
-                row = r
-        }
-        if (!row && rowsRepeater.count > 0)
-            row = rowsRepeater.itemAt(Math.min(focus.index, rowsRepeater.count - 1))
-        if (!row) {
-            pill.forceActiveFocus()
-            return
-        }
-        const wanted = focus.cancel ? row.cancelButton : row.pauseButton
-        if (wanted.visible && wanted.enabled)
-            wanted.forceActiveFocus()
+        const rows = allRows()
+        let row = rows.find(r => r.jobId === focus.id) || null
+        if (!row && rows.length > 0)
+            row = rows[Math.min(focus.index, rows.length - 1)]
+        if (row)
+            row.takeFocus(row.jobId === focus.id ? focus.part : "row")
         else
-            row.forceActiveFocus()
+            focusFirst()
     }
-
-    // Opens the list; from the keyboard the focus goes to its first row's first button.
-    function openList(byKeys) {
-        if (!shown)
-            return
-        expanded = true
-        if (byKeys)
-            Qt.callLater(() => {
-                const first = rowsRepeater.itemAt(0)
-                if (first)
-                    (first.stoppable ? first.pauseButton : first).forceActiveFocus()
-            })
+    // The first row has the keyboard when the pane opens (the close button when there is none).
+    function focusStart() {
+        const rows = allRows()
+        if (rows.length > 0)
+            rows[0].takeFocus("row")
+        else if (pauseAll.visible)
+            pauseAll.forceActiveFocus(Qt.TabFocusReason)
+        else
+            closer.forceActiveFocus(Qt.TabFocusReason)
     }
-    function closeList() {
-        const hadFocus = panel.activeFocus || panelHasFocus()
-        expanded = false
-        if (hadFocus)
-            pill.forceActiveFocus()
-    }
-    function panelHasFocus() {
-        for (let i = 0; i < rowsRepeater.count; i++) {
-            const row = rowsRepeater.itemAt(i)
-            if (row && (row.pauseButton.activeFocus || row.cancelButton.activeFocus))
-                return true
+    // Up and Down between the rows.
+    function stepFocus(from, forward) {
+        const rows = allRows()
+        const at = rows.indexOf(from)
+        const to = at + (forward ? 1 : -1)
+        if (at >= 0 && to >= 0 && to < rows.length) {
+            Theme.keyboard = true
+            rows[to].takeFocus("row")
         }
-        return false
+    }
+    // The pane's own first focus (kit SidePane focuses its first control on opening) is put
+    // on the first row once it has done so.
+    onOpenChanged: {
+        if (open)
+            Qt.callLater(() => Qt.callLater(() => { if (downloads.open) downloads.focusStart() }))
+        else
+            menu.close()
+    }
+    // The row's menu: what it is about, and what each item does.
+    property var menuJob: null
+    function openMenu(row, byKeys) {
+        menuJob = row.job
+        const items = []
+        //% "Stop"
+        items.push({ label: qsTrId("downloads.stop"), icon: "close", key: "stop", enabled: row.stoppable,
+                     note: row.stoppable ? "" : Format.installError("install.files_going", row.name) })
+        //% "Open the game's page"
+        items.push({ label: qsTrId("downloads.open_game"), icon: "stadia_controller", key: "open", group: "game" })
+        menu.items = items
+        menu.name = row.name
+        menu.returnFocus = row.moreButton
+        const p = row.moreButton.mapToItem(menu, byKeys ? 0 : row.moreButton.width / 2, row.moreButton.height)
+        menu.show(p.x, p.y)
     }
 
-    Spring {
-        id: fade
-        motion: "effectsDefault"
-        target: downloads.shown ? 1 : 0
-    }
-    Spring {
-        id: unfold
-        motion: "spatialDefault"
-        target: downloads.expanded ? 1 : 0
-        onTargetChanged: if (Theme.reducedMotion) snap()
-    }
-
-    // "Downloading · 34%" for one job, "Downloads · 3" for more.
-    Button {
-        id: pill
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        variant: "tonal"
-        icon: "download"
-        label: downloads.jobs.length === 1
-               ? Format.jobState(downloads.jobs[0])
-               //% "Downloads · %1"
-               : qsTrId("downloads.count").arg(downloads.jobs.length)
-        //% "Downloads"
-        Accessible.description: qsTrId("downloads.title")
-        onClicked: downloads.expanded ? downloads.closeList() : downloads.openList(Theme.keyboard)
-    }
-
-    // The list, above the button.
+    // ---- the head: close and the title on the window buttons' line; where they leave the
+    // title too little room (a narrow window's pane), the title goes on its own line under it.
     Item {
-        id: panel
-        anchors.right: parent.right
-        anchors.bottom: pill.top
-        anchors.bottomMargin: Theme.space100
-        width: Math.min(Theme.downloadsWidth, downloads.shell.width - 2 * Theme.space300)
-        height: column.implicitHeight + 2 * Theme.space150
-        opacity: unfold.value
-        // Visible from the moment it opens, so its buttons can take the focus at once.
-        visible: downloads.expanded || opacity > 0.01
-        enabled: downloads.expanded
-        transform: Translate { y: (1 - unfold.value) * Theme.space300 }
-        Accessible.role: Accessible.List
-        //% "Downloads"
-        Accessible.name: qsTrId("downloads.title")
-        Keys.onEscapePressed: downloads.closeList()
-
-        RectangularShadow {
-            anchors.fill: parent
-            radius: Theme.cornerLarge
-            blur: Theme.sheetShadowBlur
-            color: Theme.alpha(Theme.shadow, Theme.sheetShadowAlpha)
+        id: head
+        width: downloads.paneWidth
+        // On the window buttons' line (they stand that far from the content pane's top).
+        y: Theme.space300 + downloads.inset - downloads.frame
+        height: Theme.space600 + (titleBeside ? 0 : titleText.height + Theme.space100)
+        readonly property real besideX: closer.x + closer.width + Theme.space100
+        readonly property real roomBeside: width - besideX - downloads.trailingInset - Theme.space300
+        readonly property bool titleBeside: titleText.implicitWidth <= roomBeside
+        IconButton {
+            id: closer
+            x: Theme.space150
+            y: (Theme.space600 - height) / 2
+            icon: "close"
+            //% "Close"
+            tip: qsTrId("launch.close")
+            onClicked: downloads.dismissed()
         }
-        Surface {
-            anchors.fill: parent
-            role: "surfaceContainerHigh"
-            elevation: 3
-            radius: Theme.cornerLarge
+        M3Text {
+            id: titleText
+            x: head.titleBeside ? head.besideX : Theme.space300
+            y: head.titleBeside ? (Theme.space600 - height) / 2 : Theme.space600 + Theme.space100
+            width: Math.max(0, head.titleBeside ? head.roomBeside : head.width - 2 * Theme.space300)
+            role: "titleLarge"
+            text: downloads.title
+            elide: Text.ElideRight
+            color: Theme.contentSurface
+            Accessible.role: Accessible.Heading
+            Accessible.name: text
+        }
+    }
+    // How far all of it is, and pause or resume all.
+    Item {
+        id: summary
+        x: Theme.space300
+        y: head.y + head.height + Theme.space100
+        width: downloads.paneWidth - 2 * Theme.space300
+        height: downloads.jobIds.length > 0 ? Math.max(pauseAll.height, summaryText.implicitHeight) : 0
+        visible: downloads.jobIds.length > 0
+        M3Text {
+            id: summaryText
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.max(0, parent.width - (pauseAll.visible ? pauseAll.width + Theme.space100 : 0))
+            role: "bodyMedium"
+            text: downloads.shell.jobsSummary
+            color: Theme.contentSurfaceVariant
+            elide: Text.ElideRight
+            font.features: ({ "tnum": 1 })
+        }
+        Button {
+            id: pauseAll
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            visible: downloads.anyPausable || downloads.anyPaused
+            variant: "text"
+            label: downloads.anyPausable
+                   //% "Pause all"
+                   ? qsTrId("downloads.pause_all")
+                   //% "Resume all"
+                   : qsTrId("downloads.resume_all")
+            onClicked: downloads.anyPausable ? downloads.shell.pauseAll() : downloads.shell.resumeAll()
+        }
+    }
+
+    // ---- the rows
+    Flickable {
+        id: flick
+        x: 0
+        y: summary.y + summary.height + Theme.space100
+        width: downloads.paneWidth
+        height: Math.max(0, downloads.panel.height - y)
+        contentWidth: width
+        contentHeight: column.implicitHeight + Theme.space300
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        visible: !downloads.empty
+        // A row that takes the keyboard comes into view.
+        function show(item) {
+            const p = item.mapToItem(column, 0, 0)
+            if (p.y < contentY)
+                contentY = Math.max(0, p.y - Theme.space100)
+            else if (p.y + item.height > contentY + height)
+                contentY = Math.min(contentHeight - height, p.y + item.height - height + Theme.space100)
         }
         Column {
             id: column
-            x: Theme.space200
-            y: Theme.space150
-            width: parent.width - 2 * Theme.space200
-            spacing: Theme.space150
+            x: Theme.space150
+            width: flick.width - 2 * Theme.space150
+            spacing: Theme.space50
+            Accessible.role: Accessible.List
+            Accessible.name: downloads.title
 
             Repeater {
-                id: rowsRepeater
+                id: activeRepeater
                 // By the jobs' ids, not the array itself: the array is new at every piece of
-                // news (a few times a second), and rows made anew each time would lose the
-                // focus. Each row looks its job up by id, so it never shows another job.
+                // news, and rows made anew each time would lose the focus. Each row looks its
+                // job up by id, so it never shows another job.
                 model: downloads.jobIds
-                delegate: Item {
-                    id: row
-                    required property string modelData
-                    readonly property string jobId: modelData
-                    readonly property var job: downloads.jobById(jobId) || ({ job: jobId, game: "", state: "", verb: "" })
-                    readonly property string name: downloads.shell.gameName(job.game)
-                    readonly property bool canPause: job.state === "queued" || job.state === "running"
-                                                     || job.state === "held"
-                    // An uninstall whose files already go ends by itself.
-                    readonly property bool stoppable: job.going !== true
-                    // Pressed, and its state did not move yet.
-                    readonly property bool waits: downloads.shell.jobWaits(job)
-                    readonly property alias pauseButton: pauseButton
-                    readonly property alias cancelButton: cancelButton
-                    width: column.width
-                    height: Math.max(texts.implicitHeight, buttons.implicitHeight)
-                    // The row itself takes the keyboard when it has no buttons (files going).
-                    activeFocusOnTab: !stoppable
-                    Accessible.role: Accessible.ListItem
-                    Accessible.name: name + ", " + Format.jobState(job)
-                    Accessible.focusable: !stoppable
-                    Keys.onEscapePressed: downloads.closeList()
+                delegate: jobRow
+            }
+            // "Done": the jobs that ended, under a line with "Clear finished" at its end.
+            Item {
+                width: column.width
+                height: Math.max(doneTitle.implicitHeight, clearFinished.height) + Theme.space150
+                visible: downloads.endedIds.length > 0
+                M3Text {
+                    id: doneTitle
+                    x: Theme.space150
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: (clearFinished.height - height) / 2
+                    width: Math.max(0, parent.width - x - (clearFinished.visible ? clearFinished.width + Theme.space100 : 0))
+                    role: "titleSmall"
+                    //% "Done"
+                    text: qsTrId("downloads.finished")
+                    color: Theme.primary
+                    elide: Text.ElideRight
+                    Accessible.role: Accessible.Heading
+                    Accessible.name: text
+                }
+                Button {
+                    id: clearFinished
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    visible: downloads.ended.some(j => j.state !== "failed")
+                    variant: "text"
+                    //% "Clear finished"
+                    label: qsTrId("downloads.clear_finished")
+                    onClicked: downloads.shell.clearFinished()
+                }
+            }
+            Repeater {
+                id: endedRepeater
+                model: downloads.endedIds
+                delegate: jobRow
+            }
+        }
+    }
 
-                    Column {
-                        id: texts
-                        width: parent.width - (buttons.visible ? buttons.width + Theme.space150 : 0)
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: Theme.space50
-                        M3Text {
-                            width: parent.width
-                            role: "titleSmall"
-                            text: row.name
-                            elide: Text.ElideRight
-                            color: Theme.contentSurface
-                        }
-                        M3Text {
-                            width: parent.width
-                            role: "bodySmall"
-                            text: Format.jobState(row.job)
-                            elide: Text.ElideRight
-                            color: Theme.contentSurfaceVariant
-                        }
-                        DownloadBar {
-                            width: parent.width
-                            progress: Format.jobProgress(row.job)
-                            waiting: row.job.state !== "running"
-                            label: row.name
-                        }
-                        M3Text {
-                            width: parent.width
-                            visible: text !== ""
-                            role: "bodySmall"
-                            text: Format.jobDetail(row.job)
-                            elide: Text.ElideRight
-                            color: Theme.contentSurfaceVariant
-                        }
+    // ---- nothing at all
+    EmptyState {
+        id: emptyNote
+        x: 0
+        y: flick.y
+        width: downloads.paneWidth
+        height: Math.max(0, downloads.panel.height - y - Theme.space600)
+        visible: downloads.empty
+        shape: "cookie12"
+        icon: "download_done"
+        //% "Nothing downloading"
+        title: qsTrId("downloads.empty_title")
+        //% "Peek at the library: some of your games aren't on disk yet."
+        body: qsTrId("downloads.empty_body")
+    }
+
+    // ---- a row: one job, on its way or ended
+    Component {
+        id: jobRow
+        Item {
+            id: row
+            required property string modelData
+            readonly property string jobId: modelData
+            readonly property var job: downloads.jobById(downloads.jobs, jobId)
+                                       || downloads.jobById(downloads.ended, jobId)
+                                       || ({ job: jobId, game: "", state: "", verb: "" })
+            readonly property bool active: downloads.shell.jobActive(job)
+            readonly property bool failed: job.state === "failed"
+            readonly property bool done: job.state === "done"
+            readonly property string name: downloads.shell.gameName(job.game)
+            readonly property string cover: downloads.backend.gameCover(job.game)
+            // An uninstall whose files already go ends by itself.
+            readonly property bool stoppable: active && job.going !== true
+            readonly property bool pausable: downloads.canPause(job)
+            // Pressed, and its state did not move yet.
+            readonly property bool waits: downloads.shell.jobWaits(job)
+            // What it is now, in a few words.
+            readonly property string stateText: {
+                if (active)
+                    return Format.jobState(job)
+                if (failed)
+                    return Format.installError(job.error || "", name)
+                if (job.state === "cancelled")
+                    //% "Stopped"
+                    return qsTrId("downloads.row.stopped")
+                switch (job.verb) {
+                //% "Updated"
+                case "update": return qsTrId("downloads.row.updated")
+                //% "Files in order"
+                case "repair": return qsTrId("downloads.row.checked")
+                //% "Off the disk"
+                case "uninstall": return qsTrId("downloads.row.removed")
+                }
+                //% "On disk"
+                return qsTrId("downloads.row.installed")
+            }
+            // Done and on the disk: Play.
+            readonly property bool playable: done && job.verb !== "uninstall"
+            readonly property alias pauseButton: pauseButton
+            readonly property alias moreButton: moreButton
+            readonly property alias playButton: playButton
+            readonly property alias actionButton: actionButton
+            readonly property alias dismissButton: dismissButton
+            readonly property alias line: line
+            readonly property real pad: Theme.space150
+
+            width: column.width
+            height: Math.max(cover.height, texts.height) + 2 * pad
+            activeFocusOnTab: true
+            Accessible.role: Accessible.ListItem
+            Accessible.name: name + ", " + stateText
+            Accessible.focusable: true
+            Accessible.onPressAction: row.openGame()
+            onActiveFocusChanged: if (activeFocus) flick.show(row)
+
+            function openGame() {
+                downloads.shell.openGameById(job.game)
+            }
+            function togglePause() {
+                if (!stoppable || waits)
+                    return
+                if (pausable)
+                    downloads.shell.controlJob("pause", job)
+                else if (job.state === "paused")
+                    downloads.shell.controlJob("resume", job)
+            }
+            function stop() {
+                if (stoppable && !waits)
+                    downloads.shell.controlJob("cancel", job)
+            }
+            // "row", "pause", "more", "play", "action", "dismiss" or "" (none of it).
+            function focusedPart() {
+                if (pauseButton.activeFocus)
+                    return "pause"
+                if (moreButton.activeFocus)
+                    return "more"
+                if (playButton.activeFocus)
+                    return "play"
+                if (actionButton.activeFocus)
+                    return "action"
+                if (dismissButton.activeFocus)
+                    return "dismiss"
+                return row.activeFocus ? "row" : ""
+            }
+            function takeFocus(part) {
+                const parts = { pause: pauseButton, more: moreButton, play: playButton,
+                                action: actionButton, dismiss: dismissButton }
+                const wanted = parts[part]
+                if (wanted && wanted.visible && wanted.enabled)
+                    wanted.forceActiveFocus(Qt.TabFocusReason)
+                else
+                    row.forceActiveFocus(Qt.TabFocusReason)
+            }
+
+            Keys.onUpPressed: event => { downloads.stepFocus(row, false); event.accepted = true }
+            Keys.onDownPressed: event => { downloads.stepFocus(row, true); event.accepted = true }
+            Keys.onPressed: event => {
+                if (!row.activeFocus)
+                    return
+                if (event.key === Qt.Key_Space) {
+                    row.togglePause()
+                    event.accepted = true
+                } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                    row.openGame()
+                    event.accepted = true
+                } else if ((event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)))
+                           && row.active) {
+                    downloads.openMenu(row, true)
+                    event.accepted = true
+                }
+            }
+
+            StateLayer {
+                anchors.fill: parent
+                radius: Theme.cornerMedium
+                color: Theme.contentSurface
+                hovered: rowHover.hovered
+                pressed: rowTap.pressed
+                pressX: rowTap.point.pressPosition.x
+                pressY: rowTap.point.pressPosition.y
+            }
+            HoverHandler {
+                id: rowHover
+            }
+            TapHandler {
+                id: rowTap
+                gesturePolicy: TapHandler.WithinBounds
+                onTapped: row.openGame()
+            }
+            FocusRing {
+                shown: row.activeFocus && Theme.keyboard
+                targetRadius: Theme.cornerMedium
+            }
+
+            // The small cover (2:3), or a plain tile with the game's sign.
+            Item {
+                id: cover
+                x: row.pad
+                y: row.pad
+                width: Theme.jobCoverWidth
+                height: Theme.jobCoverHeight
+                Surface {
+                    anchors.fill: parent
+                    role: "surfaceContainerHighest"
+                    radius: Theme.cornerSmall
+                    visible: coverImage.status !== Image.Ready
+                    Icon {
+                        anchors.centerIn: parent
+                        name: "stadia_controller"
+                        size: Theme.iconMedium
+                        color: Theme.contentSurfaceVariant
                     }
-                    FocusRing {
-                        shown: row.activeFocus && Theme.keyboard
-                        targetRadius: Theme.cornerSmall
+                }
+                RoundedImage {
+                    id: coverImage
+                    anchors.fill: parent
+                    radius: Theme.cornerSmall
+                    source: row.cover
+                    decodeWidth: Theme.jobCoverWidth * 2
+                    visible: row.cover !== ""
+                }
+            }
+
+            // On its way: pause (or resume) and the menu, at the trailing end.
+            Row {
+                id: buttons
+                anchors.right: parent.right
+                // Icon buttons carry their own air; Play stands on the row's padding.
+                anchors.rightMargin: row.playable ? row.pad : Theme.space50
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 0
+                visible: row.active || row.playable
+                IconButton {
+                    id: pauseButton
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: row.stoppable
+                    enabled: !row.waits
+                    // Never play_arrow: resuming downloads, it does not play.
+                    icon: row.pausable ? "pause" : "download"
+                    tip: (row.pausable
+                          //% "Pause"
+                          ? qsTrId("downloads.pause")
+                          //% "Resume"
+                          : qsTrId("downloads.resume_one")) + ": " + row.name
+                    onClicked: row.togglePause()
+                }
+                IconButton {
+                    id: moreButton
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: row.active
+                    icon: "more_vert"
+                    //% "More: “%1”"
+                    tip: qsTrId("downloads.more").arg(row.name)
+                    onClicked: downloads.openMenu(row, Theme.keyboard)
+                }
+                Button {
+                    id: playButton
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: row.playable
+                    variant: "tonal"
+                    icon: "play_arrow"
+                    //% "Play"
+                    label: qsTrId("game.play")
+                    Accessible.name: label + ": " + row.name
+                    onClicked: downloads.shell.play({ gameId: row.job.game, name: row.name })
+                }
+            }
+
+            Column {
+                id: texts
+                x: cover.x + cover.width + Theme.space150
+                y: row.pad
+                width: Math.max(0, parent.width - x - (buttons.visible ? buttons.width + Theme.space100 : row.pad))
+                spacing: Theme.space50
+                M3Text {
+                    width: parent.width
+                    role: "titleSmall"
+                    text: row.name
+                    elide: Text.ElideRight
+                    color: row.job.state === "cancelled" ? Theme.contentSurfaceVariant : Theme.contentSurface
+                }
+                M3Text {
+                    width: parent.width
+                    role: "bodySmall"
+                    text: row.stateText
+                    wrapMode: row.failed ? Text.Wrap : Text.NoWrap
+                    maximumLineCount: row.failed ? 3 : 1
+                    elide: Text.ElideRight
+                    color: row.failed ? Theme.error : Theme.contentSurfaceVariant
+                    font.features: ({ "tnum": 1 })
+                }
+                Item {
+                    width: parent.width
+                    height: line.height + Theme.space100
+                    visible: row.active
+                    ProgressLine {
+                        id: line
+                        y: Theme.space50
+                        width: parent.width
+                        progress: Format.jobProgress(row.job)
+                        tick: downloads.tick
+                        waiting: row.job.state !== "running"
+                        frozen: !downloads.visible
+                        label: row.name
                     }
-                    Row {
-                        id: buttons
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: Theme.space50
-                        visible: row.stoppable
-                        IconButton {
-                            id: pauseButton
-                            icon: row.canPause ? "pause" : "play_arrow"
-                            enabled: !row.waits
-                            tip: row.canPause
-                                 //% "Pause"
-                                 ? qsTrId("downloads.pause")
-                                 //% "Resume"
-                                 : qsTrId("downloads.resume")
-                            Keys.onEscapePressed: downloads.closeList()
-                            onClicked: downloads.shell.controlJob(row.canPause ? "pause" : "resume", row.job)
-                        }
-                        IconButton {
-                            id: cancelButton
-                            icon: "close"
-                            enabled: !row.waits
-                            //% "Cancel"
-                            tip: qsTrId("downloads.cancel")
-                            Keys.onEscapePressed: downloads.closeList()
-                            onClicked: downloads.shell.controlJob("cancel", row.job)
-                        }
+                }
+                M3Text {
+                    width: parent.width
+                    visible: text !== ""
+                    role: "bodySmall"
+                    text: row.active ? Format.jobDetail(row.job) : ""
+                    elide: Text.ElideRight
+                    color: Theme.contentSurfaceVariant
+                    font.features: ({ "tnum": 1 })
+                }
+                // Didn't work: the action that helps, and Dismiss.
+                Flow {
+                    width: parent.width
+                    visible: row.failed
+                    spacing: Theme.space50
+                    Button {
+                        id: actionButton
+                        visible: row.failed
+                        variant: "text"
+                        label: downloads.shell.failActionLabel(row.job)
+                        Accessible.name: label + ": " + row.name
+                        onClicked: downloads.shell.retryJob(row.job)
+                    }
+                    Button {
+                        id: dismissButton
+                        visible: row.failed
+                        variant: "text"
+                        //% "Dismiss"
+                        label: qsTrId("downloads.dismiss")
+                        Accessible.name: label + ": " + row.name
+                        onClicked: downloads.shell.dismissJob(row.jobId)
                     }
                 }
             }
+        }
+    }
+
+    // The row's menu, inside the pane (a modal pane keeps the focus inside itself).
+    Menu {
+        id: menu
+        x: 0
+        y: 0
+        width: downloads.paneWidth
+        height: downloads.panel.height
+        onTriggered: index => {
+            const item = menu.items[index]
+            const job = downloads.menuJob
+            if (!item || !job)
+                return
+            if (item.key === "stop" && job.going !== true && !downloads.shell.jobWaits(job))
+                downloads.shell.controlJob("cancel", job)
+            else if (item.key === "open")
+                downloads.shell.openGameById(job.game)
         }
     }
 }

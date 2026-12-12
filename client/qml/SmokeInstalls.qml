@@ -10,18 +10,21 @@ import Asobia.App
 //
 // It checks: Download of Zinnia Falls queues a job (the snackbar says so) and asks nothing of
 // Zephyr Vale, which keeps no Download; the card says what happens and shows its line, its
-// quick button turns pause and stands above the line; the
-// downloads button comes, has a name and a keyboard path, opens its list with the focus on the
-// row's first button, and Esc closes it again; pause and go on; the game page shows the job
-// on Play itself (kit PlayPill) with resume and stop beside it; the download ends installed by
-// Asobia, the page's pill is Play again, the snackbar says so and the button goes; "Check
-// files" fails in words (the fake store does not answer) and the card keeps "Didn't work" with
-// Try again; "Delete from disk" asks first, says it copies the saves and that the files go for
-// good, on the danger button, copies them; meanwhile the menu's Check files and Delete are off
-// and say why; Play is refused while the deletion is on its
-// way (and says why); once the files go its row has no pause and no cancel; then the game is
-// not installed again; a cancelled download says what's downloaded stays, and the game stays
-// not installed.
+// quick button turns pause and stands above the line; the rail's Downloads comes, has a name
+// and a keyboard path; Ctrl+J opens the downloads pane with the focus on the game's row, Esc
+// closes it and gives the focus back, the rail's Downloads opens and closes it too; pause and
+// resume; the game page shows the job on Play itself (kit PlayPill) with resume and stop
+// beside it; the download ends installed by Asobia, the page's pill is Play again, the
+// snackbar says so with Play and hides by itself, and the rail's Downloads goes (the game's
+// page was open: seen); "Check files" fails in words (the fake store does not answer), the
+// card keeps "Didn't work" with Try again, its snackbar stays with Try again, the rail shows a
+// failure, the pane lists it under "Done" with Try again and Dismiss, and Dismiss takes it
+// away, from the card too; "Delete from disk" asks first, says it copies the saves and that
+// the files go for good, on the danger button, copies them; meanwhile the menu's Check files
+// and Delete are off and say why; Play is refused while the deletion is on its way (and says
+// why); once the files go its row has no pause and its Stop is off; then the game is not
+// installed again; Stop in a row's menu ends a download, the snackbar says what's downloaded
+// stays, and the game stays not installed.
 Item {
     id: s
 
@@ -32,6 +35,8 @@ Item {
     readonly property string zephyr: "epic-zephyrvale-0d4e2c1b9a8f7e65"
     property var steps: []
     property var done: null
+    // What had the focus before Ctrl+J opened the pane: it gets it back.
+    property Item focusBefore: null
 
     function job() {
         return shell.jobOf(zinnia)
@@ -67,8 +72,8 @@ Item {
                             && s.job() === null)
                 smoke.check("downloads: Zephyr Vale still has no Download (no engine for it)",
                             backend.installBlockOf(zephyr) === "later")
-                smoke.check("downloads: no downloads button while the queue is empty",
-                            !shell.downloads.shown && !shell.downloads.visible)
+                smoke.check("downloads: no Downloads in the rail while the queue is empty",
+                            !shell.navRail.jobsShown && !shell.downloads.open)
                 shell.install(s.game())
                 return waitUntil(() => s.job() !== null, 5000)
             },
@@ -97,25 +102,35 @@ Item {
                             && c.quickHitItem.Accessible.name === qsTrId("card.pause_named").arg(c.name)
                             && q.y + q.height <= c.coverItem.height - Theme.space150 - Theme.downloadBarHeight - Theme.space100 + 0.5
                             && !c.jobRing.standalone)
-                const d = shell.downloads
-                smoke.check("downloads: the button shows, named, on the Tab path (" + d.button.label + ")",
-                            d.shown && d.visible && d.button.Accessible.name !== "" && d.button.activeFocusOnTab)
-                d.openList(true)
+                const r = shell.navRail
+                smoke.check("downloads: the rail's Downloads shows, named, on the Tab path (" + r.jobsTip + ")",
+                            r.jobsShown && r.jobsItem.visible && r.jobsItem.Accessible.name !== ""
+                            && r.jobsItem.activeFocusOnTab && r.jobsCount === 1)
+                s.focusBefore = shell.activeFocusItem
+                backend.smokeKey(Qt.Key_J, Qt.ControlModifier)
             },
-            500,
+            700,
             () => {
                 const d = shell.downloads
-                const row = d.rows.itemAt(0)
-                smoke.check("downloads: the list opens with the game, its focus on the row's first button",
-                            d.expanded && d.list.visible && d.rows.count === 1 && row !== null
-                            && row.name === backend.gameName(zinnia) && row.pauseButton.activeFocus)
+                const row = d.activeRows.itemAt(0)
+                smoke.check("downloads: Ctrl+J opens the pane with the game, its focus on the row ("
+                            + (shell.activeFocusItem ? shell.activeFocusItem.toString() : "none") + ")",
+                            d.open && d.visible && d.activeRows.count === 1 && row !== null
+                            && row.name === backend.gameName(zinnia) && row.activeFocus
+                            && row.Accessible.role === Accessible.ListItem)
+                smoke.check("downloads: the pane pushes the content on a wide window (" + Math.round(d.pushWidth) + ")",
+                            !d.pushes || Math.abs(d.pushWidth - (d.paneWidth + Theme.paneSpacer)) < 1)
                 backend.smokeKey(Qt.Key_Escape, 0)
             },
-            500,
+            700,
             () => {
                 const d = shell.downloads
-                smoke.check("downloads: Esc closes the list and gives the focus back to the button",
-                            !d.expanded && d.button.activeFocus)
+                smoke.check("downloads: Esc closes the pane and gives the focus back",
+                            !d.open && !d.visible && shell.activeFocusItem === s.focusBefore)
+                shell.navRail.jobsClicked()
+                const opened = d.open
+                shell.navRail.jobsClicked()
+                smoke.check("downloads: the rail's Downloads opens the pane and closes it again", opened && !d.open)
                 const j = s.job()
                 if (j)
                     shell.controlJob("pause", j)
@@ -165,13 +180,16 @@ Item {
                 return waitUntil(() => shell.snackbar.message === qsTrId("install.done.install").arg(backend.gameName(zinnia)), 3000)
             },
             () => {
-                smoke.check("downloads: the snackbar says it is downloaded (" + shell.snackbar.message + ")",
-                            shell.snackbar.message === qsTrId("install.done.install").arg(backend.gameName(zinnia)))
+                smoke.check("downloads: the snackbar says it is downloaded, with Play, and hides by itself ("
+                            + shell.snackbar.message + ")",
+                            shell.snackbar.message === qsTrId("install.done.install").arg(backend.gameName(zinnia))
+                            && shell.snackbar.actionLabel === qsTrId("game.play") && !shell.snackbar.sticky)
                 shell.closeDetail()
             },
             1200,
             () => {
-                smoke.check("downloads: the button goes with the queue", !shell.downloads.shown)
+                smoke.check("downloads: the rail's Downloads goes with the queue (the game's page was open: seen)",
+                            !shell.navRail.jobsShown && shell.unseenDone === 0)
                 // "Check files": the fake store does not answer.
                 const c = s.card()
                 const menu = c ? s.menuFor(c) : null
@@ -192,6 +210,30 @@ Item {
                             f !== null && f.failed && f.fact === qsTrId("install.state.failed")
                             && f.jobLine.failed && f.quickMode === "retry"
                             && f.quickHitItem.Accessible.name === qsTrId("card.retry_named").arg(f.name))
+                smoke.check("downloads: the failure stays in the snackbar with Try again, and in the rail",
+                            shell.snackbar.sticky && shell.snackbar.actionLabel === qsTrId("downloads.retry")
+                            && shell.navRail.jobsShown && shell.navRail.jobsFailed === 1)
+                shell.openDownloads()
+            },
+            700,
+            () => {
+                const d = shell.downloads
+                const row = d.endedRows.count > 0 ? d.endedRows.itemAt(0) : null
+                smoke.check("downloads: the pane lists it under Done with Try again and Dismiss",
+                            d.open && row !== null && row.failed && row.actionButton.visible
+                            && row.actionButton.label === qsTrId("downloads.retry") && row.dismissButton.visible)
+                if (row)
+                    row.dismissButton.clicked()
+            },
+            300,
+            () => {
+                smoke.check("downloads: Dismiss takes the failure away (rail gone)",
+                            shell.unseenFailed === 0 && !shell.navRail.jobsShown
+                            && !shell.endedJobs.some(j => j.state === "failed"))
+                shell.closeDownloads()
+            },
+            700,
+            () => {
                 const c = s.card()
                 const menu = c ? s.menuFor(c) : null
                 if (menu)
@@ -239,11 +281,16 @@ Item {
                 return waitUntil(() => s.job() === null || (s.job().stage === "work" && s.job().going === true), 5000)
             },
             () => {
-                const row = shell.downloads.rows.itemAt(0)
-                smoke.check("downloads: once the files go, no pause and no cancel ("
+                const row = shell.downloads.activeRows.itemAt(0)
+                const menu = shell.downloads.rowMenu
+                if (row)
+                    shell.downloads.openMenu(row, false)
+                smoke.check("downloads: once the files go, no pause and its Stop is off, with why ("
                             + (s.job() ? s.job().stage : "ended") + ")",
                             s.job() !== null && row !== null && row.jobId === s.job().job && !row.stoppable
-                            && !row.pauseButton.visible && !row.cancelButton.visible)
+                            && !row.pauseButton.visible && menu.items.length > 0 && menu.items[0].enabled === false
+                            && menu.items[0].note !== "")
+                menu.close()
                 return waitUntil(() => s.job() === null && backend.isInstalled(zinnia) === 0, 15000)
             },
             () => {
@@ -260,9 +307,11 @@ Item {
                 return waitUntil(() => s.job() !== null && s.job().state === "running", 5000)
             },
             () => {
-                const row = shell.downloads.rows.itemAt(0)
-                if (row)
-                    row.cancelButton.clicked()
+                const row = shell.downloads.activeRows.itemAt(0)
+                if (row) {
+                    shell.downloads.openMenu(row, false)
+                    shell.downloads.rowMenu.trigger(0)
+                }
                 return waitUntil(() => s.job() === null, 5000)
             },
             () => {

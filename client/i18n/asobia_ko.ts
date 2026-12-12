@@ -1933,12 +1933,12 @@
             <translation>%1/s</translation>
         </message>
         <message id="install.cancelled_uninstall">
-            <source>I didn't delete “%1”: it stays on the disk.</source>
-            <translation>“%1”은(는) 삭제하지 않았어요. 디스크에 그대로 있어요.</translation>
+            <source>I won&apos;t delete “%1”, it stays on the disk.</source>
+            <translation>“%1”은(는) 삭제하지 않을게요. 디스크에 그대로 있어요.</translation>
         </message>
         <message id="install.cancelled">
-            <source>I stopped “%1”. What's downloaded stays for next time.</source>
-            <translation>“%1” 다운로드를 멈췄어요. 받은 부분은 다음에 이어서 받아요.</translation>
+            <source>I&apos;ve stopped “%1”. I&apos;ll keep what&apos;s downloaded for next time.</source>
+            <translation>“%1” 다운로드를 멈췄어요. 받은 부분은 다음을 위해 남겨 둘게요.</translation>
         </message>
         <message id="install.done.update">
             <source>“%1” is up to date.</source>
@@ -1953,8 +1953,8 @@
             <translation>“%1”을(를) 디스크에서 지웠어요.</translation>
         </message>
         <message id="install.done.install">
-            <source>“%1” is downloaded. Have fun!</source>
-            <translation>“%1” 다운로드가 끝났어요. 즐겁게 플레이하세요!</translation>
+            <source>“%1” is ready. Have fun!</source>
+            <translation>“%1” 준비가 끝났어요. 즐겁게 플레이하세요!</translation>
         </message>
         <message id="install.error.no_space">
             <source>There isn't enough room on the disk for “%1”.</source>
@@ -2039,10 +2039,6 @@
         <message id="game.uninstall_confirm.delete">
             <source>Delete</source>
             <translation>삭제</translation>
-        </message>
-        <message id="downloads.count">
-            <source>Downloads · %1</source>
-            <translation>다운로드 · %1</translation>
         </message>
         <message id="downloads.title">
             <source>Downloads</source>
@@ -2391,6 +2387,106 @@
         <message id="game.pill.open_downloads">
             <source>Open downloads. “%1”: %2</source>
             <translation>다운로드 열기. “%1”: %2</translation>
+        </message>
+        <message id="downloads.empty_title">
+            <source>Nothing downloading</source>
+            <translation>다운로드 중인 게 없어요</translation>
+        </message>
+        <message id="downloads.empty_body">
+            <source>Peek at the library: some of your games aren&apos;t on disk yet.</source>
+            <translation>라이브러리를 둘러보세요. 아직 디스크에 없는 게임이 있어요.</translation>
+        </message>
+        <message id="downloads.pause_all">
+            <source>Pause all</source>
+            <translation>모두 일시정지</translation>
+        </message>
+        <message id="downloads.resume_all">
+            <source>Resume all</source>
+            <translation>모두 계속</translation>
+        </message>
+        <message id="downloads.resume_one">
+            <source>Resume</source>
+            <translation>계속</translation>
+        </message>
+        <message id="downloads.finished">
+            <source>Done</source>
+            <translation>완료</translation>
+        </message>
+        <message id="downloads.clear_finished">
+            <source>Clear finished</source>
+            <translation>완료된 항목 지우기</translation>
+        </message>
+        <message id="downloads.dismiss">
+            <source>Dismiss</source>
+            <translation>지우기</translation>
+        </message>
+        <message id="downloads.open_game">
+            <source>Open the game&apos;s page</source>
+            <translation>게임 페이지 열기</translation>
+        </message>
+        <message id="downloads.more">
+            <source>More: “%1”</source>
+            <translation>더 보기: “%1”</translation>
+        </message>
+        <message id="downloads.row.installed">
+            <source>On disk</source>
+            <translation>디스크에 있어요</translation>
+        </message>
+        <message id="downloads.row.updated">
+            <source>Updated</source>
+            <translation>업데이트됨</translation>
+        </message>
+        <message id="downloads.row.checked">
+            <source>Files in order</source>
+            <translation>파일에 문제 없어요</translation>
+        </message>
+        <message id="downloads.row.removed">
+            <source>Off the disk</source>
+            <translation>디스크에서 지웠어요</translation>
+        </message>
+        <message id="downloads.row.stopped">
+            <source>Stopped</source>
+            <translation>멈춤</translation>
+        </message>
+        <message id="downloads.sign_in_again">
+            <source>Sign in again</source>
+            <translation>다시 로그인</translation>
+        </message>
+        <message id="downloads.turn_on">
+            <source>Turn on</source>
+            <translation>켜기</translation>
+        </message>
+        <message id="downloads.show">
+            <source>Show me</source>
+            <translation>보기</translation>
+        </message>
+        <message id="downloads.away_both">
+            <source>While you were away: %1 done, %2 didn&apos;t work</source>
+            <translation>자리를 비운 동안: 완료 %1, 실패 %2</translation>
+        </message>
+        <message id="downloads.away_done">
+            <source>While you were away: %1 done</source>
+            <translation>자리를 비운 동안: 완료 %1</translation>
+        </message>
+        <message id="downloads.away_failed">
+            <source>While you were away: %1 didn&apos;t work</source>
+            <translation>자리를 비운 동안: 실패 %1</translation>
+        </message>
+        <message id="downloads.batch_both">
+            <source>%1 done, %2 didn&apos;t work</source>
+            <translation>완료 %1, 실패 %2</translation>
+        </message>
+        <message id="downloads.batch_done">
+            <source>%1 done</source>
+            <translation>완료 %1</translation>
+        </message>
+        <message id="downloads.batch_failed">
+            <source>%1 didn&apos;t work</source>
+            <translation>실패 %1</translation>
+        </message>
+        <message id="downloads.tip">
+            <source>Downloads: %1</source>
+            <translation>다운로드: %1</translation>
         </message>
     </context>
 </TS>

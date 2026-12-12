@@ -34,7 +34,7 @@ Window {
     // with QT_QUICK_BACKEND=rhi its pictures are then the graphics API's (Backend.smokeGrab), at
     // ASOBIA_WINDOW's size whatever the monitor, one per run (ASOBIA_PROBE_ONLY).
     visible: !(smoke && appBackend.env("ASOBIA_PROBE") !== "")
-             || (["layout", "overlay", "overlaywalk", "installui"].indexOf(appBackend.env("ASOBIA_PROBE")) >= 0
+             || (["layout", "overlay", "overlaywalk", "installui", "downloads"].indexOf(appBackend.env("ASOBIA_PROBE")) >= 0
                  && Qt.platform.pluginName === "offscreen"
                  && !(["layout", "installui"].indexOf(appBackend.env("ASOBIA_PROBE")) >= 0 && appBackend.env("ASOBIA_PROBE_HIDDEN") === "1"))
     color: Theme.surfaceContainer
@@ -119,22 +119,69 @@ Window {
     // { state, playtime, lastPlayed } (-1: not told). The card has it from its row too.
     property var playNews: ({})
     readonly property alias launchSheet: launchSheet
-    // ---- Asobia's own downloads (protocol 1.15, docs/spec/install.md, "The window"): the
-    // queue's jobs as the backend keeps them ({ job, game, verb, state, stage, done, total,
-    // rate, eta, error }), the ones on their way, and the list at the bottom trailing corner
-    // (parts/Downloads.qml).
+    // ---- Asobia's own downloads (protocol 1.15, docs/spec/install.md, "The window"; the
+    // install UI plan, 3.5, 3.6, 3.10): the queue's jobs as the backend keeps them ({ job, game,
+    // verb, state, stage, done, total, rate, eta, error }), the ones on their way, the ones
+    // that ended, the rail's Downloads and the downloads pane (parts/Downloads.qml).
+    // Smoke test only: a queue of made-up jobs as JSON instead of the daemon's (the downloads'
+    // pictures, SmokeDownloads.qml); "" for the daemon's.
+    property string jobsStandIn: ""
     readonly property var installJobs: {
         try {
-            const jobs = JSON.parse(appBackend.installJobs)
+            const jobs = JSON.parse(jobsStandIn !== "" ? jobsStandIn : appBackend.installJobs)
             return Array.isArray(jobs) ? jobs : []
         } catch (e) {
             return []
         }
     }
     readonly property var activeJobs: installJobs.filter(j => app.jobActive(j))
+    // The jobs that ended (done, didn't work, stopped) and were not cleared, newest first. The
+    // daemon keeps the last few of its run.
+    readonly property var endedJobs: installJobs.filter(j => !app.jobActive(j) && jobsCleared[j.job] !== true).reverse()
     readonly property alias downloads: downloads
+    // The room the pages keep at their top trailing corner for the window buttons; less of it
+    // as the downloads pane pushes in under them (they stay in the window's corner).
+    readonly property real chromeInset: windowControls.visible
+                                        ? Math.max(0, windowControls.width + 16 - downloads.pushWidth) : 0
     // The state each job had when last seen: a job that ends is told once in the snackbar.
     property var jobsSeen: ({})
+    // One more at every piece of news of the queue: an unknown size's segment moves on it
+    // (kit ProgressMotion), nothing moves between them.
+    property int jobsTick: 0
+    // The ends nobody has seen yet, by job id: "done" or "failed" (install UI plan, 3.6). Done
+    // is seen once the downloads pane opens, its snackbar was shown while the window was here,
+    // or the game's page opens; a failure stays until Try again or Dismiss; a job the player
+    // stopped is seen at once. Kept by the window for its run (not by the daemon yet).
+    property var jobsUnseen: ({})
+    // The jobs taken off the pane (Dismiss, Clear finished), by id.
+    property var jobsCleared: ({})
+    // The ends that came while the window was away (minimised, hidden, behind another
+    // window), told in one snackbar when it comes back.
+    property var jobsAway: []
+    // The window is in front of the player: what ends now is told at once.
+    readonly property bool present: visible && visibility !== Window.Minimized && visibility !== Window.Hidden
+                                    && (active || offscreen)
+    readonly property int unseenDone: Object.keys(jobsUnseen).filter(id => jobsUnseen[id] === "done").length
+    readonly property int unseenFailed: Object.keys(jobsUnseen).filter(id => jobsUnseen[id] === "failed").length
+    // How far all the jobs on their way are, by bytes, 0..1; -1 while no size is known.
+    readonly property real jobsProgress: {
+        let done = 0, total = 0
+        for (const j of activeJobs) {
+            if (j.total > 0) {
+                done += Math.min(j.done, j.total)
+                total += j.total
+            }
+        }
+        return total > 0 ? done / total : -1
+    }
+    // "2 games · 34%" (the rail's expanded Downloads, the pane's head); with no size known yet,
+    // just the games.
+    readonly property string jobsSummary: activeJobs.length === 0 ? ""
+        : jobsProgress >= 0
+          //% "%n game(s) · %1%"
+          ? qsTrId("downloads.summary", activeJobs.length).arg(Math.floor(jobsProgress * 100))
+          //% "%n game(s)"
+          : qsTrId("library.count", activeJobs.length)
     // The Saves page (pages/Saves.qml), the rail's second destination.
     readonly property alias savesPage: savesPage
     // The screenshot viewer over the window (parts/MediaViewer.qml), opened by the game
@@ -867,7 +914,7 @@ Window {
         if (job !== null && job.verb !== "install") {
             //% "I'm working on the files of “%1”: you can play once that's done."
             notify(qsTrId("shell.play_busy").arg(game.name || appBackend.gameName(game.gameId)), "download")
-            downloads.openList(Theme.keyboard)
+            openDownloads()
             return
         }
         launchSheet.start(game)
@@ -916,9 +963,9 @@ Window {
             notify(qsTrId("shell.no_install").arg(game.name), "download")
             return
         }
-        // On its way already: the downloads list shows it.
+        // On its way already: the downloads pane shows it.
         if (jobOf(game.gameId) !== null) {
-            downloads.openList(Theme.keyboard)
+            openDownloads()
             return
         }
         // The answer says which it was: a job of Asobia's queue, or the store's own download
@@ -999,23 +1046,266 @@ Window {
     onInstallJobsChanged: {
         const seen = {}
         const pressed = {}
+        const unseen = Object.assign({}, jobsUnseen)
+        const ended = []
         for (const job of installJobs) {
             const before = jobsSeen[job.job]
             seen[job.job] = job.state
             // A pressed job whose state moved works again; one that left the list is forgotten.
             if (jobsPressed[job.job] === job.state)
                 pressed[job.job] = job.state
-            // Only a job seen on its way and now over is told (not the ended ones of a list).
-            if (before !== undefined && before !== job.state && !jobActive(job) && jobActive({ state: before })) {
-                if (job.state === "failed" && job.verb === "uninstall" && Format.uninstallCopyFailed(job.error))
-                    uninstallCopyFailed(job.game)
-                const text = Format.jobEnded(job, appBackend.gameName(job.game))
-                if (text !== "")
-                    notify(text, job.state === "done" ? "download_done" : "info")
-            }
+            if (jobActive(job) || before === job.state)
+                continue
+            // Over now: seen on its way before, or ended unseen (the first listing of this run:
+            // it ended while the window was closed). A job the player stopped is seen at once.
+            const watched = before !== undefined && jobActive({ state: before })
+            if (!watched && before !== undefined)
+                continue
+            if (job.state === "failed" && job.verb === "uninstall" && Format.uninstallCopyFailed(job.error))
+                uninstallCopyFailed(job.game)
+            if (job.state === "done" || job.state === "failed")
+                unseen[job.job] = job.state
+            if (watched || job.state !== "cancelled")
+                ended.push({ job: job, watched: watched })
+        }
+        // Gone from the daemon's list: nothing left to see.
+        for (const id of Object.keys(unseen)) {
+            if (seen[id] === undefined)
+                delete unseen[id]
         }
         jobsSeen = seen
         jobsPressed = pressed
+        jobsUnseen = unseen
+        jobsTick += 1
+        // Done while its page is open: seen there.
+        for (const e of ended) {
+            if (e.job.state === "done" && detailOpen && selected && selected.gameId === e.job.game)
+                markSeen([e.job.job])
+        }
+        if (ended.length === 0)
+            return
+        const unwatched = ended.filter(e => !e.watched).map(e => e.job)
+        const watchedNow = ended.filter(e => e.watched).map(e => e.job)
+        // The window is away (or this is the first listing): told when it comes back.
+        if (!present || unwatched.length > 0) {
+            jobsAway = jobsAway.concat((present ? unwatched : ended.map(e => e.job)).map(j => j.job))
+            if (present)
+                Qt.callLater(tellAway)
+            if (!present)
+                return
+        }
+        if (watchedNow.length > 0)
+            tellEnded(watchedNow, false)
+    }
+    // The window came back: what ended meanwhile, in one snackbar.
+    onPresentChanged: if (present) Qt.callLater(tellAway)
+    function tellAway() {
+        if (!present || jobsAway.length === 0)
+            return
+        const ids = jobsAway
+        jobsAway = []
+        const jobs = installJobs.filter(j => ids.indexOf(j.job) >= 0 && jobsCleared[j.job] !== true
+                                             && (jobsUnseen[j.job] !== undefined || j.state === "cancelled"))
+        if (jobs.length > 0)
+            tellEnded(jobs, true)
+    }
+    // Ends told in the snackbar (install UI plan, 3.10): one end in its own words with the one
+    // action that helps (done: Play, and it hides by itself; a failure stays until it is
+    // answered or closed); several at once in one summary with "Show me" (the pane).
+    function tellEnded(jobs, away) {
+        const counted = jobs.filter(j => j.state === "done" || j.state === "failed")
+        if (jobs.length === 1 || counted.length === 1) {
+            const job = counted.length === 1 ? counted[0] : jobs[0]
+            const name = appBackend.gameName(job.game)
+            const text = Format.jobEnded(job, name)
+            if (text === "")
+                return
+            if (job.state === "failed")
+                tell(text, "info", failActionLabel(job), () => app.retryJob(job), true, [])
+            else if (job.state === "done" && job.verb !== "uninstall")
+                tell(text, "download_done", qsTrId("game.play"), () => app.play({ gameId: job.game, name: name }),
+                     false, [job.job])
+            else
+                tell(text, job.state === "done" ? "download_done" : "info", "", null, false, job.state === "done" ? [job.job] : [])
+            return
+        }
+        const done = counted.filter(j => j.state === "done")
+        const failed = counted.length - done.length
+        let text
+        if (away)
+            text = failed === 0
+                   //% "While you were away: %1 done"
+                   ? qsTrId("downloads.away_done").arg(done.length)
+                   : done.length === 0
+                     //% "While you were away: %1 didn't work"
+                     ? qsTrId("downloads.away_failed").arg(failed)
+                     //% "While you were away: %1 done, %2 didn't work"
+                     : qsTrId("downloads.away_both").arg(done.length).arg(failed)
+        else
+            text = failed === 0
+                   //% "%1 done"
+                   ? qsTrId("downloads.batch_done").arg(done.length)
+                   : done.length === 0
+                     //% "%1 didn't work"
+                     ? qsTrId("downloads.batch_failed").arg(failed)
+                     //% "%1 done, %2 didn't work"
+                     : qsTrId("downloads.batch_both").arg(done.length).arg(failed)
+        //% "Show me"
+        tell(text, failed > 0 ? "info" : "download_done", qsTrId("downloads.show"), () => app.openDownloads(),
+             failed > 0, done.map(j => j.job))
+    }
+    // Done ends seen: off the rail. Failures stay until Try again or Dismiss.
+    function markSeen(ids) {
+        if (!ids || ids.length === 0)
+            return
+        const now = Object.assign({}, jobsUnseen)
+        let changed = false
+        for (const id of ids) {
+            if (now[id] === "done") {
+                delete now[id]
+                changed = true
+            }
+        }
+        if (changed)
+            jobsUnseen = now
+    }
+    function markGameSeen(gameId) {
+        markSeen(Object.keys(jobsUnseen).filter(id => installJobs.some(j => j.job === id && j.game === gameId)))
+    }
+    Connections {
+        target: app
+        function onDetailOpenChanged() {
+            if (app.detailOpen && app.selected)
+                app.markGameSeen(app.selected.gameId)
+        }
+    }
+    // A job the player took off the pane (Dismiss, Try again, Clear finished): its failure no
+    // longer stays on the card or the game page either.
+    function jobDismissed(job) {
+        return job !== null && job !== undefined && jobsCleared[job.job] === true
+    }
+    // A job off the pane (and off the rail): Dismiss, Try again.
+    function dismissJob(id) {
+        const unseen = Object.assign({}, jobsUnseen)
+        delete unseen[id]
+        jobsUnseen = unseen
+        const cleared = Object.assign({}, jobsCleared)
+        cleared[id] = true
+        jobsCleared = cleared
+    }
+    // "Clear finished": the done and stopped ones; a failure waits for its answer.
+    function clearFinished() {
+        const cleared = Object.assign({}, jobsCleared)
+        const unseen = Object.assign({}, jobsUnseen)
+        for (const j of endedJobs) {
+            if (j.state !== "failed") {
+                cleared[j.job] = true
+                delete unseen[j.job]
+            }
+        }
+        jobsCleared = cleared
+        jobsUnseen = unseen
+    }
+    // What helps a job that didn't work (install UI plan, 3.10): "sign_in" (the settings, where
+    // the Epic accounts are), "turn_on" (downloads from stores were off: on, then again),
+    // "open" (a deletion asks first: its page) or "retry".
+    function failAction(job) {
+        if (!job)
+            return "retry"
+        if (job.error === "install.signed_out" || job.error === "install.not_owned")
+            return "sign_in"
+        if (job.error === "install.network_off")
+            return "turn_on"
+        return job.verb === "uninstall" ? "open" : "retry"
+    }
+    function failActionLabel(job) {
+        switch (failAction(job)) {
+        //% "Sign in again"
+        case "sign_in": return qsTrId("downloads.sign_in_again")
+        //% "Turn on"
+        case "turn_on": return qsTrId("downloads.turn_on")
+        //% "Open the game's page"
+        case "open": return qsTrId("downloads.open_game")
+        }
+        //% "Try again"
+        return qsTrId("downloads.retry")
+    }
+    function retryJob(job) {
+        if (!job)
+            return
+        const action = failAction(job)
+        if (action === "sign_in") {
+            openSettings()
+            return
+        }
+        if (action === "open") {
+            openGameById(job.game)
+            return
+        }
+        dismissJob(job.job)
+        if (action === "turn_on")
+            prefs.set("trailers.download", true)
+        const game = { gameId: job.game, name: appBackend.gameName(job.game) }
+        if (job.verb === "repair")
+            repair(game)
+        else if (job.verb === "update")
+            appBackend.installAct("update", job.game, "required")
+        else
+            install(game)
+    }
+    // "Pause all", "Resume all" (the pane's head): each job asked on its own.
+    function pauseAll() {
+        for (const j of activeJobs) {
+            if ((j.state === "queued" || j.state === "running" || j.state === "held") && j.going !== true)
+                controlJob("pause", j)
+        }
+    }
+    function resumeAll() {
+        for (const j of activeJobs) {
+            if (j.state === "paused")
+                controlJob("resume", j)
+        }
+    }
+    // The downloads pane: the rail's Downloads, Ctrl+J, Play of a game with a job on its way.
+    // Opened, every done end is seen.
+    function openDownloads() {
+        if (downloads.open)
+            return
+        downloads.returnFocus = null
+        downloads.open = true
+        markSeen(Object.keys(jobsUnseen))
+    }
+    function closeDownloads() {
+        downloads.open = false
+    }
+    function toggleDownloads() {
+        if (downloads.open)
+            closeDownloads()
+        else
+            openDownloads()
+    }
+    // A game's page from anywhere (a row of the pane): the library, its card brought into view,
+    // the page grown out of it. A narrow window's pane over the content goes first.
+    function openGameById(id) {
+        if (id === "")
+            return
+        if (downloads.modal)
+            closeDownloads()
+        closeSettings()
+        if (rail.current !== 0)
+            goTo(0)
+        if (detailOpen && selected && selected.gameId === id)
+            return
+        if (detailOpen)
+            closeDetail()
+        const row = appBackend.indexOf(id)
+        if (row < 0)
+            return
+        if (!cardOf(id))
+            grid.positionViewAtIndex(row, GridView.Contain)
+        const card = cardOf(id)
+        if (card)
+            openDetail(card)
     }
 
     // Why a game that is not installed has no Download (protocol 1.14), as the library's row
@@ -1039,7 +1329,22 @@ Window {
             appBackend.openFolder(game.gameId)
     }
     function notify(text, icon) {
-        snackbar.show(text, icon)
+        tell(text, icon, "", null, false, [])
+    }
+    // The snackbar with its one action (`action` runs when it is pressed), staying until it is
+    // answered or closed when `sticky`; `seen`: done jobs it tells of, seen once it goes.
+    property var snackAction: null
+    property var snackSeen: []
+    function tell(text, icon, actionLabel, action, sticky, seen) {
+        snackGone()
+        snackAction = action
+        snackSeen = seen || []
+        snackbar.show(text, icon, actionLabel, sticky)
+    }
+    function snackGone() {
+        const seen = snackSeen
+        snackSeen = []
+        markSeen(seen)
     }
     // The game page's loading pill, pressed: trailers off everywhere (back on in Settings).
     function turnTrailersOff() {
@@ -1121,6 +1426,9 @@ Window {
             // closing it cancels a sign-in on its way, and the settings stay.
             else if (epicAccounts.open)
                 epicAccounts.close()
+            // The downloads pane (its own Esc when it has the focus).
+            else if (downloads.open)
+                app.closeDownloads()
             // The settings over the screen first: what they came over stays.
             else if (app.settingsOpen) {
                 if (!app.settingsPage.dismiss())
@@ -1138,6 +1446,11 @@ Window {
     Shortcut {
         sequence: "Ctrl+T"
         onActivated: app.toggleTheme()
+    }
+    // The downloads pane from anywhere (install UI plan, 3.5), and closed again.
+    Shortcut {
+        sequence: "Ctrl+J"
+        onActivated: app.toggleDownloads()
     }
 
     // ================================================================ layout
@@ -1214,6 +1527,25 @@ Window {
             //% "Settings"
             settingsTip: qsTrId("nav.settings")
             settingsOpen: app.settingsOpen
+            // Downloads (install UI plan, 3.5): while a job is on its way or an end is not seen.
+            jobsShown: app.activeJobs.length > 0 || app.unseenDone > 0 || app.unseenFailed > 0
+            jobsCount: app.activeJobs.length
+            jobsProgress: app.jobsProgress
+            jobsTick: app.jobsTick
+            jobsFailed: app.unseenFailed
+            jobsDone: app.unseenDone > 0
+            jobsWaiting: app.activeJobs.length > 0 && app.activeJobs.every(j => j.state !== "running")
+            //% "Downloads"
+            jobsTitle: qsTrId("downloads.title")
+            // A failure not seen yet speaks first (the ring still shows how far the rest is).
+            jobsLabel: app.unseenFailed > 0 ? qsTrId("install.state.failed")
+                       : app.activeJobs.length > 0 ? app.jobsSummary
+                       //% "Done"
+                       : qsTrId("downloads.finished")
+            //% "Downloads: %1"
+            jobsTip: qsTrId("downloads.tip").arg(app.activeJobs.length > 0 && app.unseenFailed > 0
+                                                 ? app.jobsSummary + " · " + jobsLabel : jobsLabel)
+            onJobsClicked: app.toggleDownloads()
             onNavigate: index => {
                 if (index === rail.settingsIndex) {
                     // The settings button again: back where you were.
@@ -1250,15 +1582,18 @@ Window {
             role: "surface"
             x: rail.width
             y: 12
-            width: app.width - rail.width - 12
+            // Narrower beside the downloads pane while it pushes (it follows its slide).
+            width: app.width - rail.width - 12 - downloads.pushWidth
             height: app.height - 24
             radius: Theme.cornerExtraLarge
             clip: true
 
-            // The width the pane has once the rail is still. The library lays its cards out for
-            // it, so the rail growing or shrinking reflows the grid once, at its start, and the
-            // spring's last fractions of a pixel cannot flip the column count at the end.
+            // The width the pane has once the rail (and the downloads pane) are still. The
+            // library lays its cards out for it, so the rail growing or shrinking reflows the
+            // grid once, at its start, and the spring's last fractions of a pixel cannot flip
+            // the column count at the end.
             readonly property real restWidth: app.width - (rail.expanded ? rail.expandedWidth : rail.collapsedWidth) - 12
+                                              - (downloads.open && downloads.pushes ? downloads.paneWidth + Theme.paneSpacer : 0)
             // The side margin of every page (Theme.paneMargin; the pages' own layouts come from
             // the kit's PaneLayout).
             readonly property real side: Theme.paneMargin
@@ -1273,7 +1608,7 @@ Window {
                 layoutWidth: pane.restWidth
                 bottomInset: app.snackbarRoom
                 findHint: findShortcut.nativeText
-                trailingInset: windowControls.visible ? windowControls.width + 16 : 0
+                trailingInset: app.chromeInset
                 // While a game page grows over it, the library steps back towards the pressed
                 // cover, dims and blurs (Game.qml's `recede`; nothing with less motion). The
                 // blur is a layer only during that motion: at rest, or covered, there is none.
@@ -1334,7 +1669,7 @@ Window {
                 shell: app
                 backend: appBackend
                 side: pane.side
-                trailingInset: windowControls.visible ? windowControls.width + 16 : 0
+                trailingInset: app.chromeInset
                 bottomInset: app.snackbarRoom
                 // Alive under the settings too: they come over it, it stays as it was.
                 active: rail.current === 1
@@ -1361,7 +1696,7 @@ Window {
                 backend: appBackend
                 onClosed: app.flyingId = ""
                 // Its top bar's Play keeps clear of the window's buttons.
-                trailingInset: windowControls.visible ? windowControls.width + 16 : 0
+                trailingInset: app.chromeInset
                 bottomInset: app.snackbarRoom
                 // The library's destination: a page left open there while another one is shown
                 // fades with the library and takes no input; it comes back as it was. It stays
@@ -1482,7 +1817,7 @@ Window {
                         prefs: prefs
                         side: pane.side
                         findHint: findShortcut.nativeText
-                        trailingInset: windowControls.visible ? windowControls.width + 16 : 0
+                        trailingInset: app.chromeInset
                         bottomInset: app.snackbarRoom
                     }
                 }
@@ -1501,30 +1836,51 @@ Window {
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: Theme.space300
                 z: 60
+                // Its one action (Play, Try again, Show me) and the close of one that stays
+                // (app.tell); the done jobs it told of are seen once it goes.
+                //% "Close"
+                closeTip: qsTrId("launch.close")
+                onActionTriggered: {
+                    const action = app.snackAction
+                    app.snackAction = null
+                    if (action)
+                        action()
+                }
+                onShownChanged: if (!shown) app.snackGone()
             }
-            // Asobia's own downloads on their way: a button at the bottom trailing corner and
-            // the list it opens (parts/Downloads.qml).
-            Downloads {
-                id: downloads
-                anchors.right: parent.right
-                anchors.rightMargin: pane.side
-                anchors.bottom: parent.bottom
-                anchors.bottomMargin: Theme.space300
-                z: 61
-                shell: app
-                jobs: app.activeJobs
-            }
-            // The room at the pages' bottom: for the snackbar, and for the downloads button at
-            // the other corner (it would lie over a row's trailing actions, "Put back" of a copy,
-            // and over the last row of cards).
+            // The room at the pages' bottom for the snackbar.
             Spring {
                 id: snackRoom
                 motion: "spatialDefault"
                 epsilon: 0.5
-                target: Math.max(snackbar.shown ? snackbar.height + 2 * Theme.space300 : 0,
-                                 downloads.shown ? downloads.button.height + 2 * Theme.space300 : 0)
+                target: snackbar.shown ? snackbar.height + 2 * Theme.space300 : 0
                 onTargetChanged: if (Theme.reducedMotion) snap()
             }
+        }
+
+        // The downloads pane (parts/Downloads.qml, kit SidePane): beside the content pane on a
+        // wide window (the content gives it room), over it with a scrim on a narrow one. It has
+        // the window but the rail: inside the window's frame while it pushes, to the edges over
+        // the content. Above the rail and the pane, below the dialogs and the window buttons.
+        Downloads {
+            id: downloads
+            x: rail.width
+            y: 0
+            z: 3
+            width: app.width - rail.width
+            height: app.height
+            windowWidth: app.width
+            inset: pane.y
+            scrimLeading: rail.width
+            shell: app
+            backend: appBackend
+            jobs: app.activeJobs
+            ended: app.endedJobs
+            tick: app.jobsTick
+            // The window buttons over its top trailing corner.
+            trailingInset: windowControls.visible
+                           ? Math.max(0, downloads.x + downloads.width - downloads.frame - windowControls.x + Theme.space100) : 0
+            onDismissed: app.closeDownloads()
         }
 
         // The screenshot viewer, over the whole window but the window buttons and the sheets.
@@ -1537,7 +1893,7 @@ Window {
             // Its top row stands on the window buttons' line, mirrored on the left.
             chromeTop: windowControls.y
             // (Worked out as WindowControls stands, not read from it: hidden, it has no width.)
-            chromeInset: app.width - (pane.x + pane.width) + (pane.side - 8)
+            chromeInset: app.width - (pane.x + pane.width + downloads.pushWidth) + (pane.side - 8)
 
             // The trailers' sound, the same for every trailer and kept from one run to the
             // next: the daemon keeps it (`trailers.volume` in percent, `trailers.muted`). What
@@ -1668,7 +2024,8 @@ Window {
             visible: frame.custom
             window: app
             frame: frame
-            x: pane.x + pane.width - (pane.side - 8) - width
+            // In the window's corner: over the downloads pane while it pushes the content.
+            x: pane.x + pane.width + downloads.pushWidth - (pane.side - 8) - width
             y: pane.y + 24
             z: 70
             // They fade with the viewer's chrome over a playing trailer (parts/MediaViewer.qml).

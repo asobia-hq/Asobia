@@ -1951,12 +1951,12 @@
             <translation>%1/s</translation>
         </message>
         <message id="install.cancelled_uninstall">
-            <source>I didn't delete “%1”: it stays on the disk.</source>
-            <translation>Ich habe „%1“ nicht gelöscht: Es bleibt auf der Festplatte.</translation>
+            <source>I won&apos;t delete “%1”, it stays on the disk.</source>
+            <translation>Ich lösche „%1“ nicht, es bleibt auf der Festplatte.</translation>
         </message>
         <message id="install.cancelled">
-            <source>I stopped “%1”. What's downloaded stays for next time.</source>
-            <translation>Ich habe „%1“ angehalten. Was schon geladen ist, bleibt fürs nächste Mal.</translation>
+            <source>I&apos;ve stopped “%1”. I&apos;ll keep what&apos;s downloaded for next time.</source>
+            <translation>Ich lade „%1“ nicht weiter. Was schon geladen ist, behalte ich fürs nächste Mal.</translation>
         </message>
         <message id="install.done.update">
             <source>“%1” is up to date.</source>
@@ -1971,8 +1971,8 @@
             <translation>„%1“ ist von der Festplatte gelöscht.</translation>
         </message>
         <message id="install.done.install">
-            <source>“%1” is downloaded. Have fun!</source>
-            <translation>„%1“ ist heruntergeladen. Viel Spaß!</translation>
+            <source>“%1” is ready. Have fun!</source>
+            <translation>„%1“ ist bereit. Viel Spaß!</translation>
         </message>
         <message id="install.error.no_space">
             <source>There isn't enough room on the disk for “%1”.</source>
@@ -2057,10 +2057,6 @@
         <message id="game.uninstall_confirm.delete">
             <source>Delete</source>
             <translation>Löschen</translation>
-        </message>
-        <message id="downloads.count">
-            <source>Downloads · %1</source>
-            <translation>Downloads · %1</translation>
         </message>
         <message id="downloads.title">
             <source>Downloads</source>
@@ -2413,6 +2409,106 @@
         <message id="game.pill.open_downloads">
             <source>Open downloads. “%1”: %2</source>
             <translation>Downloads öffnen. „%1“: %2</translation>
+        </message>
+        <message id="downloads.empty_title">
+            <source>Nothing downloading</source>
+            <translation>Ich lade gerade nichts herunter</translation>
+        </message>
+        <message id="downloads.empty_body">
+            <source>Peek at the library: some of your games aren&apos;t on disk yet.</source>
+            <translation>Schau in die Bibliothek: Einige deiner Spiele sind noch nicht auf der Festplatte.</translation>
+        </message>
+        <message id="downloads.pause_all">
+            <source>Pause all</source>
+            <translation>Alle pausieren</translation>
+        </message>
+        <message id="downloads.resume_all">
+            <source>Resume all</source>
+            <translation>Alle fortsetzen</translation>
+        </message>
+        <message id="downloads.resume_one">
+            <source>Resume</source>
+            <translation>Fortsetzen</translation>
+        </message>
+        <message id="downloads.finished">
+            <source>Done</source>
+            <translation>Fertig</translation>
+        </message>
+        <message id="downloads.clear_finished">
+            <source>Clear finished</source>
+            <translation>Fertige entfernen</translation>
+        </message>
+        <message id="downloads.dismiss">
+            <source>Dismiss</source>
+            <translation>Ausblenden</translation>
+        </message>
+        <message id="downloads.open_game">
+            <source>Open the game&apos;s page</source>
+            <translation>Spielseite öffnen</translation>
+        </message>
+        <message id="downloads.more">
+            <source>More: “%1”</source>
+            <translation>Mehr: „%1“</translation>
+        </message>
+        <message id="downloads.row.installed">
+            <source>On disk</source>
+            <translation>Auf der Festplatte</translation>
+        </message>
+        <message id="downloads.row.updated">
+            <source>Updated</source>
+            <translation>Aktualisiert</translation>
+        </message>
+        <message id="downloads.row.checked">
+            <source>Files in order</source>
+            <translation>Dateien in Ordnung</translation>
+        </message>
+        <message id="downloads.row.removed">
+            <source>Off the disk</source>
+            <translation>Nicht mehr auf der Festplatte</translation>
+        </message>
+        <message id="downloads.row.stopped">
+            <source>Stopped</source>
+            <translation>Angehalten</translation>
+        </message>
+        <message id="downloads.sign_in_again">
+            <source>Sign in again</source>
+            <translation>Erneut anmelden</translation>
+        </message>
+        <message id="downloads.turn_on">
+            <source>Turn on</source>
+            <translation>Einschalten</translation>
+        </message>
+        <message id="downloads.show">
+            <source>Show me</source>
+            <translation>Zeigen</translation>
+        </message>
+        <message id="downloads.away_both">
+            <source>While you were away: %1 done, %2 didn&apos;t work</source>
+            <translation>Während du weg warst: fertig %1, nicht geklappt %2</translation>
+        </message>
+        <message id="downloads.away_done">
+            <source>While you were away: %1 done</source>
+            <translation>Während du weg warst: fertig %1</translation>
+        </message>
+        <message id="downloads.away_failed">
+            <source>While you were away: %1 didn&apos;t work</source>
+            <translation>Während du weg warst: nicht geklappt %1</translation>
+        </message>
+        <message id="downloads.batch_both">
+            <source>%1 done, %2 didn&apos;t work</source>
+            <translation>Fertig %1, nicht geklappt %2</translation>
+        </message>
+        <message id="downloads.batch_done">
+            <source>%1 done</source>
+            <translation>Fertig %1</translation>
+        </message>
+        <message id="downloads.batch_failed">
+            <source>%1 didn&apos;t work</source>
+            <translation>Nicht geklappt %1</translation>
+        </message>
+        <message id="downloads.tip">
+            <source>Downloads: %1</source>
+            <translation>Downloads: %1</translation>
         </message>
     </context>
 </TS>

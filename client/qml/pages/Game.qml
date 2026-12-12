@@ -153,6 +153,7 @@ FocusScope {
     }
     readonly property bool jobFailed: job === null && lastJob !== null && lastJob.state === "failed"
                                       && (lastJob.verb === "install" || lastJob.verb === "repair")
+                                      && !shell.jobDismissed(lastJob)
     // The pill's mode (kit PlayPill): "job", "failed", "connect" (an Epic game before Epic is
     // signed in), "download" or "play".
     readonly property string pillMode: job !== null ? "job"
@@ -197,13 +198,10 @@ FocusScope {
     function pillPressed() {
         switch (pillMode) {
         case "job":
-            shell.downloads.openList(Theme.keyboard)
+            shell.openDownloads()
             break
         case "failed":
-            if (lastJob.verb === "repair")
-                shell.repair(game)
-            else
-                shell.install(game)
+            shell.retryJob(lastJob)
             break
         case "connect":
             shell.openSettings()
