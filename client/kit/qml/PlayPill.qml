@@ -48,6 +48,11 @@ Item {
     // under light ink, light under the light island's dark ink).
     property color artSurface: Theme.artSurfaceFor(contentArt)
     property bool frozen: false
+    // The icon of "play": `play_arrow`, or what the game does now (the owner's: starting,
+    // playing, saving a copy).
+    property string playIcon: "play_arrow"
+    // Never narrower than this (a smaller copy, as the top bar's, takes the label's width).
+    property real minWidth: Theme.playPillMinWidth
     readonly property bool hovered: hover.hovered
     readonly property bool pressed: tap.pressed
     readonly property bool guarded: guard.running
@@ -65,12 +70,12 @@ Item {
     readonly property string icon: mode === "download" ? "download"
                                  : mode === "connect" ? "link"
                                  : mode === "failed" ? "refresh"
-                                 : mode === "play" ? "play_arrow" : ""
+                                 : mode === "play" ? playIcon : ""
     readonly property real leading: Theme.space300
     readonly property real trailing: Theme.space300
     readonly property real iconSize: Theme.iconMedium
     readonly property real iconRoom: icon !== "" ? iconSize + Theme.space100 : 0
-    readonly property real needed: Math.min(Theme.playPillMaxWidth, Math.max(Theme.playPillMinWidth,
+    readonly property real needed: Math.min(Theme.playPillMaxWidth, Math.max(pill.minWidth,
                                             Math.ceil(leading + iconRoom + measure.implicitWidth + trailing)))
     // The room the label has at the width the pill is heading to (the drawn copies elide to it).
     readonly property real labelRoom: Math.max(0, needed - leading - iconRoom - trailing)

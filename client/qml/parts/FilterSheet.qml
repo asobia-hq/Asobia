@@ -53,7 +53,7 @@ ModalDialog {
             //% "State"
             title: qsTrId("filters.state"),
             options: [
-                //% "Installed"
+                //% "On disk"
                 { key: "installed", label: qsTrId("filters.installed"), icon: "download_done" },
                 //% "Show hidden"
                 { key: "hidden", label: qsTrId("filters.show_hidden"), icon: "" }

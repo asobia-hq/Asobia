@@ -503,8 +503,8 @@
             <translation>상태</translation>
         </message>
         <message id="filters.installed">
-            <source>Installed</source>
-            <translation>설치됨</translation>
+            <source>On disk</source>
+            <translation>디스크에 있음</translation>
         </message>
         <message id="filters.show_hidden">
             <source>Show hidden</source>
@@ -1892,18 +1892,6 @@
             <source>%1%</source>
             <translation>%1%</translation>
         </message>
-        <message id="install.left_moment">
-            <source>less than a minute left</source>
-            <translation>1분도 안 남았어요</translation>
-        </message>
-        <message id="install.left">
-            <source>%1 left</source>
-            <translation>%1 남음</translation>
-        </message>
-        <message id="install.state.queued">
-            <source>In the queue</source>
-            <translation>대기 중</translation>
-        </message>
         <message id="install.state.paused">
             <source>Paused</source>
             <translation>일시정지됨</translation>
@@ -2013,7 +2001,7 @@
             <translation>일시정지</translation>
         </message>
         <message id="downloads.resume">
-            <source>Go on</source>
+            <source>Resume</source>
             <translation>계속</translation>
         </message>
         <message id="downloads.cancel">
@@ -2355,6 +2343,54 @@
         <message id="game.menu.wait_for_job">
             <source>Wait until I&apos;m done with this game first</source>
             <translation>이 게임 작업이 끝날 때까지 기다려 주세요</translation>
+        </message>
+        <message id="install.almost_done">
+            <source>almost done</source>
+            <translation>거의 다 됐어요</translation>
+        </message>
+        <message id="install.about">
+            <source>about %1</source>
+            <translation>약 %1</translation>
+        </message>
+        <message id="card.not_on_disk_size">
+            <source>Not on disk · %1</source>
+            <translation>디스크에 없음 · %1</translation>
+        </message>
+        <message id="card.not_on_disk">
+            <source>Not on disk</source>
+            <translation>디스크에 없음</translation>
+        </message>
+        <message id="game.more">
+            <source>More</source>
+            <translation>더 보기</translation>
+        </message>
+        <message id="card.pause_named">
+            <source>Pause: “%1”</source>
+            <translation>일시정지: “%1”</translation>
+        </message>
+        <message id="card.resume_named">
+            <source>Resume: “%1”</source>
+            <translation>다시 시작: “%1”</translation>
+        </message>
+        <message id="card.retry_named">
+            <source>Try again: “%1”</source>
+            <translation>다시 시도: “%1”</translation>
+        </message>
+        <message id="launch.downloads_pause">
+            <source>I&apos;ll pause downloads while you play</source>
+            <translation>플레이하는 동안 다운로드를 잠시 멈출게요</translation>
+        </message>
+        <message id="game.uninstall_confirm.frees">
+            <source>This frees %1. I&apos;ll delete the files for good, not to the bin.</source>
+            <translation>%1이 확보돼요. 파일은 휴지통이 아니라 완전히 삭제할게요.</translation>
+        </message>
+        <message id="game.uninstall_confirm.for_good">
+            <source>I&apos;ll delete the files for good, not to the bin.</source>
+            <translation>파일은 휴지통이 아니라 완전히 삭제할게요.</translation>
+        </message>
+        <message id="game.pill.open_downloads">
+            <source>Open downloads. “%1”: %2</source>
+            <translation>다운로드 열기. “%1”: %2</translation>
         </message>
     </context>
 </TS>

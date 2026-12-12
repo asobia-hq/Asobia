@@ -192,14 +192,30 @@ ModalDialog {
         Accessible.role: Accessible.StaticText
         Accessible.name: text
     }
+    // Asobia's own downloads pause while a game runs (the daemon holds them): said here, where
+    // the launch is asked about, rather than in a dialog of its own.
+    readonly property bool downloading: shell.activeJobs.some(j => j.state === "running" || j.state === "queued")
+    M3Text {
+        id: pauseNote
+        width: parent ? parent.width : 0
+        visible: sheet.mode !== "error" && sheet.downloading
+        topPadding: Theme.space150
+        role: "bodyMedium"
+        color: Theme.contentSurfaceVariant
+        wrapMode: Text.Wrap
+        //% "I'll pause downloads while you play"
+        text: qsTrId("launch.downloads_pause")
+        Accessible.role: Accessible.StaticText
+        Accessible.name: text
+    }
     Item {
         width: 1
-        height: 8
+        height: Theme.space100
     }
 
     footer: Item {
         width: parent ? parent.width : 0
-        height: 40
+        height: goButton.implicitHeight
         // The way to say the game has no saves: the flag goes to the daemon, and this and
         // every later launch starts without the question and without the copy (the card's
         // menu can take the words back). Only where the daemon hears it (protocol 1.6).
@@ -221,7 +237,7 @@ ModalDialog {
         Row {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 8
+            spacing: Theme.space100
             Button {
                 id: cancelButton
                 variant: "text"
@@ -254,4 +270,5 @@ ModalDialog {
     readonly property alias goButton: goButton
     readonly property alias cancelButton: cancelButton
     readonly property alias noSavesButton: noSavesButton
+    readonly property alias pauseNote: pauseNote
 }

@@ -206,6 +206,7 @@ Item {
     readonly property Item headerControls: cards.headerItem ? cards.headerItem.controls : null
     readonly property Item filtersButton: cards.headerItem ? cards.headerItem.filtersButton : null
     readonly property Item activeFilters: cards.headerItem ? cards.headerItem.activeFilters : null
+    readonly property Item onDiskChip: cards.headerItem ? cards.headerItem.onDiskChip : null
     // Add a game (parts/AddGame.qml): the system's file dialog for a program or a shortcut.
     readonly property Item addButton: cards.headerItem ? cards.headerItem.addButton : null
     readonly property alias noGamesState: noGames
@@ -381,6 +382,7 @@ Item {
             readonly property alias controls: controls
             readonly property alias filtersButton: filtersButton
             readonly property alias activeFilters: activeFilters
+            readonly property alias onDiskChip: onDiskChip
             readonly property alias addButton: addButton
             width: page.width - 2 * page.side
             height: controls.y + controls.height + 36
@@ -450,12 +452,31 @@ Item {
                                      : label
                     onClicked: page.shell.openFilters()
                 }
+                // "On disk": the games that are installed, one press away (the install UI's
+                // plan 3.3), off by default. It stands here always, on or off; the sheet has the
+                // same filter.
+                Item {
+                    width: onDiskChip.width
+                    height: filtersButton.height
+                    visible: !page.loadFailed
+                    FilterChip {
+                        id: onDiskChip
+                        anchors.verticalCenter: parent.verticalCenter
+                        selected: page.shell.filters.indexOf("installed") >= 0
+                        label: qsTrId("filters.installed")
+                        icon: "download_done"
+                        onToggled: page.shell.applyFilters(selected ? page.shell.filters.filter(k => k !== "installed")
+                                                                    : page.shell.filters.concat(["installed"]))
+                    }
+                }
                 // The filters in force, each a chip beside the button: they are seen without
                 // opening the sheet, and a click on one takes it off (a count on the button alone
-                // said which filters were on to nobody, the design review 06.12.2026).
+                // said which filters were on to nobody, the design review 06.12.2026). "On disk"
+                // has its own chip above.
                 Repeater {
                     id: activeFilters
-                    model: page.loadFailed ? [] : page.shell.filters.map(key => page.shell.filterSheet.option(key))
+                    model: page.loadFailed ? [] : page.shell.filters.filter(key => key !== "installed")
+                                                                    .map(key => page.shell.filterSheet.option(key))
                                                                     .filter(o => o !== null)
                     delegate: Item {
                         id: activeFilter

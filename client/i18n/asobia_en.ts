@@ -511,8 +511,8 @@
             <translation>State</translation>
         </message>
         <message id="filters.installed">
-            <source>Installed</source>
-            <translation>Installed</translation>
+            <source>On disk</source>
+            <translation>On disk</translation>
         </message>
         <message id="filters.show_hidden">
             <source>Show hidden</source>
@@ -1913,18 +1913,6 @@
             <source>%1%</source>
             <translation>%1%</translation>
         </message>
-        <message id="install.left_moment">
-            <source>less than a minute left</source>
-            <translation>less than a minute left</translation>
-        </message>
-        <message id="install.left">
-            <source>%1 left</source>
-            <translation>%1 left</translation>
-        </message>
-        <message id="install.state.queued">
-            <source>In the queue</source>
-            <translation>In the queue</translation>
-        </message>
         <message id="install.state.paused">
             <source>Paused</source>
             <translation>Paused</translation>
@@ -2034,8 +2022,8 @@
             <translation>Pause</translation>
         </message>
         <message id="downloads.resume">
-            <source>Go on</source>
-            <translation>Go on</translation>
+            <source>Resume</source>
+            <translation>Resume</translation>
         </message>
         <message id="downloads.cancel">
             <source>Cancel</source>
@@ -2380,6 +2368,54 @@
         <message id="game.menu.wait_for_job">
             <source>Wait until I&apos;m done with this game first</source>
             <translation>Wait until I&apos;m done with this game first</translation>
+        </message>
+        <message id="install.almost_done">
+            <source>almost done</source>
+            <translation>almost done</translation>
+        </message>
+        <message id="install.about">
+            <source>about %1</source>
+            <translation>about %1</translation>
+        </message>
+        <message id="card.not_on_disk_size">
+            <source>Not on disk · %1</source>
+            <translation>Not on disk · %1</translation>
+        </message>
+        <message id="card.not_on_disk">
+            <source>Not on disk</source>
+            <translation>Not on disk</translation>
+        </message>
+        <message id="game.more">
+            <source>More</source>
+            <translation>More</translation>
+        </message>
+        <message id="card.pause_named">
+            <source>Pause: “%1”</source>
+            <translation>Pause: “%1”</translation>
+        </message>
+        <message id="card.resume_named">
+            <source>Resume: “%1”</source>
+            <translation>Resume: “%1”</translation>
+        </message>
+        <message id="card.retry_named">
+            <source>Try again: “%1”</source>
+            <translation>Try again: “%1”</translation>
+        </message>
+        <message id="launch.downloads_pause">
+            <source>I&apos;ll pause downloads while you play</source>
+            <translation>I&apos;ll pause downloads while you play</translation>
+        </message>
+        <message id="game.uninstall_confirm.frees">
+            <source>This frees %1. I&apos;ll delete the files for good, not to the bin.</source>
+            <translation>This frees %1. I&apos;ll delete the files for good, not to the bin.</translation>
+        </message>
+        <message id="game.uninstall_confirm.for_good">
+            <source>I&apos;ll delete the files for good, not to the bin.</source>
+            <translation>I&apos;ll delete the files for good, not to the bin.</translation>
+        </message>
+        <message id="game.pill.open_downloads">
+            <source>Open downloads. “%1”: %2</source>
+            <translation>Open downloads. “%1”: %2</translation>
         </message>
     </context>
 </TS>

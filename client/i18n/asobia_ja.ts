@@ -503,8 +503,8 @@
             <translation>状態</translation>
         </message>
         <message id="filters.installed">
-            <source>Installed</source>
-            <translation>インストール済み</translation>
+            <source>On disk</source>
+            <translation>ディスク上</translation>
         </message>
         <message id="filters.show_hidden">
             <source>Show hidden</source>
@@ -1892,18 +1892,6 @@
             <source>%1%</source>
             <translation>%1%</translation>
         </message>
-        <message id="install.left_moment">
-            <source>less than a minute left</source>
-            <translation>残り1分未満</translation>
-        </message>
-        <message id="install.left">
-            <source>%1 left</source>
-            <translation>残り%1</translation>
-        </message>
-        <message id="install.state.queued">
-            <source>In the queue</source>
-            <translation>順番待ち</translation>
-        </message>
         <message id="install.state.paused">
             <source>Paused</source>
             <translation>一時停止中</translation>
@@ -2013,7 +2001,7 @@
             <translation>一時停止</translation>
         </message>
         <message id="downloads.resume">
-            <source>Go on</source>
+            <source>Resume</source>
             <translation>再開</translation>
         </message>
         <message id="downloads.cancel">
@@ -2355,6 +2343,54 @@
         <message id="game.menu.wait_for_job">
             <source>Wait until I&apos;m done with this game first</source>
             <translation>このゲームの作業が終わるまで待ってください</translation>
+        </message>
+        <message id="install.almost_done">
+            <source>almost done</source>
+            <translation>もうすぐ完了</translation>
+        </message>
+        <message id="install.about">
+            <source>about %1</source>
+            <translation>あと約 %1</translation>
+        </message>
+        <message id="card.not_on_disk_size">
+            <source>Not on disk · %1</source>
+            <translation>ディスクにない · %1</translation>
+        </message>
+        <message id="card.not_on_disk">
+            <source>Not on disk</source>
+            <translation>ディスクにない</translation>
+        </message>
+        <message id="game.more">
+            <source>More</source>
+            <translation>その他</translation>
+        </message>
+        <message id="card.pause_named">
+            <source>Pause: “%1”</source>
+            <translation>一時停止：「%1」</translation>
+        </message>
+        <message id="card.resume_named">
+            <source>Resume: “%1”</source>
+            <translation>再開：「%1」</translation>
+        </message>
+        <message id="card.retry_named">
+            <source>Try again: “%1”</source>
+            <translation>もう一度試す：「%1」</translation>
+        </message>
+        <message id="launch.downloads_pause">
+            <source>I&apos;ll pause downloads while you play</source>
+            <translation>プレイ中はダウンロードを一時停止するね</translation>
+        </message>
+        <message id="game.uninstall_confirm.frees">
+            <source>This frees %1. I&apos;ll delete the files for good, not to the bin.</source>
+            <translation>%1 空きます。ファイルはごみ箱に入れず、完全に削除するね。</translation>
+        </message>
+        <message id="game.uninstall_confirm.for_good">
+            <source>I&apos;ll delete the files for good, not to the bin.</source>
+            <translation>ファイルはごみ箱に入れず、完全に削除するね。</translation>
+        </message>
+        <message id="game.pill.open_downloads">
+            <source>Open downloads. “%1”: %2</source>
+            <translation>ダウンロードを開く。「%1」：%2</translation>
         </message>
     </context>
 </TS>

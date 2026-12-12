@@ -508,8 +508,8 @@
             <translation>Status</translation>
         </message>
         <message id="filters.installed">
-            <source>Installed</source>
-            <translation>Installiert</translation>
+            <source>On disk</source>
+            <translation>Auf der Festplatte</translation>
         </message>
         <message id="filters.show_hidden">
             <source>Show hidden</source>
@@ -1910,18 +1910,6 @@
             <source>%1%</source>
             <translation>%1 %</translation>
         </message>
-        <message id="install.left_moment">
-            <source>less than a minute left</source>
-            <translation>noch weniger als eine Minute</translation>
-        </message>
-        <message id="install.left">
-            <source>%1 left</source>
-            <translation>noch %1</translation>
-        </message>
-        <message id="install.state.queued">
-            <source>In the queue</source>
-            <translation>In der Warteschlange</translation>
-        </message>
         <message id="install.state.paused">
             <source>Paused</source>
             <translation>Pausiert</translation>
@@ -2031,7 +2019,7 @@
             <translation>Pausieren</translation>
         </message>
         <message id="downloads.resume">
-            <source>Go on</source>
+            <source>Resume</source>
             <translation>Weiter</translation>
         </message>
         <message id="downloads.cancel">
@@ -2377,6 +2365,54 @@
         <message id="game.menu.wait_for_job">
             <source>Wait until I&apos;m done with this game first</source>
             <translation>Warte erst, bis ich mit diesem Spiel fertig bin</translation>
+        </message>
+        <message id="install.almost_done">
+            <source>almost done</source>
+            <translation>fast fertig</translation>
+        </message>
+        <message id="install.about">
+            <source>about %1</source>
+            <translation>etwa %1</translation>
+        </message>
+        <message id="card.not_on_disk_size">
+            <source>Not on disk · %1</source>
+            <translation>Nicht auf der Festplatte · %1</translation>
+        </message>
+        <message id="card.not_on_disk">
+            <source>Not on disk</source>
+            <translation>Nicht auf der Festplatte</translation>
+        </message>
+        <message id="game.more">
+            <source>More</source>
+            <translation>Mehr</translation>
+        </message>
+        <message id="card.pause_named">
+            <source>Pause: “%1”</source>
+            <translation>Pausieren: „%1“</translation>
+        </message>
+        <message id="card.resume_named">
+            <source>Resume: “%1”</source>
+            <translation>Fortsetzen: „%1“</translation>
+        </message>
+        <message id="card.retry_named">
+            <source>Try again: “%1”</source>
+            <translation>Noch mal versuchen: „%1“</translation>
+        </message>
+        <message id="launch.downloads_pause">
+            <source>I&apos;ll pause downloads while you play</source>
+            <translation>Während du spielst, pausiere ich die Downloads</translation>
+        </message>
+        <message id="game.uninstall_confirm.frees">
+            <source>This frees %1. I&apos;ll delete the files for good, not to the bin.</source>
+            <translation>Das gibt %1 frei. Ich lösche die Dateien endgültig, nicht in den Papierkorb.</translation>
+        </message>
+        <message id="game.uninstall_confirm.for_good">
+            <source>I&apos;ll delete the files for good, not to the bin.</source>
+            <translation>Ich lösche die Dateien endgültig, nicht in den Papierkorb.</translation>
+        </message>
+        <message id="game.pill.open_downloads">
+            <source>Open downloads. “%1”: %2</source>
+            <translation>Downloads öffnen. „%1“: %2</translation>
         </message>
     </context>
 </TS>

@@ -169,6 +169,12 @@ Item {
         id: installKit
         smoke: smoke
     }
+    // ASOBIA_PROBE=installui: pictures of the window's own download surfaces (cards, the game
+    // page's PlayPill, menus, the deletion's question) in every state.
+    SmokeInstallUi {
+        id: installUi
+        smoke: smoke
+    }
     // ASOBIA_PROBE=covers: covers at every screen scale, on the GPU.
     SmokeCovers {
         id: coversProbe
@@ -1013,6 +1019,8 @@ Item {
             // ASOBIA_PROBE=jobs: the frames the download parts draw per state (SmokeInstallKit.qml).
             if (smoke.probe === "jobs")
                 installKit.jobsProbe()
+            if (smoke.probe === "installui")
+                installUi.pictures()
             if (smoke.probe === "marquee")
                 marqueeProbe.start()
             if (smoke.probe === "picker")
@@ -1231,23 +1239,25 @@ Item {
                 smoke.check("the Filters button counts the filters in force: badge " + smoke.page.filtersButton.badge,
                             smoke.page.filtersButton.badge === "1")
                 {
-                    // The filter in force stands beside the button as a chip; a click on it
-                    // takes the filter off.
+                    // "On disk" in force: its own chip beside the button is on (and no second
+                    // chip for it); a click on it takes the filter off.
                     const shown = smoke.page.activeFilters
-                    const item = shown && shown.count === 1 ? shown.itemAt(0) : null
-                    smoke.check("the filter in force is a chip beside the button ("
-                                + (item ? item.chip.label : "none") + ")",
-                                item !== null && item.chip.selected && item.chip.label === qsTrId("filters.installed"))
+                    const item = smoke.page.onDiskChip
+                    smoke.check("the On disk filter in force is its chip beside the button, on ("
+                                + (item ? item.label + ", " + item.selected : "none") + ")",
+                                item !== null && item.selected && item.label === qsTrId("filters.installed")
+                                && shown !== null && shown.count === 0)
                     if (item !== null)
-                        item.chip.toggled()
+                        item.toggled()
                     else
                         smoke.shell.resetFilters()
                 }
                 break
             case 7:
-                smoke.check("its chip took the filter off: all games again, no chip (" + b.count + " of " + b.total + ")",
+                smoke.check("its chip took the filter off: all games again, the chip off (" + b.count + " of " + b.total + ")",
                             b.count === b.total && smoke.shell.filters.length === 0
-                            && smoke.page.activeFilters !== null && smoke.page.activeFilters.count === 0)
+                            && smoke.page.activeFilters !== null && smoke.page.activeFilters.count === 0
+                            && smoke.page.onDiskChip !== null && !smoke.page.onDiskChip.selected)
                 smoke.shell.resetFilters()
                 smoke.shell.openDetail(grid.itemAtIndex(0))
                 break
