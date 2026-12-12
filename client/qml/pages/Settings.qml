@@ -542,12 +542,14 @@ Item {
                     {
                         // legendary is not in Asobia's package: it is downloaded only when an
                         // Epic account is added (docs/spec/legendary.md). Its version and its
-                        // source link are the daemon's, else the pinned ones.
+                        // source link at that version are the daemon's (it pins them); without a
+                        // daemon that tells, no version and the project's own page (nothing here
+                        // to keep in step with the pin by hand).
                         kind: "licence", icon: "download", licence: "GPL-3.0-or-later",
-                        title: "legendary " + ((page.epic.tool && page.epic.tool.version) || "0.21.1"),
+                        title: ["legendary", (page.epic.tool && page.epic.tool.version) || ""].filter(t => t !== "").join(" "),
                         //% "Downloads Epic games. A program of its own, downloaded only when you add an Epic account, never changed. Its source: %1"
                         supporting: qsTrId("settings.licence.legendary")
-                                    .arg((page.epic.tool && page.epic.tool.source) || "https://github.com/legendary-gl/legendary/tree/0.21.1"),
+                                    .arg((page.epic.tool && page.epic.tool.source) || "https://github.com/legendary-gl/legendary"),
                         keywords: "licence license legendary epic gpl лицензия"
                     }
                 ]

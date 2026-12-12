@@ -2638,5 +2638,21 @@
             <source>Take this filter off</source>
             <translation>移除此筛选</translation>
         </message>
+        <message id="card.downloads_off">
+            <source>Downloads are off</source>
+            <translation>下载已关闭</translation>
+        </message>
+        <message id="card.state_named">
+            <source>%1, “%2”</source>
+            <translation>%1，“%2”</translation>
+        </message>
+        <message id="downloads.action_named">
+            <source>%1: “%2”</source>
+            <translation>%1：“%2”</translation>
+        </message>
+        <message id="downloads.dismiss_named">
+            <source>Dismiss “%1”</source>
+            <translation>移除“%1”</translation>
+        </message>
     </context>
 </TS>

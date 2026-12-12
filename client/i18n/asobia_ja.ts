@@ -2638,5 +2638,21 @@
             <source>Take this filter off</source>
             <translation>このフィルターを外す</translation>
         </message>
+        <message id="card.downloads_off">
+            <source>Downloads are off</source>
+            <translation>ダウンロードはオフ</translation>
+        </message>
+        <message id="card.state_named">
+            <source>%1, “%2”</source>
+            <translation>%1、「%2」</translation>
+        </message>
+        <message id="downloads.action_named">
+            <source>%1: “%2”</source>
+            <translation>%1: 「%2」</translation>
+        </message>
+        <message id="downloads.dismiss_named">
+            <source>Dismiss “%1”</source>
+            <translation>「%1」を消す</translation>
+        </message>
     </context>
 </TS>

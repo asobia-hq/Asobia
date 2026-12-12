@@ -198,7 +198,7 @@ Item {
                     delegate: Surface {
                         id: row
                         required property var modelData
-                        readonly property var fix: Format.jobFix(modelData)
+                        readonly property var fix: Format.jobFix(modelData, true)
                         readonly property bool waits: modelData.state === "held" || Format.jobWaitsForFix(modelData)
                         // Narrow, Play stands under the words instead of beside them.
                         readonly property bool wide: width >= 900
@@ -262,6 +262,7 @@ Item {
                             mode: row.waits ? "job" : "failed"
                             waiting: row.waits
                             progress: Format.jobProgress(row.modelData)
+                            actionIcon: row.fix ? row.fix.icon : ""
                             label: row.waits ? Format.jobState(row.modelData) : (row.fix ? row.fix.label : "")
                         }
                     }

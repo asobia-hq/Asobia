@@ -574,6 +574,8 @@ QtObject {
     // ------------------------------------------------------------------ extra corners
     readonly property real cornerCardActive: 24        // a hovered or focused game card
     readonly property real cornerHairline: 2           // the scroll indicator
+    // M3's divider: a line this thick (a scrolling dialog's edges while its body scrolls).
+    readonly property real dividerThickness: 1
 
     // ------------------------------------------------------------------ timing (ms)
     // Waits and dwells, not motion: motion is always a Spring.
@@ -588,6 +590,9 @@ QtObject {
     readonly property int pillTapGuard: 400
     // One step of a fan of small covers appearing one after another (a wait, not motion).
     readonly property int staggerShort: 40
+    // After an Epic sign-in for a game, its Download waits for the library listed again (the
+    // daemon lists it after the sign-in's end) this long at most.
+    readonly property int signInListingWait: 8000
     readonly property int historyLitHold: 1400         // a day picked on the calendar stays lit in the list
     readonly property int mediaStagger: 35             // screenshot tiles unfolding one after another
     readonly property int viewerSwipeRest: 220         // a touchpad swipe in the viewer ends after this quiet

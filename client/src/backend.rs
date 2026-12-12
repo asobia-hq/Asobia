@@ -846,6 +846,17 @@ pub mod qobject {
         #[cxx_name = "keepLook"]
         fn keep_look(self: &Backend, look: &QString);
 
+        /// What the window did with the jobs that ended, kept from its last run
+        /// (`jobs_cache.rs`), as JSON: `{unseen, cleared, known}`.
+        #[qinvokable]
+        #[cxx_name = "keptJobs"]
+        fn kept_jobs(self: &Backend) -> QString;
+
+        /// Keeps that state for the next start of the window (JSON of the same shape).
+        #[qinvokable]
+        #[cxx_name = "keepJobs"]
+        fn keep_jobs(self: &Backend, state: &QString);
+
         /// The language the window started in ("en", "ru", "zh_CN", ... , "" for the system's).
         #[qinvokable]
         #[cxx_name = "startLanguage"]
@@ -1149,6 +1160,7 @@ use crate::daemon_link::{self, Link, LinkError, TrailerState};
 use crate::epic_link;
 use crate::hero_shade;
 use crate::install_link;
+use crate::jobs_cache;
 use crate::launch_link::{self, News};
 use crate::library_rows::{self, Filter, Row, SORT_BY_NAME};
 use crate::look_cache;
@@ -1233,6 +1245,9 @@ pub struct BackendRust {
     can_install: bool,
     can_queue: bool,
     can_plan: bool,
+    /// The last `installs.plan` asked: an older answer (a dialog closed and opened again, a
+    /// disk picked twice) is dropped.
+    plan_seq: u64,
     install_jobs: QString,
     can_epic: bool,
     epic_state: QString,
@@ -1337,6 +1352,7 @@ impl Default for BackendRust {
             can_install: false,
             can_queue: false,
             can_plan: false,
+            plan_seq: 0,
             install_jobs: QString::from("[]"),
             can_epic: false,
             epic_state: QString::from("{}"),
@@ -1572,6 +1588,16 @@ impl qobject::Backend {
     pub fn keep_look(&self, look: &QString) {
         if let Ok(Value::Object(look)) = serde_json::from_str::<Value>(&look.to_string()) {
             look_cache::write(&look);
+        }
+    }
+
+    pub fn kept_jobs(&self) -> QString {
+        QString::from(&jobs_cache::read().to_string())
+    }
+
+    pub fn keep_jobs(&self, state: &QString) {
+        if let Ok(state) = serde_json::from_str::<Value>(&state.to_string()) {
+            jobs_cache::write(&state);
         }
     }
 
@@ -2569,8 +2595,11 @@ impl qobject::Backend {
         }
     }
 
-    pub fn install_plan(self: Pin<&mut Self>, id: &QString, disk: &QString, pick_folder: bool) {
+    pub fn install_plan(mut self: Pin<&mut Self>, id: &QString, disk: &QString, pick_folder: bool) {
         let qid = id.clone();
+        let failed_id = qid.clone();
+        let seq = self.plan_seq.wrapping_add(1);
+        self.as_mut().rust_mut().plan_seq = seq;
         let (id, disk) = (id.to_string(), disk.to_string());
         let link = self
             .link
@@ -2592,16 +2621,21 @@ impl qobject::Backend {
                     crate::log(&format!("install plan failed: {kind}"));
                 }
                 let _ = qt.queue(move |this| {
-                    this.install_planned(qid, QString::from(&plan), QString::from(&kind));
+                    if this.plan_seq == seq {
+                        this.install_planned(qid, QString::from(&plan), QString::from(&kind));
+                    }
                 });
             });
         if spawned.is_err() {
             crate::log("install plan: the thread could not start");
+            // The dialog stops waiting and says so.
+            self.install_planned(failed_id, QString::default(), QString::from("rpc.internal"));
         }
     }
 
     pub fn install_start(self: Pin<&mut Self>, id: &QString, plan: &QString) {
         let qid = id.clone();
+        let failed_id = qid.clone();
         let (id, plan) = (id.to_string(), plan.to_string());
         let link = self
             .link
@@ -2628,6 +2662,7 @@ impl qobject::Backend {
             });
         if spawned.is_err() {
             crate::log("install start: the thread could not start");
+            self.install_finished(failed_id, QString::from("rpc.internal"), QString::default());
         }
     }
 

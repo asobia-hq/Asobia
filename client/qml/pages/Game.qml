@@ -151,9 +151,14 @@ FocusScope {
         }
         return last
     }
-    readonly property bool jobFailed: job === null && lastJob !== null && lastJob.state === "failed"
-                                      && (lastJob.verb === "install" || lastJob.verb === "repair")
-                                      && !shell.jobDismissed(lastJob) && shell.failActionLabel(lastJob) !== ""
+    // A download or a check of the files that did not work and was not dismissed: the card says
+    // "Didn't work" for it, and so does the line under the pill here (as the card).
+    readonly property bool jobFailedShown: job === null && lastJob !== null && lastJob.state === "failed"
+                                           && (lastJob.verb === "install" || lastJob.verb === "repair")
+                                           && !shell.jobDismissed(lastJob)
+    // ... with a fix: the pill offers it (a failure nothing fixes, such as a game no account
+    // owns, keeps the pill as it was and only says why).
+    readonly property bool jobFailed: jobFailedShown && shell.failActionLabel(lastJob) !== ""
     // The pill's mode (kit PlayPill): "job", "failed", "connect" (an Epic game before Epic is
     // signed in), "download" or "play".
     readonly property string pillMode: job !== null ? "job"
@@ -233,9 +238,12 @@ FocusScope {
     }
     // The line under the pill: the bytes, the speed and the time left; after a failure why.
     readonly property string jobNote: job !== null ? Format.jobDetail(job, etaSettled)
-                                        : jobFailed && Format.jobWaitsForFix(lastJob) ? Format.jobState(lastJob)
-                                        : jobFailed ? Format.installError(lastJob.error || "", game ? game.name : "")
+                                        : jobFailedShown && Format.jobWaitsForFix(lastJob)
+                                          ? [Format.jobState(lastJob), Format.jobDetail(lastJob)].filter(t => t !== "").join(" · ")
+                                        : jobFailedShown ? Format.installError(lastJob.error || "", game ? game.name : "")
                                         : ""
+    // The icon of the pill's fix (Format.jobFix): the drive, the folder, the sign-in, Try again.
+    readonly property string fixIcon: jobFailed ? ((shell.jobFixOf(lastJob) || { icon: "refresh" }).icon) : ""
     // What the daemon does with the game now ("idle", "launching", "running", "exiting"),
     // and its play time and last play as the latest session left them (the shell's news).
     readonly property string playState: game ? shell.playStateOf(game.gameId) : "idle"
@@ -1208,6 +1216,7 @@ FocusScope {
                                 // A failure that only waits for the player (the games' switch off,
                                 // the disk full midway) offers its fix as a plain filled pill.
                                 mode: detail.pillMode === "fix" ? "download" : detail.pillMode
+                                actionIcon: detail.fixIcon
                                 label: detail.pillLabel
                                 playIcon: Format.playIcon(detail.playState, true)
                                 progress: Format.jobProgress(detail.job)
@@ -1226,6 +1235,9 @@ FocusScope {
                                                         : jobNoteText.visible ? jobNoteText.text : ""
                                 onClicked: detail.pillPressed()
                             }
+                            // One look for every round button beside the pill, tonal: it reads on
+                            // light and dark art alike (the design review, 12.12.2026: the art's
+                            // see-through ones beside tonal ones looked like two kinds).
                             // The job's pause (or resume) and stop, only while it is on (an
                             // uninstall whose files already go ends by itself: none). Pressed, they
                             // wait (off) until the job's state moves.
@@ -1235,8 +1247,7 @@ FocusScope {
                                 visible: detail.jobStoppable
                                 enabled: !detail.jobWaits
                                 size: Theme.space700
-                                variant: "art"
-                                contentArt: page.onArt
+                                variant: "tonal"
                                 icon: detail.jobCanPause ? "pause" : "download"
                                 tip: detail.jobCanPause
                                      //% "Pause"
@@ -1251,8 +1262,7 @@ FocusScope {
                                 visible: detail.jobStoppable
                                 enabled: !detail.jobWaits
                                 size: Theme.space700
-                                variant: "art"
-                                contentArt: page.onArt
+                                variant: "tonal"
                                 icon: "close"
                                 //% "Stop"
                                 tip: qsTrId("downloads.stop")
@@ -1291,10 +1301,17 @@ FocusScope {
                         // Under the pill during a job: "12.9 GB of 38.1 GB · 18 MB/s · about 24
                         // min" (no time for the first Theme.etaSettle); after a failure why, in
                         // plain words.
+                        // While it shows, it takes the place of the play time below (the gap and
+                        // the line), at least as tall: the column keeps its height, so the logo
+                        // and the pill stay where they are when a job starts and ends (the design
+                        // review, 12.12.2026: the pill jumped 32 px under the pointer).
                         M3Text {
                             id: jobNoteText
-                            visible: text !== ""
-                            width: Math.min(implicitWidth, page.infoW)
+                            visible: text !== "" && !installNote.visible
+                            height: Math.max(implicitHeight, metaGap.height + meta.implicitHeight)
+                            // The whole column's width (left aligned): its height then follows
+                            // the text alone, and the logo's room (page.logoH) reads it safely.
+                            width: page.infoW
                             topPadding: Theme.space150
                             role: "bodyMedium"
                             color: page.onArtQuiet
@@ -1328,11 +1345,17 @@ FocusScope {
                             onClicked: detail.shell.openSettings()
                         }
 
-                        Item { width: 1; height: 22 }
+                        Item {
+                            id: metaGap
+                            width: 1
+                            height: 22
+                            visible: !jobNoteText.visible
+                        }
 
-                        // Time played and when.
+                        // Time played and when (the job's line stands in its place meanwhile).
                         Row {
                             id: meta
+                            visible: !jobNoteText.visible
                             spacing: 10
                             opacity: riseActions.value
                             transform: Translate { y: (detail.plain ? 0 : Theme.openRiseActions) * (1 - riseActions.value) }
@@ -1760,6 +1783,13 @@ FocusScope {
                         icon: jobPause.icon
                         tip: jobPause.tip
                         onClicked: jobPause.clicked()
+                    },
+                    // Air between the bar's pause and the window's own buttons, so it does not
+                    // read as one of them.
+                    Item {
+                        width: Theme.space300
+                        height: 1
+                        visible: barPause.visible
                     }
                 ]
             }

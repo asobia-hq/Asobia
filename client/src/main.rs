@@ -42,6 +42,7 @@ mod fake_stream;
 mod fake_tabs;
 mod hero_shade;
 mod install_link;
+mod jobs_cache;
 mod launch_link;
 mod library_rows;
 #[cfg(feature = "qml-live")]

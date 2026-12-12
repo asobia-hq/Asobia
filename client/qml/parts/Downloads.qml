@@ -181,11 +181,13 @@ SidePane {
         readonly property real besideX: closer.x + closer.width + Theme.space100
         readonly property real roomBeside: width - besideX - downloads.trailingInset - Theme.space300
         readonly property bool titleBeside: titleText.implicitWidth <= roomBeside
+        // A chevron toward the pane's own edge, never the window's close glyph: the window's
+        // close stands on the same line at the trailing end.
         IconButton {
             id: closer
             x: Theme.space150
             y: (Theme.space600 - height) / 2
-            icon: "close"
+            icon: "chevron_right"
             //% "Close"
             tip: qsTrId("launch.close")
             onClicked: downloads.dismissed()
@@ -209,8 +211,10 @@ SidePane {
         x: Theme.space300
         y: head.y + head.height + Theme.space100
         width: downloads.paneWidth - 2 * Theme.space300
-        height: downloads.jobIds.length > 0 ? Math.max(pauseAll.height, summaryText.implicitHeight) : 0
-        visible: downloads.jobIds.length > 0
+        // Not for jobs that only wait for the player's fix: nothing to sum up or pause.
+        readonly property bool wanted: downloads.jobIds.length > 0 && (downloads.shell.jobsSummary !== "" || pauseAll.visible)
+        height: wanted ? Math.max(pauseAll.height, summaryText.implicitHeight) : 0
+        visible: wanted
         M3Text {
             id: summaryText
             anchors.verticalCenter: parent.verticalCenter
@@ -338,6 +342,9 @@ SidePane {
                                        || ({ job: jobId, game: "", state: "", verb: "" })
             readonly property bool active: downloads.shell.jobActive(job)
             readonly property bool failed: job.state === "failed"
+            // Failed for a reason the player fixes (the switch off, the disk full midway): it
+            // stands with the jobs on their way, its line in the waiting colour.
+            readonly property bool waitsForFix: failed && Format.jobWaitsForFix(job)
             readonly property bool done: job.state === "done"
             readonly property string name: downloads.shell.gameName(job.game)
             readonly property string cover: downloads.backend.gameCover(job.game)
@@ -352,7 +359,7 @@ SidePane {
                     return Format.jobState(job)
                 // A failure that only waits for the player says so in the words of waiting
                 // ("Waiting: game downloads are off"), as the card and the game page do.
-                if (failed && Format.jobWaitsForFix(job))
+                if (waitsForFix)
                     return Format.jobState(job)
                 if (failed)
                     return Format.installError(job.error || "", name)
@@ -513,10 +520,7 @@ SidePane {
                     enabled: !row.waits
                     // Never play_arrow: resuming downloads, it does not play.
                     icon: row.pausable ? "pause" : "download"
-                    tip: (row.pausable
-                          //% "Pause"
-                          ? qsTrId("downloads.pause")
-                          : qsTrId("downloads.resume")) + ": " + row.name
+                    tip: row.pausable ? qsTrId("card.pause_named").arg(row.name) : qsTrId("card.resume_named").arg(row.name)
                     onClicked: row.togglePause()
                 }
                 IconButton {
@@ -536,7 +540,7 @@ SidePane {
                     icon: "play_arrow"
                     //% "Play"
                     label: qsTrId("game.play")
-                    Accessible.name: label + ": " + row.name
+                    Accessible.name: qsTrId("card.play_named").arg(row.name)
                     onClicked: downloads.shell.play({ gameId: row.job.game, name: row.name })
                 }
             }
@@ -561,13 +565,13 @@ SidePane {
                     wrapMode: row.failed ? Text.Wrap : Text.NoWrap
                     maximumLineCount: row.failed ? 3 : 1
                     elide: Text.ElideRight
-                    color: row.failed && !Format.jobWaitsForFix(row.job) ? Theme.error : Theme.contentSurfaceVariant
+                    color: row.failed && !row.waitsForFix ? Theme.error : Theme.contentSurfaceVariant
                     font.features: ({ "tnum": 1 })
                 }
                 Item {
                     width: parent.width
                     height: line.height + Theme.space100
-                    visible: row.active
+                    visible: row.active || row.waitsForFix
                     ProgressLine {
                         id: line
                         y: Theme.space50
@@ -579,11 +583,15 @@ SidePane {
                         label: row.name
                     }
                 }
+                // The sizes, the speed and the time left: two lines rather than losing the time
+                // in a narrow pane.
                 M3Text {
                     width: parent.width
                     visible: text !== ""
                     role: "bodySmall"
-                    text: row.active ? Format.jobDetail(row.job) : ""
+                    text: row.active || row.waitsForFix ? Format.jobDetail(row.job) : ""
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
                     elide: Text.ElideRight
                     color: Theme.contentSurfaceVariant
                     font.features: ({ "tnum": 1 })
@@ -598,7 +606,8 @@ SidePane {
                         visible: row.failed && label !== ""
                         variant: "text"
                         label: downloads.shell.failActionLabel(row.job)
-                        Accessible.name: label + ": " + row.name
+                        //% "%1: “%2”"
+                        Accessible.name: qsTrId("downloads.action_named").arg(label).arg(row.name)
                         onClicked: downloads.shell.retryJob(row.job)
                     }
                     Button {
@@ -607,7 +616,8 @@ SidePane {
                         variant: "text"
                         //% "Dismiss"
                         label: qsTrId("downloads.dismiss")
-                        Accessible.name: label + ": " + row.name
+                        //% "Dismiss “%1”"
+                        Accessible.name: qsTrId("downloads.dismiss_named").arg(row.name)
                         onClicked: downloads.shell.dismissJob(row.jobId)
                     }
                 }

@@ -12,6 +12,10 @@
 //!                                              no longer holds is `rpc.invalid_params`)
 //! ```
 //!
+//! A download started again (`game.install` after it waited for the network switch,
+//! `installs.plan` without a disk) goes on on the disk and in the folder of the game's last
+//! download, where what was downloaded stays.
+//!
 //! Sizes count only what the download takes now (what is downloaded already is left out).
 //! A disk without room for the game is listed, not chosen. A folder the daemon will not
 //! install into says why in `folder_refused`, and the plan cannot start then.

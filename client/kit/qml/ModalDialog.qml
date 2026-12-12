@@ -271,6 +271,24 @@ FocusScope {
                 width: flick.width - 48
             }
         }
+        // A body that scrolls shows a divider at the edge where more of it is hidden (M3's
+        // scrolling dialog), so a cut line reads as "there is more", not as the end.
+        Rectangle {
+            x: 0
+            y: flick.y
+            width: box.width
+            height: Theme.dividerThickness
+            color: Theme.outlineVariant
+            visible: flick.interactive && flick.contentY > 0.5
+        }
+        Rectangle {
+            x: 0
+            y: flick.y + flick.height - height
+            width: box.width
+            height: Theme.dividerThickness
+            color: Theme.outlineVariant
+            visible: flick.interactive && flick.contentY < flick.contentHeight - flick.height - 0.5
+        }
 
         Item {
             id: footerArea

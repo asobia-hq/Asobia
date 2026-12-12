@@ -284,10 +284,15 @@ fun!" and Play) hides by itself; a failure stays with its action and a close but
 answered or closed; several ends at once are one summary with "Show me" (the pane). What ends
 while the window is away (minimised, hidden, behind another window) or before it opened (the
 first listing of a run) is told once it is back: one end in its own words, more as "While you
-were away: 2 done, 1 didn't work". The window keeps what was seen (`Main.jobsUnseen`, for its
-run only; the daemon does not keep it yet): done is seen once the pane opens, its snackbar was
-shown while the window was there, or the game's page opens; a failure stays until Try again or
-Dismiss; a job the player stopped is seen at once. The card menu of a game Asobia
+were away: 2 done, 1 didn't work". The window keeps what was seen, dismissed and already told
+(`Main.jobsUnseen`, `jobsCleared`, `jobsKnown`) in `window-jobs.json` in the Asobia data folder
+(`src/jobs_cache.rs`; with the fake daemon only when `ASOBIA_JOBS_CACHE` names a file), so a
+window started again while the daemon runs on (closed to the tray, unloaded for a game) tells
+no end twice: done is seen once the pane opens, its snackbar was shown while the window was
+there, or the game's page opens; a failure stays until Try again or Dismiss; a job the player
+stopped is seen at once. A job that only waits for the player (the games' switch off, the disk
+full midway) stands with the jobs on their way in the pane and makes the rail's ring wait; it
+is never a red "!". The card menu of a game Asobia
 installed (`GameSummary.installed_by`, `Backend.installedByOf`) has "Check files" and "Delete
 from disk"; the deletion asks first and says what happens to the saves (a copy first; what can
 be copied when some can't; none when nobody knows where they are or the game keeps none; after a

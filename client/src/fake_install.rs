@@ -18,8 +18,9 @@
 //! (`install.network_off`, retryable). A download already running goes on (the fake
 //! engine does not look at the network).
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -75,6 +76,10 @@ pub struct FakeInstalls {
     changes: Arc<AtomicU64>,
     /// "Change" in the Download dialog, pressed so many times: odd, a folder of Windows.
     picks: AtomicU64,
+    /// The disk each game's last download was started on (`installs.start`): a download
+    /// started again (`game.install` after it waited, `installs.plan` without a disk) goes on
+    /// there, where what was downloaded stays (the draft contract, `install_plan.rs`).
+    disks: Mutex<HashMap<String, String>>,
 }
 
 impl FakeInstalls {
@@ -114,6 +119,7 @@ impl FakeInstalls {
             events,
             changes,
             picks: AtomicU64::new(0),
+            disks: Mutex::new(HashMap::new()),
         })
     }
 
@@ -132,11 +138,12 @@ impl FakeInstalls {
             self.picks.load(Ordering::Acquire)
         };
         let windows = picks % 2 == 1;
+        let earlier = self.disk_of(&game.id.0);
         let disk = params
             .disk
             .as_deref()
             .filter(|d| DISKS.iter().any(|(id, ..)| id == d))
-            .unwrap_or("D");
+            .unwrap_or(earlier.as_str());
         Ok(InstallPlan {
             plan: format!("fake-plan-{disk}-{}", u8::from(windows)),
             download_bytes: Some(SIZE),
@@ -183,7 +190,19 @@ impl FakeInstalls {
         if free < ON_DISK {
             return Err(RpcError::new(codes::INSTALL_NO_SPACE));
         }
+        if let Ok(mut disks) = self.disks.lock() {
+            disks.insert(game.id.0.clone(), disk.to_owned());
+        }
         self.install(game)
+    }
+
+    /// The disk of the game's last download, else the made-up games' disk D.
+    fn disk_of(&self, game: &str) -> String {
+        self.disks
+            .lock()
+            .ok()
+            .and_then(|disks| disks.get(game).cloned())
+            .unwrap_or_else(|| "D".into())
     }
 
     pub fn set_events(&self, events: EventBus) {
@@ -287,7 +306,7 @@ impl FakeInstalls {
             target,
             verb,
             engine: ENGINE.into(),
-            disk: "D".into(),
+            disk: self.disk_of(&game.id.0),
             saves_copy,
         };
         match self.scheduler.submit(request) {

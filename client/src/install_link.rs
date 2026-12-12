@@ -50,16 +50,28 @@ pub fn can_plan(link: &Link) -> bool {
 /// `installs.plan`: what a download of `game` takes and where it could go, as the JSON the
 /// dialog reads (see [`plan_json`]). `disk` "" for the daemon's choice.
 pub fn plan(link: &Link, game: &str, disk: &str, pick_folder: bool) -> Result<String, LinkError> {
+    let params = PlanParams {
+        game: GameId(game.to_owned()),
+        disk: (!disk.is_empty()).then(|| disk.to_owned()),
+        pick_folder,
+    };
+    // The daemon's folder dialog waits for the user inside the call: longer than a call's
+    // usual wait, so a user who looks around for a while does not meet a timeout.
+    let wait = if pick_folder {
+        PICK_FOLDER_WAIT
+    } else {
+        asobia_rpc::client::DEFAULT_TIMEOUT
+    };
     let plan = link
         .client
-        .call::<InstallsPlan>(&PlanParams {
-            game: GameId(game.to_owned()),
-            disk: (!disk.is_empty()).then(|| disk.to_owned()),
-            pick_folder,
-        })
+        .start::<InstallsPlan>(&params)
+        .and_then(|pending| pending.wait(wait))
         .map_err(LinkError::Call)?;
     Ok(plan_json(&plan))
 }
+
+/// How long `installs.plan` with `pick_folder` waits: the user picks a folder meanwhile.
+const PICK_FOLDER_WAIT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 /// `installs.start`: the download the plan (its token) described. The job's id.
 pub fn start(link: &Link, game: &str, plan: &str) -> Result<String, LinkError> {

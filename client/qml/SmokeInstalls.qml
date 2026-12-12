@@ -452,6 +452,43 @@ Item {
                     shell.controlJob("cancel", j)
                 return waitUntil(() => s.job() === null, 5000)
             },
+            // A waiting download the player dismissed stays dismissed when the switch comes back
+            // on for another reason: nothing starts by itself.
+            () => {
+                shell.prefs.set("installs.download", false)
+                shell.install(s.game())
+                return waitUntil(() => dialog().open && dialog().plan !== null && !dialog().planning, 5000)
+            },
+            300,
+            () => {
+                click(dialog().downloadButton)
+                return waitUntil(() => s.waiting() !== null, 5000)
+            },
+            () => {
+                const w = s.waiting()
+                smoke.check("downloads: a waiting download stands with the jobs on their way, waiting, not failed ("
+                            + shell.waitingJobs.length + ", " + shell.navRail.jobsFailed + ")",
+                            w !== null && shell.waitingJobs.indexOf(w) >= 0 && shell.endedJobs.indexOf(w) < 0
+                            && shell.navRail.jobsFailed === 0 && shell.navRail.jobsWaiting)
+                if (w)
+                    shell.dismissJob(w.job)
+                shell.prefs.set("installs.download", true)
+            },
+            1500,
+            () => {
+                smoke.check("downloads: a dismissed waiting download does not start when the switch comes back on",
+                            s.job() === null && backend.isInstalled(zinnia) === 0)
+                // Signed in for a game (Connect Epic): its Download asks its question at once, never
+                // the consent again (the listing no longer says "sign in" here).
+                shell.afterSignIn(s.game())
+                return waitUntil(() => dialog().open, 3000)
+            },
+            () => {
+                smoke.check("downloads: after a sign-in for a game its Download asks its question, not Connect Epic again",
+                            dialog().open && !shell.epicAccounts.open)
+                dialog().open = false
+            },
+            300,
             () => {
                 // The walk pressed keys (Ctrl+J, Enter on a drive): the rest of the smoke test
                 // starts from the mouse, as before it, so a focus that comes back reveals nothing.

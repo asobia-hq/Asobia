@@ -271,25 +271,35 @@ failed listing, a restart of the daemon mid-job.
   "Download games") reaches the engines that go online (legendary:
   `install.network_off`, retryable). The queue itself does not wait for it:
   the job fails, the window shows it as waiting with "Turn on", and starts it
-  again (a new job; what was downloaded stays) once the switch is kept on.
+  again (a new job of the same kind: a download, an update or a check of the
+  files; what was downloaded stays) once the switch is kept on. A waiting job
+  the player dismissed is not started again.
 - The Download dialog ("Download “X”?", `client/qml/parts/InstallDialog.qml`)
   asks the draft `installs.plan` and starts with `installs.start` (`ipc.md`):
   only the window's fake daemon answers them. With a daemon without them,
-  Download queues the job at once, as before.
+  Download queues the job at once, as before. A download started again
+  (`game.install` after it waited, `installs.plan` without a disk) goes on on
+  the disk and in the folder of the game's last download, where what was
+  downloaded stays. Without the plan the window offers no choice it cannot
+  keep: a full disk or a folder it cannot write to says "Try again" instead of
+  "Pick another drive" or "Pick a folder".
 - More than one job per disk as a setting.
 - Owners lost with a file that cannot be read: a game Asobia installed then
   reads as `install.not_ours`. The real engine keeps its own list of what it
   installed (legendary's); with it the owners are found again.
 - A failed job's card and page keep it while it is among the last 8 ended
   jobs of `installs.list` and the player did not dismiss it (the pane's
-  Dismiss, or its fix); the dismissal is the window's, for its run, like
-  "seen" below.
+  Dismiss, or its fix); the dismissal is the window's, like "seen" below.
 - The game's size ("Not on disk · 45.2 GB", "This frees 45.2 GB") is not in
   the protocol yet: the window says it without the size.
-- Which ends were seen is the window's, for its run (`Main.jobsUnseen`): a
-  window started again within the same run of the daemon tells the ended jobs
-  of `installs.list` once more, and a restart of the daemon forgets them. The
-  daemon keeping it (`seen` on `InstallJob`, a call to mark it) is not built.
+- Which ends were seen, dismissed or already known is the window's
+  (`Main.jobsUnseen`, `jobsCleared`, `jobsKnown`), kept in
+  `window-jobs.json` in the data folder (`client/src/jobs_cache.rs`): a window
+  started again within the same run of the daemon (closed to the tray,
+  unloaded for a game) tells no end twice and keeps a dismissed failure away.
+  A restart of the daemon drops the ended jobs from `installs.list`, so there
+  is nothing left to remember. The daemon keeping it (`seen` on `InstallJob`,
+  a call to mark it) is not built.
 - Moving a job in the queue ("Download first", "Move up", "Move down"): the
   queue has no call for it yet.
 - The queue's file is written (and synced) under the queue's lock.

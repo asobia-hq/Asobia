@@ -420,7 +420,7 @@ Every failed call answers with this error object:
 | 1608 | `install.queue_unavailable` | no | (1.15) the queue's file of an earlier run could be neither read nor put aside, or a newer Asobia wrote it: no new job this run (its owner could not be kept) |
 | 1609 | `install.signed_out` | no | (1.16) a job failed: the store account the engine needs is signed out, or its sign-in no longer works |
 | 1610 | `install.not_owned` | no | (1.16) a job failed: no signed-in account owns the game |
-| 1611 | `install.network_off` | yes | (1.16) a job failed: the network switch (`trailers.download`) is off |
+| 1611 | `install.network_off` | yes | (1.16) a job failed: the games' network switch (`installs.download`) is off |
 | 1612 | `install.files_left` | no | (1.16) an uninstall could not delete all of the game's files; what stays is to be deleted by hand (the engine forgot the game all the same) |
 | 1701 | `epic.unsupported` | no | (1.16) `epic.sign_in`: no legendary is pinned for this system |
 | 1702 | `epic.tool_missing` | no | (1.16) `epic.sign_in`: legendary is not downloaded; the window asks the user, then calls again with `get_tool` |
@@ -529,7 +529,7 @@ client does not know read as `unknown`.
 | `installs.pause` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job`, `install.files_going` |
 | `installs.resume` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job` |
 | `installs.cancel` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job`, `install.files_going` |
-| `installs.plan` (draft, feature `install_plan`) | `{game: GameId, disk?: string, pick_folder?: bool}` | `InstallPlan`: `{plan, download_bytes?, disk_bytes?, disks: [{id, name, free_bytes, total_bytes}], disk, folder, folder_refused?, can_pick_folder, saves: "known" \| "later", windows_parts, accounts?}` (`asobia_rpc::methods::install_plan`; only the window's fake daemon answers it so far) | `library.unknown_game`, `library.not_installable`, `install.game_busy` |
+| `installs.plan` (draft, feature `install_plan`; without `disk`, a game with a download left by its last job is planned on that job's disk and folder; `pick_folder` waits for the user's choice inside the call, so the window waits longer for it) | `{game: GameId, disk?: string, pick_folder?: bool}` | `InstallPlan`: `{plan, download_bytes?, disk_bytes?, disks: [{id, name, free_bytes, total_bytes}], disk, folder, folder_refused?, can_pick_folder, saves: "known" \| "later", windows_parts, accounts?}` (`asobia_rpc::methods::install_plan`; only the window's fake daemon answers it so far) | `library.unknown_game`, `library.not_installable`, `install.game_busy` |
 | `installs.start` (draft, feature `install_plan`) | `{game: GameId, plan: string}` | `{job: JobId}` | those of `game.install`, and `rpc.invalid_params` for a plan the daemon no longer holds |
 | `epic.accounts` (1.16, feature `epic_accounts`) | `{}` | `EpicState` | |
 | `epic.sign_in` (1.16, feature `epic_accounts`) | `{get_tool?: bool, account?: string}` | `{}` (the steps come as `epic.changed`) | `epic.unsupported`, `epic.tool_missing`, `epic.network_off`, `epic.busy`, `epic.too_many`, `epic.unknown_account`, `epic.account_busy` |

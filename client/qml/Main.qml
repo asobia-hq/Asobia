@@ -136,9 +136,16 @@ Window {
         }
     }
     readonly property var activeJobs: installJobs.filter(j => app.jobActive(j))
+    // The jobs that failed for a reason the player can fix and only wait for it (the games'
+    // switch off, the disk full midway: Format.jobWaitsForFix), not dismissed, with nothing
+    // newer on the way for their game. They look like waiting everywhere (install UI plan,
+    // 2.2 and 3.10): with the jobs on their way in the pane, the rail's waiting ring.
+    readonly property var waitingJobs: installJobs.filter(j => Format.jobWaitsForFix(j) && jobsCleared[j.job] !== true
+                                                               && app.newestJobOf(j.game) === j && app.jobOf(j.game) === null)
     // The jobs that ended (done, didn't work, stopped) and were not cleared, newest first. The
     // daemon keeps the last few of its run.
-    readonly property var endedJobs: installJobs.filter(j => !app.jobActive(j) && jobsCleared[j.job] !== true).reverse()
+    readonly property var endedJobs: installJobs.filter(j => !app.jobActive(j) && jobsCleared[j.job] !== true
+                                                             && app.waitingJobs.indexOf(j) < 0).reverse()
     readonly property alias downloads: downloads
     // The room the pages keep at their top trailing corner for the window buttons; less of it
     // as the downloads pane pushes in under them (they stay in the window's corner).
@@ -149,13 +156,54 @@ Window {
     // One more at every piece of news of the queue: an unknown size's segment moves on it
     // (kit ProgressMotion), nothing moves between them.
     property int jobsTick: 0
+    // What the window did with the ended jobs, kept between its runs (window-jobs.json,
+    // src/jobs_cache.rs): the daemon goes on while the window is closed to the tray or
+    // unloaded for a game, and lists the same ended jobs to the next window.
+    readonly property var jobsKept: {
+        try {
+            return JSON.parse(appBackend.keptJobs())
+        } catch (e) {
+            return ({})
+        }
+    }
     // The ends nobody has seen yet, by job id: "done" or "failed" (install UI plan, 3.6). Done
     // is seen once the downloads pane opens, its snackbar was shown while the window was here,
     // or the game's page opens; a failure stays until Try again or Dismiss; a job the player
-    // stopped is seen at once. Kept by the window for its run (not by the daemon yet).
-    property var jobsUnseen: ({})
+    // stopped is seen at once.
+    property var jobsUnseen: Object.assign({}, jobsKept.unseen || {})
     // The jobs taken off the pane (Dismiss, Clear finished), by id.
-    property var jobsCleared: ({})
+    property var jobsCleared: app.idSet(jobsKept.cleared)
+    // The ended jobs this window (or the one before it) already took in, by id: a new window
+    // does not tell them again.
+    property var jobsKnown: app.idSet(jobsKept.known)
+    function idSet(list) {
+        const set = {}
+        for (const id of (Array.isArray(list) ? list : []))
+            set[id] = true
+        return set
+    }
+    // Keeps the three above for the next window (newest ids last; the backend keeps the last
+    // few dozen of each).
+    // Only when it changed: the queue's news come a few times a second.
+    property string _jobsKeptText: ""
+    function keepJobsState() {
+        if (jobsStandIn !== "")
+            return
+        const text = JSON.stringify({ unseen: jobsUnseen, cleared: Object.keys(jobsCleared), known: Object.keys(jobsKnown) })
+        if (text === _jobsKeptText)
+            return
+        _jobsKeptText = text
+        appBackend.keepJobs(text)
+    }
+    // The game's newest job in the queue's list (ended ones too), or null.
+    function newestJobOf(id) {
+        let last = null
+        for (const j of installJobs) {
+            if (j.game === id)
+                last = j
+        }
+        return last
+    }
     // The ends that came while the window was away (minimised, hidden, behind another
     // window), told in one snackbar when it comes back.
     property var jobsAway: []
@@ -163,11 +211,14 @@ Window {
     readonly property bool present: visible && visibility !== Window.Minimized && visibility !== Window.Hidden
                                     && (active || offscreen)
     readonly property int unseenDone: Object.keys(jobsUnseen).filter(id => jobsUnseen[id] === "done").length
-    readonly property int unseenFailed: Object.keys(jobsUnseen).filter(id => jobsUnseen[id] === "failed").length
+    // Failures not seen yet; one that only waits for the player is waiting, not a failure
+    // (it is among waitingJobs).
+    readonly property int unseenFailed: Object.keys(jobsUnseen).filter(id => jobsUnseen[id] === "failed"
+                                                                       && !waitingJobs.some(j => j.job === id)).length
     // How far all the jobs on their way are, by bytes, 0..1; -1 while no size is known.
     readonly property real jobsProgress: {
         let done = 0, total = 0
-        for (const j of activeJobs) {
+        for (const j of activeJobs.concat(waitingJobs)) {
             if (j.total > 0) {
                 done += Math.min(j.done, j.total)
                 total += j.total
@@ -177,12 +228,14 @@ Window {
     }
     // "2 games · 34%" (the rail's expanded Downloads, the pane's head); with no size known yet,
     // just the games.
+    // The jobs that wait for the player's fix count too, as the rail's badge counts them.
+    readonly property int jobsOnTheWay: activeJobs.length + waitingJobs.length
     readonly property string jobsSummary: activeJobs.length === 0 ? ""
         : jobsProgress >= 0
           //% "%n game(s) · %1%"
-          ? qsTrId("downloads.summary", activeJobs.length).arg(Math.floor(jobsProgress * 100))
+          ? qsTrId("downloads.summary", jobsOnTheWay).arg(Math.floor(jobsProgress * 100))
           //% "%n game(s)"
-          : qsTrId("library.count", activeJobs.length)
+          : qsTrId("library.count", jobsOnTheWay)
     // The Saves page (pages/Saves.qml), the rail's second destination.
     readonly property alias savesPage: savesPage
     // The screenshot viewer over the window (parts/MediaViewer.qml), opened by the game
@@ -952,13 +1005,16 @@ Window {
     // the user's press: it starts the store's client. A game Asobia downloads itself asks
     // "Download “X”?" first when the daemon can plan (parts/InstallDialog.qml); `from` gets
     // the focus back when it closes.
-    function install(game, from) {
+    function install(game, from, signedIn) {
         if (!game)
             return
         // No Download for this game (protocol 1.14): say why, ask the daemon nothing. An
-        // Epic game before Epic is connected: "Connect Epic" instead, then the question.
+        // Epic game before Epic is connected: "Connect Epic" instead, then the question. Right
+        // after a sign-in (`signedIn`) it never asks to connect again: the library still
+        // saying "sign in" then is a listing older than the sign-in, or an account without
+        // the game, and the line says so.
         const block = installBlockOf(game.gameId)
-        if (block === "sign_in" && appBackend.canEpic) {
+        if (block === "sign_in" && appBackend.canEpic && signedIn !== true) {
             connectEpic(game, from)
             return
         }
@@ -993,15 +1049,53 @@ Window {
         gameAfterEpic = game || null
         epicAccounts.add(from || null, false, gameAfterEpic !== null)
     }
+    // Signed in for a game: the daemon tells the sign-in's end first and lists the library
+    // again after it (providers_changed), so the game's Download waits for a listing that no
+    // longer says "sign in", or for Theme.signInListingWait at most.
+    property var gameAfterSignIn: null
+    function afterSignIn(game) {
+        gameAfterSignIn = game
+        signInListing.restart()
+        Qt.callLater(() => app.downloadAfterSignIn(false))
+    }
+    function downloadAfterSignIn(waited) {
+        const game = gameAfterSignIn
+        if (!game || (!waited && installBlockOf(game.gameId) === "sign_in"))
+            return
+        gameAfterSignIn = null
+        signInListing.stop()
+        install(game, null, true)
+    }
+    Timer {
+        id: signInListing
+        interval: Theme.signInListingWait
+        onTriggered: app.downloadAfterSignIn(true)
+    }
+    Connections {
+        target: appBackend
+        function onLibraryRevisionChanged() {
+            app.downloadAfterSignIn(false)
+        }
+    }
+    // The fix of a failed job as this daemon can keep it (Format.jobFix): without the
+    // Download dialog's plan there is no other drive or folder to pick.
+    function jobFixOf(job) {
+        return Format.jobFix(job, appBackend.canPlan)
+    }
     // The one thing that fixes a failed job (Format.jobFix): what its button does.
     function fixJob(job, from) {
-        const fix = Format.jobFix(job)
+        const fix = jobFixOf(job)
         if (!fix)
             return
         const game = { gameId: job.game, name: appBackend.gameName(job.game) }
         switch (fix.action) {
         case "downloads_on":
-            prefs.set("installs.download", true)
+            // The waiting jobs go on once the daemon keeps the switch on (onSaved); when it is
+            // on already (it was turned on before this job failed), at once.
+            if (prefs.value("installs.download") === false)
+                prefs.set("installs.download", true)
+            else
+                resumeWaitingDownloads()
             break
         case "sign_in":
             connectEpic(job.verb === "install" ? game : null, from)
@@ -1013,21 +1107,28 @@ Window {
                 appBackend.installAct(job.verb, job.game, "required")
         }
     }
-    // The games' switch turned back on and the daemon keeps it: the downloads that waited
-    // for it go on (a new job each; what was downloaded stays, the engine goes on from it).
-    // Only once the daemon said it is kept, so the new job never meets the switch still off.
+    // The games' switch turned back on and the daemon keeps it: the jobs that waited for it
+    // go on, each as a new job of its kind (a download, an update, a check of the files; what
+    // was downloaded stays, the engine goes on from it, on the disk and in the folder of the
+    // game's last download). Only once the daemon said it is kept, so the new job never meets
+    // the switch still off. A waiting job the player dismissed stays dismissed.
     function resumeWaitingDownloads() {
-        const again = {}
-        for (const job of installJobs) {
-            if (job.state === "failed" && job.error === "install.network_off" && job.verb === "install"
-                    && jobOf(job.game) === null && appBackend.isInstalled(job.game) === 0) {
-                again[job.game] = true
-                // Its waiting is over: off the pane, the card and the page.
-                dismissJob(job.job)
-            }
+        const again = []
+        for (const job of waitingJobs) {
+            if (job.error !== "install.network_off")
+                continue
+            const installed = appBackend.isInstalled(job.game)
+            if (job.verb === "install" ? installed === 0 : (job.verb === "update" || job.verb === "repair") && installed !== 0)
+                again.push(job)
         }
-        for (const id of Object.keys(again))
-            appBackend.install(id)
+        for (const job of again) {
+            // Its waiting is over: off the pane, the card and the page.
+            dismissJob(job.job)
+            if (job.verb === "install")
+                appBackend.install(job.game)
+            else
+                appBackend.installAct(job.verb, job.game, "required")
+        }
     }
     Connections {
         target: prefs
@@ -1122,8 +1223,9 @@ Window {
                 continue
             // Over now: seen on its way before, or ended unseen (the first listing of this run:
             // it ended while the window was closed). A job the player stopped is seen at once.
+            // One an earlier window already took in is not told again.
             const watched = before !== undefined && jobActive({ state: before })
-            if (!watched && before !== undefined)
+            if (!watched && (before !== undefined || jobsKnown[job.job] === true))
                 continue
             if (job.state === "failed" && job.verb === "uninstall" && Format.uninstallCopyFailed(job.error))
                 uninstallCopyFailed(job.game)
@@ -1141,6 +1243,18 @@ Window {
         jobsPressed = pressed
         jobsUnseen = unseen
         jobsTick += 1
+        // Every ended job listed now is taken in.
+        const known = Object.assign({}, jobsKnown)
+        let knownMore = false
+        for (const job of installJobs) {
+            if (!jobActive(job) && known[job.job] !== true) {
+                known[job.job] = true
+                knownMore = true
+            }
+        }
+        if (knownMore)
+            jobsKnown = known
+        keepJobsState()
         // Done while its page is open: seen there.
         for (const e of ended) {
             if (e.job.state === "done" && detailOpen && selected && selected.gameId === e.job.game)
@@ -1185,7 +1299,7 @@ Window {
             if (text === "")
                 return
             if (job.state === "failed")
-                tell(text, "info", failActionLabel(job), () => app.retryJob(job), true, [])
+                tell(text, Format.jobWaitsForFix(job) ? "info" : "error", failActionLabel(job), () => app.retryJob(job), true, [])
             else if (job.state === "done" && job.verb !== "uninstall")
                 tell(text, "download_done", qsTrId("game.play"), () => app.play({ gameId: job.game, name: name }),
                      false, [job.job])
@@ -1215,7 +1329,7 @@ Window {
                      //% "%1 done, %2 didn't work"
                      : qsTrId("downloads.batch_both").arg(done.length).arg(failed)
         //% "Show me"
-        tell(text, failed > 0 ? "info" : "download_done", qsTrId("downloads.show"), () => app.openDownloads(),
+        tell(text, failed > 0 ? "error" : "download_done", qsTrId("downloads.show"), () => app.openDownloads(),
              failed > 0, done.map(j => j.job))
     }
     // Done ends seen: off the rail. Failures stay until Try again or Dismiss.
@@ -1230,8 +1344,10 @@ Window {
                 changed = true
             }
         }
-        if (changed)
+        if (changed) {
             jobsUnseen = now
+            keepJobsState()
+        }
     }
     function markGameSeen(gameId) {
         markSeen(Object.keys(jobsUnseen).filter(id => installJobs.some(j => j.job === id && j.game === gameId)))
@@ -1256,6 +1372,7 @@ Window {
         const cleared = Object.assign({}, jobsCleared)
         cleared[id] = true
         jobsCleared = cleared
+        keepJobsState()
     }
     // "Clear finished": the done and stopped ones; a failure waits for its answer.
     function clearFinished() {
@@ -1269,6 +1386,7 @@ Window {
         }
         jobsCleared = cleared
         jobsUnseen = unseen
+        keepJobsState()
     }
     // The one action that helps a job that didn't work, on the snackbar, the pane's row, the
     // card and the game page alike (install UI plan, 3.10): its fix (Format.jobFix, done by
@@ -1277,7 +1395,7 @@ Window {
     function failActionLabel(job) {
         if (job && job.state === "failed" && job.verb === "uninstall")
             return qsTrId("downloads.open_game")
-        const fix = Format.jobFix(job)
+        const fix = jobFixOf(job)
         return fix ? fix.label : ""
     }
     function retryJob(job, from) {
@@ -1287,11 +1405,12 @@ Window {
             openGameById(job.game)
             return
         }
-        const fix = Format.jobFix(job)
+        const fix = jobFixOf(job)
         if (!fix)
             return
-        // Signing in again comes back to the game's Download; until then the failure stays.
-        if (fix.action !== "sign_in")
+        // Signing in again comes back to the game's Download, and the switch's waiting jobs go
+        // on (and leave) once it is kept on; until then the failure stays.
+        if (fix.action !== "sign_in" && fix.action !== "downloads_on")
             dismissJob(job.job)
         fixJob(job, from || null)
     }
@@ -1340,7 +1459,12 @@ Window {
             return
         if (detailOpen)
             closeDetail()
-        const row = appBackend.indexOf(id)
+        let row = appBackend.indexOf(id)
+        // Filtered out (a chip, the search): the whole library again, so the card is there.
+        if (row < 0 && appBackend.gameName(id) !== "") {
+            resetFilters()
+            row = appBackend.indexOf(id)
+        }
         if (row < 0)
             return
         if (!cardOf(id))
@@ -1464,6 +1588,9 @@ Window {
                 app.closeFilters()
             else if (languageSheet.open)
                 languageSheet.open = false
+            // "Download “X”?" (its own Esc when it has the focus).
+            else if (installDialog.open)
+                installDialog.open = false
             // An Epic account's dialog over the settings (its own Esc when it has the focus):
             // closing it cancels a sign-in on its way, and the settings stay.
             else if (epicAccounts.open)
@@ -1490,9 +1617,14 @@ Window {
         onActivated: app.toggleTheme()
     }
     // The downloads pane from anywhere (install UI plan, 3.5), and closed again.
+    // Not under a dialog or the settings: the pane would take the keyboard from under them.
     Shortcut {
         sequence: "Ctrl+J"
-        onActivated: app.toggleDownloads()
+        onActivated: {
+            if ((Modals.top !== null && Modals.top !== downloads) || app.settingsOpen)
+                return
+            app.toggleDownloads()
+        }
     }
 
     // ================================================================ layout
@@ -1570,21 +1702,26 @@ Window {
             settingsTip: qsTrId("nav.settings")
             settingsOpen: app.settingsOpen
             // Downloads (install UI plan, 3.5): while a job is on its way or an end is not seen.
-            jobsShown: app.activeJobs.length > 0 || app.unseenDone > 0 || app.unseenFailed > 0
-            jobsCount: app.activeJobs.length
+            // A job that only waits for the player (the switch off, the disk full) counts as on
+            // its way and waiting: the waiting ring and its words, never the red "!".
+            jobsShown: app.activeJobs.length > 0 || app.waitingJobs.length > 0 || app.unseenDone > 0 || app.unseenFailed > 0
+            jobsCount: app.activeJobs.length + app.waitingJobs.length
             jobsProgress: app.jobsProgress
             jobsTick: app.jobsTick
             jobsFailed: app.unseenFailed
             jobsDone: app.unseenDone > 0
-            jobsWaiting: app.activeJobs.length > 0 && app.activeJobs.every(j => j.state !== "running")
+            jobsWaiting: (app.activeJobs.length > 0 || app.waitingJobs.length > 0) && app.activeJobs.every(j => j.state !== "running")
             //% "Downloads"
             jobsTitle: qsTrId("downloads.title")
             // A failure not seen yet speaks first (the ring still shows how far the rest is).
             // One failure not seen: its own word (a waiting says "Paused: the disk is full").
-            jobsLabel: app.unseenFailed === 1 ? Format.jobState(app.installJobs.find(j => app.jobsUnseen[j.job] === "failed") || null)
+            jobsLabel: app.unseenFailed === 1 ? Format.jobState(app.installJobs.find(j => app.jobsUnseen[j.job] === "failed"
+                                                                                     && app.waitingJobs.indexOf(j) < 0) || null)
                                                 || qsTrId("install.state.failed")
                        : app.unseenFailed > 0 ? qsTrId("install.state.failed")
                        : app.activeJobs.length > 0 ? app.jobsSummary
+                       : app.waitingJobs.length === 1 ? Format.jobState(app.waitingJobs[0])
+                       : app.waitingJobs.length > 1 ? qsTrId("library.count", app.waitingJobs.length)
                        //% "Done"
                        : qsTrId("downloads.finished")
             //% "Downloads: %1"
@@ -1919,7 +2056,8 @@ Window {
             scrimLeading: rail.width
             shell: app
             backend: appBackend
-            jobs: app.activeJobs
+            // The jobs that only wait for the player stand with the ones on their way.
+            jobs: app.activeJobs.concat(app.waitingJobs)
             ended: app.endedJobs
             tick: app.jobsTick
             // The window buttons over its top trailing corner.
@@ -2055,7 +2193,7 @@ Window {
                 const game = app.gameAfterEpic
                 app.gameAfterEpic = null
                 if (game)
-                    Qt.callLater(() => app.install(game, null))
+                    app.afterSignIn(game)
             }
             onOpenChanged: if (!open && !connecting) app.gameAfterEpic = null
         }

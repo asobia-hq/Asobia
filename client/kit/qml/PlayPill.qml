@@ -30,7 +30,12 @@ import QtQuick.Shapes
 // - `tone` "art": on the game page in its banner's colour, the job's fill is `contentArt`
 //   (waiting: the same at Theme.artWaitingOpacity) and its track the same at
 //   Theme.artTrackOpacity; what stands on the fill is the art's own surface (worked out from
-//   `contentArt`, Theme.artSurfaceFor). The other modes keep their roles.
+//   `contentArt`, Theme.artSurfaceFor). The track is solid there (the art's surface with the
+//   content colour over it at Theme.artTrackOpacity), never see-through: the label on it must
+//   read on the lightest hero (the design review, 12.12.2026: 3.6:1 on a see-through track).
+//   The other modes keep their roles.
+// - `actionIcon` replaces the icon of "download" and "failed" when the owner's action is not a
+//   plain download or Try again (a drive to pick, a folder, a sign-in).
 Item {
     id: pill
 
@@ -51,6 +56,7 @@ Item {
     // The icon of "play": `play_arrow`, or what the game does now (the owner's: starting,
     // playing, saving a copy).
     property string playIcon: "play_arrow"
+    property string actionIcon: ""
     // Never narrower than this (a smaller copy, as the top bar's, takes the label's width).
     property real minWidth: Theme.playPillMinWidth
     readonly property bool hovered: hover.hovered
@@ -67,9 +73,9 @@ Item {
     readonly property color fillContentColour: fillContent.value
     signal clicked()
 
-    readonly property string icon: mode === "download" ? "download"
+    readonly property string icon: mode === "download" ? (actionIcon !== "" ? actionIcon : "download")
                                  : mode === "connect" ? "link"
-                                 : mode === "failed" ? "refresh"
+                                 : mode === "failed" ? (actionIcon !== "" ? actionIcon : "refresh")
                                  : mode === "play" ? playIcon : ""
     readonly property real leading: Theme.space300
     readonly property real trailing: Theme.space300
@@ -152,7 +158,7 @@ Item {
         colourOf: k => k.startsWith("disabled") ? Theme.alpha(Theme.contentSurface, Theme.disabledContainerOpacity)
                      : k.startsWith("failed") ? Theme.errorContainer
                      : k.startsWith("job") || k.startsWith("waiting")
-                       ? (pill.art ? Theme.alpha(pill.contentArt, Theme.artTrackOpacity) : Theme.secondaryContainer)
+                       ? (pill.art ? Theme.over(pill.artSurface, pill.contentArt, Theme.artTrackOpacity) : Theme.secondaryContainer)
                      : Theme.primary
     }
     ColourSpring {
@@ -169,7 +175,7 @@ Item {
         id: fillTone
         key: (pill.waiting ? "waiting" : "job") + pill.tone
         still: pill.hidden
-        colourOf: k => k.startsWith("waiting") ? (pill.art ? Theme.alpha(pill.contentArt, Theme.artWaitingOpacity) : Theme.outline)
+        colourOf: k => k.startsWith("waiting") ? (pill.art ? Theme.over(pill.artSurface, pill.contentArt, Theme.artWaitingOpacity) : Theme.outline)
                      : (pill.art ? pill.contentArt : Theme.primary)
     }
     ColourSpring {
@@ -193,7 +199,9 @@ Item {
             }
         }
     }
-    // The job's fill: the pill's own shape, cut at the fill's edge.
+    // The job's fill: a pill of its own from the start (or an unknown size's segment), round at
+    // both ends, so its edge is never a hard cut (the design review, 12.12.2026). Its label's
+    // copy is cut to it.
     Item {
         id: fillClip
         x: pill.fillX
@@ -202,10 +210,9 @@ Item {
         clip: true
         visible: pill.job && width >= 0.5
         Rectangle {
-            x: -fillClip.x
-            width: pill.width
+            width: fillClip.width
             height: pill.height
-            radius: corner.value
+            radius: Math.min(corner.value, width / 2)
             color: pill.fillColour
             antialiasing: true
         }

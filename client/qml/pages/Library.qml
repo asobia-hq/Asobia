@@ -464,7 +464,8 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         selected: page.shell.filters.indexOf("installed") >= 0
                         label: qsTrId("filters.installed")
-                        icon: "download_done"
+                        // A drive, not a check: unselected it must not read as already on.
+                        icon: "hard_drive"
                         onToggled: page.shell.applyFilters(selected ? page.shell.filters.filter(k => k !== "installed")
                                                                     : page.shell.filters.concat(["installed"]))
                     }

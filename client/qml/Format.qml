@@ -161,8 +161,14 @@ QtObject {
     // so it never reads as stuck. `withTime` false leaves the time out (the game page's first
     // seconds, while the estimate still jumps: Theme.etaSettle).
     function jobDetail(job, withTime) {
-        if (!job || job.state !== "running" || job.stage === "saves" || job.verb === "uninstall")
+        if (!job || job.stage === "saves" || job.verb === "uninstall")
             return ""
+        // Paused, waiting its turn, held while you play, or waiting for the player's fix: how
+        // far it got ("12.9 GB of 38.1 GB"), nothing about speed.
+        if (job.state !== "running") {
+            const resting = job.state === "paused" || job.state === "queued" || job.state === "held" || jobWaitsForFix(job)
+            return resting && job.total > 0 ? qsTrId("install.of").arg(bytes(job.done)).arg(bytes(job.total)) : ""
+        }
         const parts = []
         if (job.total > 0)
             //% "%1 of %2"
@@ -203,29 +209,47 @@ QtObject {
         return job !== null && job !== undefined && job.state === "failed"
                && (job.error === "install.network_off" || (job.error === "install.no_space" && job.done > 0))
     }
-    // The one thing that fixes a failed job: { action, label }, or null. Actions (Main.qml
+    // The one thing that fixes a failed job: { action, label, icon }, or null. Actions (Main.qml
     // `fixJob`): "downloads_on" (turns the games' switch on; waiting jobs go on), "pick_drive"
     // (the Download dialog again; what is downloaded stays), "pick_folder", "sign_in",
-    // "retry".
-    function jobFix(job) {
+    // "retry". `canChoose`: the daemon plans downloads (the Download dialog's drives and
+    // folder); without it, and for an update or a check of the files, which stay where the
+    // game is, a full disk or a folder that cannot be written to is "Try again": no choice is
+    // offered that cannot be kept.
+    function jobFix(job, canChoose) {
         if (!job || job.state !== "failed")
             return null
+        const choose = canChoose === true && job.verb === "install"
         switch (job.error) {
         //% "Turn on"
-        case "install.network_off": return { action: "downloads_on", label: qsTrId("install.fix.turn_on") }
-        case "install.no_space": return { action: "pick_drive", label: qsTrId("install.pick_drive") }
-        //% "Pick a folder"
-        case "install.cannot_write": return { action: "pick_folder", label: qsTrId("install.fix.pick_folder") }
+        case "install.network_off": return { action: "downloads_on", label: qsTrId("install.fix.turn_on"), icon: "download" }
+        case "install.no_space":
+            if (choose)
+                return { action: "pick_drive", label: qsTrId("install.pick_drive"), icon: "hard_drive" }
+            break
+        case "install.cannot_write":
+            if (choose)
+                //% "Pick a folder"
+                return { action: "pick_folder", label: qsTrId("install.fix.pick_folder"), icon: "folder_open" }
+            break
         //% "Sign in again"
-        case "install.signed_out": return { action: "sign_in", label: qsTrId("install.fix.sign_in") }
+        case "install.signed_out": return { action: "sign_in", label: qsTrId("install.fix.sign_in"), icon: "link" }
         //% "Try now"
-        case "install.unreachable": return { action: "retry", label: qsTrId("install.fix.try_now") }
+        case "install.unreachable": return { action: "retry", label: qsTrId("install.fix.try_now"), icon: "refresh" }
         case "install.not_owned":
         case "install.not_ours":
         case "install.files_left": return null
         }
         //% "Try again"
-        return { action: "retry", label: qsTrId("downloads.retry") }
+        return { action: "retry", label: qsTrId("downloads.retry"), icon: "refresh" }
+    }
+    // The card's short word of a job (a cover is narrow): as jobState, but the games' switch
+    // off says only that ("Downloads are off"; the pane and the page say "Waiting: ...").
+    function cardJobState(job) {
+        if (job && job.state === "failed" && job.error === "install.network_off")
+            //% "Downloads are off"
+            return qsTrId("card.downloads_off")
+        return jobState(job)
     }
     // The Download dialog's size line: "I'll download 38.1 GB, it takes 45.2 GB on disk";
     // "Takes 45.2 GB" when the two read the same; bytes -1 when not known.

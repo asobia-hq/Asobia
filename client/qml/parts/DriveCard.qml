@@ -61,9 +61,11 @@ ChoiceCard {
             radius: height / 2
             color: Theme.outline
         }
+        // This game: never thinner than Theme.space150, so a small game on a big drive still
+        // shows (the design review, 12.12.2026: 6 px read as nothing).
         Rectangle {
             x: taken.width + Theme.progressGap
-            width: Math.max(0, parent.width * gameGlide.value - Theme.progressGap)
+            width: gameGlide.value > 0.0005 ? Math.max(Theme.space150, parent.width * gameGlide.value - Theme.progressGap) : 0
             visible: width > 0.5
             height: parent.height
             radius: height / 2

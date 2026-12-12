@@ -63,8 +63,10 @@ Item {
     readonly property real shownScale: resize.value * fluidScale
     readonly property Item coverArt: coverLoader.item
     readonly property alias previewItem: preview
-    readonly property alias jobLine: jobLine
-    readonly property alias jobRing: jobRing
+    // Made only while the card has a job to show (a library of hundreds of cards carries no
+    // shade, line or ring it does not show): null otherwise.
+    readonly property Item jobLine: jobAreaParts.item ? jobAreaParts.item.line : null
+    readonly property Item jobRing: jobRingLoader.item
     readonly property alias quickHitItem: quickHit
 
     // ---- trailer preview: once the card has been lit for Theme.trailerDelay (skimming the
@@ -174,9 +176,13 @@ Item {
         }
     }
     readonly property string fact: job !== null
-                                   ? Format.jobState(job)
+                                   ? Format.cardJobState(job)
                                    : failed
-                                   ? Format.jobState(lastJob)
+                                   ? Format.cardJobState(lastJob)
+                                   // Done a moment ago, before the library is listed again:
+                                   // the job's word, not the old row's "Not on disk".
+                                   : doneHold.running && lastDone !== null && lastDone.verb === "install"
+                                   ? qsTrId("downloads.row.installed")
                                    : hidden
                                    //% "Hidden"
                                    ? qsTrId("card.hidden")
@@ -544,32 +550,40 @@ Item {
                 anchors.fill: parent
                 opacity: Math.max(0, Math.min(1, lineIn.value))
                 visible: opacity > 0.005 && card.shownJob !== null
-                // The cover's own corner at the bottom; the top of the shade is clear.
-                Rectangle {
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.bottom: parent.bottom
-                    height: Theme.jobScrimHeight + radius
-                    radius: corner.value
-                    gradient: Gradient {
-                        GradientStop { position: 0; color: Theme.alpha(Theme.scrim, 0) }
-                        GradientStop { position: 1; color: Theme.alpha(Theme.scrim, Theme.jobScrimOpacity) }
+                Loader {
+                    id: jobAreaParts
+                    anchors.fill: parent
+                    active: card.shownJob !== null
+                    sourceComponent: Item {
+                        readonly property alias line: jobLine
+                        // The cover's own corner at the bottom; the top of the shade is clear.
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            height: Theme.jobScrimHeight + radius
+                            radius: corner.value
+                            gradient: Gradient {
+                                GradientStop { position: 0; color: Theme.alpha(Theme.scrim, 0) }
+                                GradientStop { position: 1; color: Theme.alpha(Theme.scrim, Theme.jobScrimOpacity) }
+                            }
+                        }
+                        ProgressLine {
+                            id: jobLine
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            anchors.margins: Theme.space150
+                            progress: card.jobProgress
+                            tick: card.jobTick
+                            waiting: card.jobWaiting
+                            failed: card.shownJob !== null && card.shownJob.state === "failed" && !Format.jobWaitsForFix(card.shownJob)
+                            label: card.fact
+                            // The card's own name says it (", Downloading · 34%"): the line adds no
+                            // second stop for screen readers.
+                            Accessible.ignored: true
+                        }
                     }
-                }
-                ProgressLine {
-                    id: jobLine
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.bottom: parent.bottom
-                    anchors.margins: Theme.space150
-                    progress: card.jobProgress
-                    tick: card.jobTick
-                    waiting: card.jobWaiting
-                    failed: card.shownJob !== null && card.shownJob.state === "failed" && !Format.jobWaitsForFix(card.shownJob)
-                    label: card.fact
-                    // The card's own name says it (", Downloading · 34%"): the line adds no
-                    // second stop for screen readers.
-                    Accessible.ignored: true
                 }
             }
 
@@ -637,7 +651,7 @@ Item {
                             anchors.centerIn: parent
                             name: card.quickMode === "pause" ? "pause"
                                 : card.quickMode === "resume" ? "download"
-                                : card.quickMode === "retry" ? "refresh"
+                                : card.quickMode === "retry" ? (card.shell.jobFixOf(card.lastJob) || { icon: "refresh" }).icon
                                 : Format.playIcon(card.playState, card.installed)
                             filled: true
                             size: parent.ringed ? Theme.iconMedium : Theme.iconPlay
@@ -654,21 +668,26 @@ Item {
             // morphs. Were it the drawn button, the pop's overshoot would move its edge back and
             // forth under a pointer that stands still, and the hover with it.
             // The job's progress around the button (it only draws: the button says what it is).
-            CircularProgress {
-                id: jobRing
+            Loader {
+                id: jobRingLoader
                 z: 3
                 x: quick.x
                 y: quick.y
-                size: quick.width
                 width: quick.width
                 height: quick.height
-                scale: quick.scale
-                visible: quick.visible && card.lineJob !== null
-                standalone: false
-                progress: card.jobProgress
-                tick: card.jobTick
-                waiting: card.jobWaiting
-                failed: card.failedForGood
+                active: card.lineJob !== null
+                sourceComponent: CircularProgress {
+                    size: quick.width
+                    width: quick.width
+                    height: quick.height
+                    scale: quick.scale
+                    visible: quick.visible && card.lineJob !== null
+                    standalone: false
+                    progress: card.jobProgress
+                    tick: card.jobTick
+                    waiting: card.jobWaiting
+                    failed: card.failedForGood
+                }
             }
             Item {
                 id: quickHit
@@ -694,13 +713,14 @@ Item {
                     case "resume": return qsTrId("card.resume_named").arg(card.name)
                     case "retry":
                         // Try again, or the fix the failure asks for ("Turn on", "Sign in again").
-                        return Format.jobFix(card.lastJob) !== null && Format.jobFix(card.lastJob).action !== "retry"
-                               ? card.quickTip + ": " + card.name
+                        return card.shell.jobFixOf(card.lastJob) !== null && card.shell.jobFixOf(card.lastJob).action !== "retry"
+                               ? qsTrId("downloads.action_named").arg(card.quickTip).arg(card.name)
                                //% "Try again: “%1”"
                                : qsTrId("card.retry_named").arg(card.name)
                     }
                     return card.playState !== "idle"
-                           ? Format.playLabel(card.playState, true) + ", " + card.name
+                           //% "%1, “%2”"
+                           ? qsTrId("card.state_named").arg(Format.playLabel(card.playState, true)).arg(card.name)
                            : card.installed
                              //% "Play %1"
                              ? qsTrId("card.play_named").arg(card.name)

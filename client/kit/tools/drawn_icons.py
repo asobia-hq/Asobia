@@ -184,6 +184,16 @@ def refresh_shape():
     return pen
 
 
+def error_shape():
+    """Material's "error" in the outline style: a circle with an exclamation mark (a bar and
+    a dot, the dot a very short stroke whose round caps make it round)."""
+    pen = Pen()
+    pen.circle(12, 12, 8.5)
+    pen.move(12, 7.5).line(12, 12.5)
+    pen.move(12, 16.2).line(12, 16.3)
+    return pen
+
+
 def speaker(pen):
     """A loudspeaker facing right, the body of Material's "volume_up" and "volume_off"."""
     pen.move(3.5, 9.5).line(7, 9.5).line(11.5, 5.5).line(11.5, 18.5).line(7, 14.5)
@@ -375,6 +385,7 @@ def glyphs():
         "videocam_off": with_slash(camera_shape()),
         "link": link_shape(),
         "refresh": refresh_shape(),
+        "error": error_shape(),
     }
 
 

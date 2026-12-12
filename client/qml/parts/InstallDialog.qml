@@ -245,7 +245,9 @@ ModalDialog {
                 need: dialog.needBytes
                 width: drives.cardWidth
                 height: drives.column ? implicitHeight : drives.rowHeight
-                selected: modelData.id === dialog.disk
+                // A drive without room is never shown chosen, not even the daemon's own
+                // choice: it reads as off, and nothing else at once.
+                selected: modelData.id === dialog.disk && modelData.free >= dialog.needBytes
                 onChosen: dialog.chooseDisk(modelData.id)
                 onConfirmed: dialog.start()
             }
