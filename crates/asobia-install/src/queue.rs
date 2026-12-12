@@ -270,11 +270,28 @@ impl Job {
 }
 
 /// A game an engine of Asobia installed: only that engine updates, repairs or removes it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Installation {
     pub game: String,
     pub target: Target,
     pub engine: String,
+    /// The last folder the engine named for the game's files ([`Queue::remember_folder`]):
+    /// kept so that an uninstall after the engine forgot the game can still name what
+    /// stayed. Personal: never in a log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+// Not derived: the folder may hold the user's name.
+impl std::fmt::Debug for Installation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Installation")
+            .field("game", &self.game)
+            .field("target", &self.target)
+            .field("engine", &self.engine)
+            .field("folder", &self.folder.is_some())
+            .finish()
+    }
 }
 
 /// A new job.
@@ -473,6 +490,14 @@ impl Queue {
 
     pub fn owners(&self) -> &[Installation] {
         &self.owners
+    }
+
+    /// Keeps `folder` as the last folder the owner's engine named for the game's files
+    /// ([`Installation::folder`]). Nothing for a game no engine of Asobia installed.
+    pub fn remember_folder(&mut self, game: &str, folder: &str) {
+        if let Some(owner) = self.owners.iter_mut().find(|o| o.game == game) {
+            owner.folder = Some(folder.to_owned());
+        }
     }
 
     /// Whether a job goes on without the user: one queued, running or held (a paused one
@@ -802,6 +827,7 @@ impl Queue {
                             game: job.game.clone(),
                             target: job.target.clone(),
                             engine: job.engine.clone(),
+                            folder: None,
                         }),
                     ),
                 });
@@ -843,7 +869,14 @@ impl Queue {
             self.unfinished.retain(|g| *g != game);
         }
         match owner_change {
-            Some((game, Some(owner))) => {
+            Some((game, Some(mut owner))) => {
+                // The folder the engine named stays known (an update keeps the game where
+                // it is) until it names another.
+                if let Some(old) = self.owners.iter().find(|o| {
+                    o.game == game && o.engine == owner.engine && o.target == owner.target
+                }) {
+                    owner.folder.clone_from(&old.folder);
+                }
                 self.owners.retain(|o| o.game != game);
                 self.owners.push(owner);
             }

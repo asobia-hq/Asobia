@@ -1204,9 +1204,109 @@ fn rt2_an_update_that_fails_at_once_touched_nothing() {
         failure.map(|f| (f.kind, f.untouched)),
         Some((kinds::SIGNED_OUT.to_owned(), true))
     );
-    // A failure on the way (here the program crashing) may have changed files.
-    steer(&w.core.accounts().folder(&signed.key), &["install=crash"])
+    // A failure on the way (here the program crashing mid-download) may have changed files.
+    steer(&w.core.accounts().folder(&signed.key), &["fail_late=crash"])
         .unwrap_or_else(|e| panic!("{e}"));
     let failure = e.run(&work("Sugar", Verb::Update), &Ctl::default()).err();
     assert_eq!(failure.map(|f| f.untouched), Some(false));
+}
+
+// ----- after the third look at the Epic installs (12.12.2026) ----------------------------
+
+/// legendary's refusals (the sign-in gone, not in the list, not installed) after the same
+/// run already began its work (the sizes, a progress line) may have changed files: a
+/// plain failure, never "untouched", so the game waits for a check of its files. Before,
+/// the kind alone made them untouched.
+#[test]
+fn rt3_a_refusal_after_the_work_began_is_not_untouched() {
+    let w = world();
+    let signed = sign_in(&w);
+    let e = engine(&w, Arc::new(AtomicBool::new(true)));
+    first_install(&e);
+    let folder = w.core.accounts().folder(&signed.key);
+    for (late, kind) in [
+        ("signed_out", kinds::SIGNED_OUT),
+        ("not_owned", kinds::NOT_OWNED),
+        ("not_installed", kinds::FAILED),
+    ] {
+        steer(&folder, &[&format!("fail_late={late}")]).unwrap_or_else(|e| panic!("{e}"));
+        let failure = e.run(&work("Sugar", Verb::Update), &Ctl::default()).err();
+        assert_eq!(
+            failure.map(|f| (f.kind, f.untouched)),
+            Some((kind.to_owned(), false)),
+            "{late}"
+        );
+    }
+}
+
+/// A run that failed before any sign of work (a real network error, not the switch; a
+/// crash at once) changed no file whatever the kind: the update that fails at once leaves
+/// the game playable. Before, only legendary's own refusals were untouched.
+#[test]
+fn rt3_a_failure_before_any_sign_of_work_is_untouched() {
+    let w = world();
+    let signed = sign_in(&w);
+    let e = engine(&w, Arc::new(AtomicBool::new(true)));
+    first_install(&e);
+    let folder = w.core.accounts().folder(&signed.key);
+    for (what, kind) in [("offline", kinds::UNREACHABLE), ("crash", kinds::FAILED)] {
+        steer(&folder, &[&format!("install={what}")]).unwrap_or_else(|e| panic!("{e}"));
+        let failure = e.run(&work("Sugar", Verb::Update), &Ctl::default()).err();
+        assert_eq!(
+            failure.map(|f| (f.kind, f.untouched)),
+            Some((kind.to_owned(), true)),
+            "{what}"
+        );
+    }
+}
+
+/// A listed account whose folder is gone cannot say "no games": the game's files may be
+/// on the disk. The engine cannot say it forgot the game, and an uninstall is not
+/// finished. Before, the missing folder read as an empty list: the owner went and no copy
+/// of the saves was made. A later run makes the folder again (empty, without the mark of
+/// a new sign-in): still "cannot tell".
+#[test]
+fn rt3_an_account_whose_folder_went_cannot_tell() {
+    let w = world();
+    let signed = sign_in(&w);
+    let e = engine(&w, Arc::new(AtomicBool::new(true)));
+    first_install(&e);
+    let target = work("Sugar", Verb::Uninstall).target;
+    assert!(!e.forgot(&target), "legendary still has it");
+    let folder = w.core.accounts().folder(&signed.key);
+    std::fs::remove_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(w.core.accounts().installed(&signed.key), None);
+    assert!(!e.forgot(&target), "a folder that went is not \"no games\"");
+    let failure = e.run(&work("Sugar", Verb::Uninstall), &Ctl::default());
+    assert_eq!(
+        failure.map_err(|f| (f.kind, f.retryable)),
+        Err((kinds::FAILED.to_owned(), true))
+    );
+    // A run of the account makes its folder again, empty: still "cannot tell".
+    w.core
+        .accounts()
+        .prepare(&signed.key)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(folder.is_dir());
+    assert_eq!(w.core.accounts().installed(&signed.key), None);
+    assert!(!e.forgot(&target));
+    // The whole folder of the accounts gone, while accounts are listed: cannot tell.
+    std::fs::remove_dir_all(w.core.accounts().root()).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!w.core.accounts().all_lists_readable());
+    assert!(!e.forgot(&target));
+}
+
+/// A new sign-in's folder holds the mark: with no list yet, it has no games, and an
+/// account without games still goes on sign-out.
+#[test]
+fn rt3_a_new_sign_ins_folder_has_no_games_yet() {
+    let w = world();
+    let signed = sign_in(&w);
+    let accounts = w.core.accounts();
+    assert_eq!(accounts.installed(&signed.key), Some(Vec::new()));
+    assert!(accounts.all_lists_readable());
+    w.core
+        .sign_out(&signed.key, false)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(w.core.accounts().list().is_empty());
 }

@@ -10,12 +10,18 @@ use crate::queue::{SavesCopy, Stage};
 #[derive(Default)]
 struct Recorder {
     events: Mutex<Vec<Job>>,
+    /// Each event's job id and whether its game's files were half done (Q9).
+    marks: Mutex<Vec<(String, bool)>>,
     saved: Mutex<Option<Saved>>,
 }
 
 impl Sink for Recorder {
-    fn changed(&self, job: &Job) {
+    fn changed(&self, job: &Job, files_unfinished: bool) {
         self.events.lock().unwrap().push(job.clone());
+        self.marks
+            .lock()
+            .unwrap()
+            .push((job.id.0.clone(), files_unfinished));
     }
     fn save(&self, saved: &Saved) {
         *self.saved.lock().unwrap() = Some(saved.clone());
@@ -43,19 +49,25 @@ impl Recorder {
     }
 }
 
-/// Fails every uninstall's saves step when told to; counts the calls.
+/// Fails every uninstall's saves step when told to; counts the calls and keeps the
+/// owner's folder each uninstall was given.
 #[derive(Default)]
 struct SavesHook {
     fail: Option<Failure>,
     calls: AtomicUsize,
     panic: bool,
+    folders: Mutex<Vec<Option<String>>>,
 }
 
 impl Hooks for SavesHook {
-    fn before(&self, job: &Job) -> Result<Option<Guard>, Failure> {
+    fn before(&self, job: &Job, owner: Option<&Installation>) -> Result<Option<Guard>, Failure> {
         if job.verb != Verb::Uninstall {
             return Ok(None);
         }
+        self.folders
+            .lock()
+            .unwrap()
+            .push(owner.and_then(|o| o.folder.clone()));
         self.calls.fetch_add(1, Ordering::SeqCst);
         assert!(!self.panic, "a bug in a hook");
         match &self.fail {
@@ -392,4 +404,95 @@ fn a_shutdown_keeps_the_job_and_the_next_start_goes_on_from_its_bytes() {
         engine.calls()[0].resume_from,
         FakeGame::default().size / 16 * 4
     );
+}
+
+/// The folder the engine named after a finished install stays with the owner, and the hook
+/// before an uninstall gets it even once the engine names none any more (it forgot the
+/// game): the daemon can still say what stayed there.
+#[test]
+fn rt3_the_engines_last_folder_stays_with_the_owner() {
+    let games = std::path::Path::new("Games");
+    let hook = Arc::new(SavesHook::default());
+    let (s, _engine, rec) = setup(
+        FakeEngine::new("fake", &["epic"]).with_games_dir(games),
+        Arc::clone(&hook) as Arc<dyn Hooks>,
+    );
+    s.submit(request("a", "g", Verb::Install)).unwrap();
+    wait_for("done", || phase_of(&s, "a") == Some(Phase::Done));
+    let kept = games.join("Appg").to_str().map(str::to_owned);
+    assert_eq!(s.owner_of("g").and_then(|o| o.folder), kept);
+    let saved = rec.saved.lock().unwrap().clone().unwrap();
+    assert_eq!(saved.owners[0].folder, kept, "kept in the file too");
+    assert!(
+        !format!("{:?}", saved.owners[0]).contains("Games"),
+        "the folder stays out of Debug"
+    );
+    // A new scheduler whose engine names no folder (it forgot the game): the owner's
+    // folder from the file still reaches the hook.
+    let hook = Arc::new(SavesHook::default());
+    let engine = Arc::new(FakeEngine::new("fake", &["epic"]));
+    let s = Scheduler::new(
+        Queue::restore(saved, 1),
+        vec![engine as Arc<dyn InstallEngine>],
+        Arc::clone(&hook) as Arc<dyn Hooks>,
+        Arc::new(Recorder::default()),
+        timing(),
+    );
+    s.submit(request("u", "g", Verb::Uninstall)).unwrap();
+    wait_for("done", || phase_of(&s, "u") == Some(Phase::Done));
+    assert_eq!(*hook.folders.lock().unwrap(), vec![kept]);
+}
+
+/// Each job's news says whether its game's files are half done now (Q9): a cancelled
+/// update does, one whose engine failed before it touched a file does not.
+#[test]
+fn rt3_the_news_say_whether_the_files_are_half_done() {
+    let fails = FakeGame {
+        fail: Some((0, Failure::untouched(kinds::NETWORK_OFF, true))),
+        ..FakeGame::default()
+    };
+    let owner = |game: &str| Installation {
+        game: game.to_owned(),
+        target: request("x", game, Verb::Update).target,
+        engine: "fake".to_owned(),
+        folder: None,
+    };
+    let saved = Saved {
+        version: Saved::VERSION,
+        owners: vec![owner("g"), owner("u")],
+        ..Saved::default()
+    };
+    let engine = Arc::new(FakeEngine::new("fake", &["epic"]).with_game("Appu", fails));
+    let rec = Arc::new(Recorder::default());
+    let s = Scheduler::new(
+        Queue::restore(saved, 1),
+        vec![Arc::clone(&engine) as Arc<dyn InstallEngine>],
+        Arc::new(NoHooks),
+        Arc::clone(&rec) as Arc<dyn Sink>,
+        timing(),
+    );
+    engine.hold("Appg", 2);
+    s.submit(request("c", "g", Verb::Update)).unwrap();
+    wait_for("running", || {
+        s.job(&JobId("c".into())).is_some_and(|j| j.done_bytes > 0)
+    });
+    s.cancel(&JobId("c".into())).unwrap();
+    wait_for("cancelled", || phase_of(&s, "c") == Some(Phase::Cancelled));
+    engine.release("Appg");
+    s.submit(request("f", "u", Verb::Update)).unwrap();
+    wait_for("failed", || phase_of(&s, "f") == Some(Phase::Failed));
+    let last = |id: &str| {
+        rec.marks
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(j, _)| j == id)
+            .map(|(_, m)| *m)
+    };
+    assert_eq!(last("c"), Some(true), "half an update stays");
+    assert_eq!(last("f"), Some(false), "nothing was touched");
+    let listed = s.jobs_and_marks();
+    assert!(listed.iter().any(|(j, m)| j.id.0 == "c" && *m));
+    assert!(listed.iter().any(|(j, m)| j.id.0 == "f" && !*m));
 }

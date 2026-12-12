@@ -421,6 +421,7 @@ fn a_restored_file_is_checked_by_the_owner_rule_again() {
             external_id: format!("App{game}"),
         },
         engine: engine.to_owned(),
+        folder: None,
     };
     let mut q = Queue::new(1);
     for (job, game, verb) in [

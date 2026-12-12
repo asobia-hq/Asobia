@@ -111,6 +111,7 @@ mod tests {
                     external_id: "X".into(),
                 },
                 engine: "fake".into(),
+                folder: Some("Games/X".into()),
             }],
             unfinished: vec!["epic-y".into()],
         };

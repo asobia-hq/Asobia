@@ -101,13 +101,17 @@ engine (`scheduler/tests.rs`), the daemon's over the protocol
   install or an uninstall of it finishes (or its engine let it go, below): a
   cancelled update leaves half of it on the disk. Its launch is
   `install.files_unfinished`; the window's end of such a job says to check the
-  files first. Kept in the file (`unfinished`). A run whose engine failed
-  before it touched any file (`Failure::untouched`: the network switch off,
-  no sign-in, its program missing, nothing to work on, an account held) takes
-  back the mark it set, so an update that fails at once leaves the game
-  playable; a mark an earlier job set stays, and so does one after any other
-  failure or a stop (the engine cannot tell what it changed). After a restart
-  mid-run the mark stays.
+  files first, only when the job says the game is marked
+  (`InstallJob.files_unfinished`: a cancel that crosses a failure which
+  touched nothing ends `cancelled` with no mark, and the window does not guess
+  from the state and the verb). Kept in the file (`unfinished`). A run whose
+  engine failed before it touched any file (`Failure::untouched`: the network
+  switch off, no sign-in, its program missing, nothing to work on, an account
+  held, any failure before the engine showed a sign of work) takes back the
+  mark it set, so an update that fails at once leaves the game playable; a
+  mark an earlier job set stays, and so does one after any other failure or a
+  stop (the engine cannot tell what it changed). After a restart mid-run the
+  mark stays.
 
 Beside the queue, two rules keep a game off files that change:
 
@@ -216,6 +220,16 @@ engine's folder is `<base>` even when the store's files have no copy of the
 game; with no folder, a `<base>` or `<root>` rule of the game is a gap ("cannot
 be found right now": the copy is incomplete and asks "without a copy?"), never
 "not on this computer", which would let a copy without them pass for complete.
+With the engine's folder known, a `<root>` the store's files do not give stays
+"not on this computer", as for the same game installed by the store's own
+launcher (Epic has no `<root>`: a `<root>` rule of an Epic game would else
+make every copy incomplete for ever, and a required copy before an uninstall
+fail every time).
+
+**The last folder** the engine named is kept with the game's owner
+(`Installation::folder` in `installs.json`: personal, never in a log): the
+scheduler asks the engine before every job and after a finished install,
+update or repair, and keeps the old one while the engine names none.
 
 **An engine that forgot the game** (`InstallEngine::forgot`: it can tell for
 sure that it keeps nothing of it any more, every list it keeps read; a run
@@ -226,7 +240,12 @@ asks neither for the engine's folder (gone with the game) nor for a copy of
 the saves (nothing is deleted): the engine runs and says how it ends (an
 uninstall finished, the owner goes; an update or a repair
 `install.not_installed`). Before, such a job ended `saves.game_busy` and the
-owner stayed for ever. "Cannot tell" (a list that cannot be read) is "keeps
+owner stayed for ever. An uninstall of such a game whose last folder is still
+there (a local absolute folder, not a root, anything at its path) does not
+say "removed": the engine had nothing to delete, so its files and any saves
+in it stayed. The job ends `install.files_left` naming that folder (as when
+the engine itself leaves files), the owner goes, and Asobia deletes nothing
+itself. "Cannot tell" (a list that cannot be read) is "keeps
 it": the folder rule above stays. Not done yet: a game whose stale owner has
 no job on its way still answers `saves.game_busy` to every saves request
 until it is downloaded again (forgetting an owner outside a job is the

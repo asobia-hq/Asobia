@@ -31,7 +31,7 @@ use asobia_rpc::methods::epic::{
     EpicAccountRef, EpicAccounts, EpicSignIn, EpicSignInParams, EpicSignInPhase, EpicSignOut,
     EpicState, EpicToolState,
 };
-use asobia_rpc::methods::installs::{InstallJob, InstallPhase};
+use asobia_rpc::methods::installs::{InstallJob, InstallPhase, InstallsList};
 use asobia_rpc::methods::library::{
     GameInstall, GameSummary, InstallBlock, LibraryList, LibraryListParams,
 };
@@ -659,4 +659,78 @@ fn rt2_an_uninstall_going_on_after_legendary_forgot_the_game_forgets_the_owner()
     client.close();
     stop(daemon);
     assert_eq!(by, None);
+}
+
+/// Q8 again, but the folder legendary last named for the game is still on the disk
+/// (legendary forgot the game, its files stayed): the job does not say "removed". It ends
+/// `install.files_left` naming the folder, the owner goes, and nothing is deleted. Before,
+/// it ended "finished" without a look at the folder: gigabytes and any saves stayed,
+/// unnamed.
+#[test]
+fn rt3_an_uninstall_after_legendary_forgot_the_game_names_the_folder_left() {
+    let s = setup("rt3-left");
+    let daemon = start(&s, tool_there(&s));
+    let (client, events) = connect(&s);
+    client
+        .call::<EpicSignIn>(&EpicSignInParams::default())
+        .unwrap();
+    sign_in_end(&events);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while listed(&client, &s.game).install_block.is_some() {
+        assert!(Instant::now() < deadline, "Download never came");
+        thread::sleep(Duration::from_millis(50));
+    }
+    client
+        .call::<GameInstall>(&GameRef {
+            game: GameId(s.game.clone()),
+        })
+        .unwrap();
+    assert_eq!(job_end(&events).state, InstallPhase::Done);
+    client.close();
+    stop(daemon);
+    let file = s.data.join("installs.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    // The folder legendary named after the install is kept with the owner.
+    let folder = PathBuf::from(saved["owners"][0]["folder"].as_str().unwrap());
+    assert!(folder.ends_with(APP), "{}", folder.display());
+    write(&folder.join("Saved/slot1.sav"), "forty hours");
+    let mut lists = Vec::new();
+    rt2_find(&s.data, "installed.json", &mut lists);
+    assert_eq!(lists.len(), 1);
+    write(&lists[0], "{}");
+    let target = saved["owners"][0]["target"].clone();
+    saved["jobs"] = serde_json::json!([{
+        "id": "rt3-job", "game": s.game, "target": target, "verb": "uninstall",
+        "engine": "legendary", "disk": "?", "phase": "queued", "order": 99,
+        "files_going": true
+    }]);
+    write(&file, serde_json::to_string(&saved).unwrap());
+    let daemon = start(&s, tool_there(&s));
+    let (client, _events) = connect(&s);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let ended = loop {
+        let queue = client.call::<InstallsList>(&NoParams {}).unwrap();
+        if let Some(job) = queue
+            .jobs
+            .into_iter()
+            .find(|j| j.job.0 == "rt3-job" && j.state.is_final())
+        {
+            break job;
+        }
+        assert!(Instant::now() < deadline, "the job never ended");
+        thread::sleep(Duration::from_millis(100));
+    };
+    let by = listed(&client, &s.game).installed_by;
+    client.close();
+    stop(daemon);
+    assert_eq!(ended.state, InstallPhase::Failed);
+    let error = ended.error.unwrap();
+    assert_eq!(error.kind, "install.files_left");
+    assert_eq!(
+        error.params.get("folder").and_then(|f| f.as_str()),
+        folder.to_str()
+    );
+    assert_eq!(by, None, "the owner went");
+    assert!(folder.join("Saved/slot1.sav").is_file(), "nothing deleted");
 }

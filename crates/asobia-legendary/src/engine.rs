@@ -22,6 +22,9 @@
 //!                             next run goes on from legendary's own resume file
 //! network switch off       -> nothing that goes online starts; a run online ends:
 //!                             install.network_off (retryable)
+//! untouched (Q9)           -> a failure before any sign of work (a line that legendary
+//!                             began, the sizes, progress, resume data) changed no file:
+//!                             Failure::untouched, whatever its kind; after one, never
 //! ```
 
 use std::sync::Arc;
@@ -85,6 +88,9 @@ impl LegendaryEngine {
     }
 
     /// One run for one account. `resume_from`: the bytes an earlier run of the job did.
+    /// `began` turns true at the first sign that legendary began its work on the game
+    /// ([`Line::Began`], the sizes, progress, resume data): from then on a failure may have
+    /// changed files; before it, none did ([`Failure::untouched`]).
     fn run_once(
         &self,
         key: &AccountKey,
@@ -92,6 +98,7 @@ impl LegendaryEngine {
         command: &Command,
         resume_from: u64,
         control: &dyn Control,
+        began: &mut bool,
     ) -> Once {
         let online_needed = command.profile().online;
         let mut tally = Tally::default();
@@ -117,6 +124,19 @@ impl LegendaryEngine {
             command,
             &mut |text| {
                 let line = output::read(text, listing);
+                if matches!(
+                    line,
+                    Line::Began
+                        | Line::InstallSize(_)
+                        | Line::DownloadSize(_)
+                        | Line::Progress(_)
+                        | Line::Downloaded(_)
+                        | Line::Resumed
+                        | Line::PrerequisitesFollow
+                        | Line::Done
+                ) {
+                    *began = true;
+                }
                 // The components follow their announcement on the standard output, one per
                 // line; a line of the log between them (the other output) changes nothing.
                 match &line {
@@ -159,10 +179,12 @@ impl LegendaryEngine {
             self.core.changed(sign_ins);
         }
         let uninstall = matches!(command, Command::Uninstall { .. });
+        // Whether the failure may have changed files: only once legendary began its work.
+        let fail = failure_of(*began);
         match result {
             Err(RunFailed::Run(RunError::Stopped)) => {
                 if online_needed && !(self.online)() {
-                    Once::Failed(Failure::new(kinds::NETWORK_OFF, true))
+                    Once::Failed(fail(kinds::NETWORK_OFF, true))
                 } else {
                     Once::Stopped
                 }
@@ -170,7 +192,7 @@ impl LegendaryEngine {
             Err(RunFailed::Unavailable) => Once::Unavailable,
             // The program was never started.
             Err(RunFailed::Tool(_)) => Once::Failed(Failure::untouched(kinds::FAILED, false)),
-            Err(RunFailed::Run(_)) => Once::Failed(Failure::new(kinds::FAILED, true)),
+            Err(RunFailed::Run(_)) => Once::Failed(fail(kinds::FAILED, true)),
             // legendary forgets a game whose files it could not all delete, and ends well:
             // the engine no longer has it, and the window names the folder that stayed.
             Ok(ran) if uninstall && ran.code == 0 && files_left => {
@@ -186,14 +208,18 @@ impl LegendaryEngine {
                 Once::Finished
             }
             Ok(_) => match said.unwrap_or(Said::Other) {
-                Said::NotOwned => Once::NotOwned,
-                Said::NoSpace => Once::Failed(Failure::new(kinds::NO_SPACE, false)),
-                Said::CannotWrite => Once::Failed(Failure::new(kinds::CANNOT_WRITE, false)),
-                Said::SignedOut => Once::SignedOut,
-                Said::Unreachable => Once::Failed(Failure::new(kinds::UNREACHABLE, true)),
-                Said::NotInstalled => Once::Failed(Failure::untouched(kinds::FAILED, false)),
-                Said::FilesLeft => Once::Failed(Failure::new(kinds::FILES_LEFT, false)),
-                Said::Aborted | Said::Other => Once::Failed(Failure::new(kinds::FAILED, true)),
+                // legendary's refusals before its work give way to the next account; after
+                // it began (a sign-in that went mid-download), they are failures of the run.
+                Said::NotOwned if !*began => Once::NotOwned,
+                Said::NotOwned => Once::Failed(fail(kinds::NOT_OWNED, false)),
+                Said::SignedOut if !*began => Once::SignedOut,
+                Said::SignedOut => Once::Failed(fail(kinds::SIGNED_OUT, false)),
+                Said::NoSpace => Once::Failed(fail(kinds::NO_SPACE, false)),
+                Said::CannotWrite => Once::Failed(fail(kinds::CANNOT_WRITE, false)),
+                Said::Unreachable => Once::Failed(fail(kinds::UNREACHABLE, true)),
+                Said::NotInstalled => Once::Failed(fail(kinds::FAILED, false)),
+                Said::FilesLeft => Once::Failed(fail(kinds::FILES_LEFT, false)),
+                Said::Aborted | Said::Other => Once::Failed(fail(kinds::FAILED, true)),
             },
         }
     }
@@ -210,6 +236,16 @@ impl LegendaryEngine {
     fn account_now(&self, key: &AccountKey) -> (bool, Option<Vec<AppName>>) {
         let accounts = self.core.accounts();
         (accounts.signed_in(key), accounts.installed(key))
+    }
+}
+
+/// How a failure is made once a run ended: [`Failure::untouched`] while legendary had not
+/// begun its work on the game (nothing of it changed), [`Failure::new`] after.
+fn failure_of(began: bool) -> fn(&str, bool) -> Failure {
+    if began {
+        Failure::new
+    } else {
+        Failure::untouched
     }
 }
 
@@ -295,7 +331,8 @@ impl InstallEngine for LegendaryEngine {
     /// Every failure before legendary began its work is [`Failure::untouched`] (no file of
     /// the game changed): nothing to work on, the network switch off, the program missing,
     /// every account refused by legendary before it starts (not in its list, its sign-in
-    /// gone) or held by a sign-in or a sign-out.
+    /// gone) or held by a sign-in or a sign-out, and any failure of a run that showed no
+    /// sign of work yet (a network error, a crash at once). Once a run began, none is.
     fn run(&self, work: &Work, control: &dyn Control) -> Result<RunEnd, Failure> {
         let Some(app) = AppName::new(&work.target.external_id) else {
             return Err(Failure::untouched(kinds::FAILED, false));
@@ -325,11 +362,12 @@ impl InstallEngine for LegendaryEngine {
         // network) would be the same for every account.
         let mut signed_out = false;
         let mut unavailable = false;
+        let mut began = false;
         for key in &accounts {
             if command.profile().online && !(self.online)() {
-                return Err(Failure::untouched(kinds::NETWORK_OFF, true));
+                return Err(failure_of(began)(kinds::NETWORK_OFF, true));
             }
-            match self.run_once(key, &app, &command, work.resume_from, control) {
+            match self.run_once(key, &app, &command, work.resume_from, control, &mut began) {
                 Once::Finished => return Ok(RunEnd::Finished),
                 Once::Stopped => return Ok(RunEnd::Stopped),
                 Once::Failed(failure) => return Err(failure),
@@ -340,12 +378,13 @@ impl InstallEngine for LegendaryEngine {
         }
         // The account whose sign-in went may be the one that owns it. Each account was
         // refused before legendary began (it checks the sign-in and the list first).
+        let fail = failure_of(began);
         if signed_out {
-            Err(Failure::untouched(kinds::SIGNED_OUT, false))
+            Err(fail(kinds::SIGNED_OUT, false))
         } else if unavailable {
-            Err(Failure::untouched(kinds::FAILED, true))
+            Err(fail(kinds::FAILED, true))
         } else {
-            Err(Failure::untouched(kinds::NOT_OWNED, false))
+            Err(fail(kinds::NOT_OWNED, false))
         }
     }
 }

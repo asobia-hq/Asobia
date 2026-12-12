@@ -156,6 +156,12 @@ pub struct InstallJob {
     /// says so instead of "have fun". Sent only when true.
     #[serde(default, skip_serializing_if = "is_false")]
     pub start_later: bool,
+    /// (1.16) The game's files may be half done now (an update, a repair or an uninstall
+    /// of it began and did not finish; `install.files_unfinished` refuses its launch): a
+    /// cancelled update or check says "check the files" only with this. Not after a job
+    /// whose engine failed before it touched a file. Sent only when true.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub files_unfinished: bool,
 }
 
 fn is_false(b: &bool) -> bool {

@@ -12,7 +12,13 @@
 //!     user.json          legendary's tokens: never read by Asobia, only looked for and
 //!                        deleted on sign-out, moved whole to a row that is there already
 //!     installed.json     the games legendary installed for this account (read: names)
+//!     asobia-new-account Asobia's mark: a new sign-in made this folder (see below)
 //! ```
+//!
+//! **No list is not always "no games".** A folder a new sign-in made holds the mark and no
+//! `installed.json` until legendary installs a game: no games. A listed account whose
+//! folder is gone, or whose folder has neither the mark nor a list (it went and a later
+//! run made it again, empty), cannot tell: its games may be on the disk all the same.
 //!
 //! The key is Asobia's own ([`AccountKey`]), never Epic's id. The folder is in the
 //! daemon's data folder, which belongs to the user only; it is outside the copies of
@@ -33,6 +39,11 @@ pub const CREDENTIALS_FILE: &str = "user.json";
 
 /// legendary's list of installed games in an account's folder.
 pub const INSTALLED_FILE: &str = "installed.json";
+
+/// Asobia's mark in the folder a new sign-in made (legendary never writes or deletes it):
+/// without a list of installed games, only such a folder has "no games". The folder
+/// legendary's runs make again after it went has no mark (`Accounts::prepare`).
+pub const NEW_FOLDER_MARK: &str = "asobia-new-account";
 
 /// The list of accounts.
 pub const ACCOUNTS_FILE: &str = "accounts.json";
@@ -157,9 +168,11 @@ impl Accounts {
             .collect()
     }
 
-    /// The games legendary installed for the account: none when it has no list yet,
-    /// `None` when its list is there but cannot be read (too large, cut short by a crash
-    /// of legendary, which writes it in place): that is not "no games".
+    /// The games legendary installed for the account: none when its folder was made by a
+    /// new sign-in and has no list yet; `None` when it cannot tell: its list is there but
+    /// cannot be read (too large, cut short by a crash of legendary, which writes it in
+    /// place), or its folder is gone or was made again (no list and no mark). That is not
+    /// "no games".
     pub fn installed(&self, key: &AccountKey) -> Option<Vec<AppName>> {
         match self.installed_text(key) {
             Ok(None) => Some(Vec::new()),
@@ -182,18 +195,20 @@ impl Accounts {
     /// holds one (a list of accounts that could not be read is put aside, while its
     /// folders stay). Only then does "no account lists it" mean the game is not there.
     /// With no account and no such folder, no account can hold the game: the game is gone
-    /// (the player signed out of the last account after its games went).
+    /// (the player signed out of the last account after its games went). A listed account
+    /// without its folder cannot tell ([`Accounts::installed`]).
     pub fn all_lists_readable(&self) -> bool {
         let list = self.list();
         list.iter().all(|a| self.installed(&a.key).is_some()) && !self.lists_outside(&list)
     }
 
     /// Whether an account folder that is not in `list` holds a list of installed games, or
-    /// the folder of the accounts cannot be read (cannot tell). None there at all: no.
+    /// the folder of the accounts cannot be read (cannot tell). None there at all: no,
+    /// unless accounts are listed (their folders went with it: cannot tell).
     fn lists_outside(&self, list: &[Account]) -> bool {
         let entries = match std::fs::read_dir(&self.root) {
             Ok(entries) => entries,
-            Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
+            Err(e) => return e.kind() != std::io::ErrorKind::NotFound || !list.is_empty(),
         };
         for entry in entries {
             let Ok(entry) = entry else {
@@ -212,13 +227,21 @@ impl Accounts {
         false
     }
 
-    /// The text of the account's `installed.json`: `Ok(None)` when there is none yet,
-    /// `Err` when it is there but cannot be read (too large, not a file).
+    /// The text of the account's `installed.json`: `Ok(None)` when there is none yet in a
+    /// folder a new sign-in made ([`NEW_FOLDER_MARK`]), `Err` when it cannot be read (too
+    /// large, not a file) or the folder cannot tell (gone, or made again without the mark).
     fn installed_text(&self, key: &AccountKey) -> Result<Option<String>, ()> {
-        let path = self.folder(key).join(INSTALLED_FILE);
+        let folder = self.folder(key);
+        let path = folder.join(INSTALLED_FILE);
         let meta = match std::fs::metadata(&path) {
             Ok(meta) => meta,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return if folder.join(NEW_FOLDER_MARK).is_file() {
+                    Ok(None)
+                } else {
+                    Err(())
+                };
+            }
             Err(_) => return Err(()),
         };
         if !meta.is_file() || meta.len() > MAX_INSTALLED_BYTES {
@@ -235,11 +258,24 @@ impl Accounts {
             .find(|k| self.installed(k).is_some_and(|games| games.contains(app)))
     }
 
-    /// Makes the account's folder and its `config.ini` (written again every time).
+    /// Makes the account's folder and its `config.ini` (written again every time). A
+    /// folder made here again after it went has no [`NEW_FOLDER_MARK`]: it cannot say "no
+    /// games" until legendary writes a list into it.
     pub fn prepare(&self, key: &AccountKey) -> std::io::Result<()> {
         let folder = self.folder(key);
         std::fs::create_dir_all(&folder)?;
         write_whole(&folder.join("config.ini"), CONFIG_INI.as_bytes())
+    }
+
+    /// [`Accounts::prepare`] for a new sign-in, which makes the folder: also its
+    /// [`NEW_FOLDER_MARK`], so its missing list is "no games".
+    pub fn prepare_new(&self, key: &AccountKey) -> std::io::Result<()> {
+        self.prepare(key)?;
+        write_whole(
+            &self.folder(key).join(NEW_FOLDER_MARK),
+            b"Asobia made this folder for a new sign-in.
+",
+        )
     }
 
     /// Adds the account, or replaces the one of the same key, and keeps the list.
@@ -382,7 +418,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let accounts = Accounts::open(dir.path());
         for n in [1, 2] {
-            accounts.prepare(&key(n)).unwrap_or_else(|e| panic!("{e}"));
+            accounts
+                .prepare_new(&key(n))
+                .unwrap_or_else(|e| panic!("{e}"));
             accounts
                 .put(Account {
                     key: key(n),

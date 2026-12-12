@@ -48,6 +48,11 @@ pub enum Line {
         name: String,
         command: String,
     },
+    /// legendary began its work on the game: `Preparing download for ...`, `Verifying
+    /// "..."` (a repair), `Removing "..." from "..."...` and `Uninstalling DLC ...` (an
+    /// uninstall). Before such a line (or the sizes, the progress, resume data) it changed
+    /// no file of the game.
+    Began,
     /// The work ended well: `Finished installation process in ...`, `Game has been
     /// uninstalled.`, `Successfully logged in as ...`, `User data deleted.`.
     Done,
@@ -149,6 +154,13 @@ pub fn read(line: &str, prerequisites: bool) -> Line {
     }
     if text.starts_with("Skipping ") && text.ends_with(" files based on resume data.") {
         return Line::Resumed;
+    }
+    if text.starts_with("Preparing download for ")
+        || text.starts_with("Verifying \"")
+        || text.starts_with("Removing \"")
+        || text.starts_with("Uninstalling DLC ")
+    {
+        return Line::Began;
     }
     if text.starts_with("Finished installation process in ")
         || text == "Game has been uninstalled."
@@ -663,6 +675,25 @@ mod tests {
         );
         assert_eq!(
             read("Skipping 12 files based on resume data.", false),
+            Line::Other
+        );
+    }
+
+    /// The lines legendary 0.21.1 prints as it begins its work on a game (read from its
+    /// source): before them it changed no file.
+    #[test]
+    fn the_start_of_the_work_is_read() {
+        for line in [
+            "[cli] INFO: Preparing download for \"Fake Sugar\" (Sugar)...",
+            "[cli] INFO: Verifying \"Fake Sugar\" version \"1\"",
+            "[cli] INFO: Removing \"Fake Sugar\" from \"somewhere\"...",
+            "[cli] INFO: Uninstalling DLC \"Extra\"...",
+        ] {
+            assert_eq!(read(line, false), Line::Began, "{line}");
+        }
+        assert_eq!(read("Preparing download for x", false), Line::Other);
+        assert_eq!(
+            read("[cli] INFO: Preparing something else", false),
             Line::Other
         );
     }

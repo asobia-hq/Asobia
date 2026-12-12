@@ -177,11 +177,12 @@ QtObject {
             //% "I didn't delete “%1”: it stays on the disk."
             return qsTrId("install.cancelled_uninstall").arg(name)
         // Half an update or half a check is on the disk: the game waits for a check of its
-        // files (the daemon refuses to start it until then).
-        if (job.state === "cancelled" && job.verb === "update")
+        // files (the daemon refuses to start it until then). Only the daemon can tell
+        // (`unfinished`): an update stopped before it touched a file left the game whole.
+        if (job.state === "cancelled" && job.unfinished && job.verb === "update")
             //% "I stopped updating “%1”. Its files are half done: check them before you play."
             return qsTrId("install.cancelled_update").arg(name)
-        if (job.state === "cancelled" && job.verb === "repair")
+        if (job.state === "cancelled" && job.unfinished && job.verb === "repair")
             //% "I stopped checking the files of “%1”. Check them again before you play."
             return qsTrId("install.cancelled_repair").arg(name)
         // Files stayed in a folder the daemon names: the folder is said too.

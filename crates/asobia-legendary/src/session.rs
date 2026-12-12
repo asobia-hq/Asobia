@@ -315,7 +315,13 @@ impl Legendary {
         if !new && self.accounts.signed_in(&key) {
             return Err(SignInError::AlreadySignedIn);
         }
-        self.accounts.prepare(&key).map_err(|_| SignInError::Io)?;
+        // A new account's folder carries the mark that its missing list is "no games".
+        let prepared = if new {
+            self.accounts.prepare_new(&key)
+        } else {
+            self.accounts.prepare(&key)
+        };
+        prepared.map_err(|_| SignInError::Io)?;
         // What is not kept goes: a new folder whole; in a row (signed out before), the
         // sign-in legendary left there, whoever it is.
         let undo = |e: SignInError| {

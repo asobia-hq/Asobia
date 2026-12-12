@@ -16,6 +16,7 @@
 //! | `install=no_space` / `not_owned` / `offline` / `signed_out` / `expired` / `hang` / `crash` / `silent` | how an install, update or repair goes (`expired`: the sign-in is refused, and legendary deletes it, as 0.21.1 does) |
 //! | `files=<n>` | how many files a repair checks first, each a progress line on the standard output (default 3) |
 //! | `resume=yes` | the download goes on from an earlier run (`Skipping ... resume data`) |
+//! | `fail_late=signed_out` / `not_owned` / `not_installed` / `crash` | an install, update or repair prints that failure after its work began (the sizes and one progress line), and ends with 1 |
 //! | `uninstall=files_left` | an uninstall cannot delete the game's files, forgets the game and ends well, as 0.21.1 does |
 //! | `tokens=yes` | also prints lines that hold tokens (the scrubber's test) |
 //! | `tick=<ms>` | the pause between two progress lines (default 10) |
@@ -434,6 +435,10 @@ fn install(
                 step * 8
             ),
         );
+        if let Some(late) = scenario.get("fail_late") {
+            say(world, late_failure(late));
+            return 1;
+        }
         say(
             world,
             "[DLManager] INFO:  - Cache usage: 1.00 MiB, active tasks: 4",
@@ -605,6 +610,18 @@ impl Spawner for FakeSpawner {
             stdout: Box::new(out_read) as Box<dyn Read + Send>,
             stderr: Box::new(err_read),
         })
+    }
+}
+
+/// The line `fail_late=<what>` prints (legendary 0.21.1's words for each).
+fn late_failure(what: &str) -> &'static str {
+    match what {
+        "signed_out" => "[cli] ERROR: Login failed! Cannot continue with download process.",
+        "not_owned" => {
+            "[cli] ERROR: Could not find \"Sugar\" in list of available games, did you type the name correctly?"
+        }
+        "not_installed" => "[cli] ERROR: Game is not installed!",
+        _ => "Traceback (most recent call last):",
     }
 }
 

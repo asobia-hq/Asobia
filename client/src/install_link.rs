@@ -60,6 +60,9 @@ pub struct JobRow {
     pub files_going: bool,
     /// (1.16) A finished install of a game Asobia cannot start yet: no "have fun".
     pub start_later: bool,
+    /// (1.16) The game's files may be half done (Q9): a cancelled update or check says
+    /// "check the files" only then.
+    pub files_unfinished: bool,
     /// The folder files stayed in (`install.files_left`), as the daemon names it; empty
     /// otherwise. Shown, never opened or parsed.
     pub folder: String,
@@ -136,6 +139,7 @@ impl JobRow {
                         | InstallPhase::Unknown
                 ),
             start_later: job.start_later && job.state == InstallPhase::Done,
+            files_unfinished: job.files_unfinished,
             folder,
         })
     }
@@ -323,7 +327,8 @@ pub fn to_json(rows: &[JobRow]) -> String {
                 "job": r.job, "game": r.game, "verb": r.verb, "state": r.state,
                 "stage": r.stage, "done": r.done, "total": r.total, "rate": r.rate,
                 "eta": r.eta, "error": r.error, "going": r.files_going,
-                "startLater": r.start_later, "folder": r.folder,
+                "startLater": r.start_later, "unfinished": r.files_unfinished,
+                "folder": r.folder,
             })
         })
         .collect();
@@ -350,6 +355,7 @@ mod tests {
             error: None,
             files_going: false,
             start_later: false,
+            files_unfinished: false,
         }
     }
 
@@ -439,6 +445,29 @@ mod tests {
         );
         let json = to_json(&[JobRow::of(&done).unwrap()]);
         assert!(json.contains("\"startLater\":false"), "{json}");
+    }
+
+    /// Whether the game's files are half done reaches the window as the daemon says it: a
+    /// cancelled update over a failure that touched nothing is not "half done". Before, the
+    /// window guessed from the state and the verb.
+    #[test]
+    fn rt3_half_done_files_are_the_daemons_word() {
+        let mut cancelled = job("u", InstallPhase::Cancelled);
+        cancelled.verb = InstallVerb::Update;
+        let json: serde_json::Value =
+            serde_json::from_str(&to_json(&[JobRow::of(&cancelled).unwrap()])).unwrap();
+        assert_eq!(json[0]["unfinished"], false);
+        cancelled.files_unfinished = true;
+        let json: serde_json::Value =
+            serde_json::from_str(&to_json(&[JobRow::of(&cancelled).unwrap()])).unwrap();
+        assert_eq!(json[0]["unfinished"], true);
+        // An older daemon sends no such field: never "half done".
+        let wire = serde_json::json!({
+            "job": "u", "game": "epic-x", "verb": "update", "state": "cancelled",
+            "done_bytes": 0
+        });
+        let old: InstallJob = serde_json::from_value(wire).unwrap();
+        assert!(!JobRow::of(&old).unwrap().files_unfinished);
     }
 
     #[test]

@@ -42,8 +42,9 @@ use std::time::Duration;
 
 use asobia_api::HostPath;
 use asobia_install::{
-    Added, Failure, Guard, Hooks, InstallEngine, Job, LaunchRefused, NotStoppable, Phase, Queue,
-    Refused, Request, Saved, SavesCopy, Scheduler, Sink, Stage, Target, Timing, Verb,
+    Added, Failure, Guard, Hooks, InstallEngine, Installation, Job, LaunchRefused, NotStoppable,
+    Phase, Queue, Refused, Request, Saved, SavesCopy, Scheduler, Sink, Stage, Target, Timing, Verb,
+    kinds,
 };
 use asobia_platform::opener::Opener;
 use asobia_rpc::error::codes;
@@ -334,9 +335,9 @@ impl Installs {
         InstallsListResult {
             jobs: self
                 .scheduler
-                .jobs()
+                .jobs_and_marks()
                 .iter()
-                .map(|job| wire(job, start_later(&self.library, job)))
+                .map(|(job, unfinished)| wire(job, start_later(&self.library, job), *unfinished))
                 .collect(),
             state_seq,
         }
@@ -597,8 +598,9 @@ fn verb_word(verb: Verb) -> &'static str {
     }
 }
 
-/// A job as the protocol shows it; `start_later` as [`start_later`] says.
-pub fn wire(job: &Job, start_later: bool) -> InstallJob {
+/// A job as the protocol shows it; `start_later` as [`start_later`] says,
+/// `files_unfinished` as the queue says of its game (Q9).
+pub fn wire(job: &Job, start_later: bool, files_unfinished: bool) -> InstallJob {
     InstallJob {
         job: JobId(job.id.0.clone()),
         game: GameId(job.game.clone()),
@@ -628,6 +630,7 @@ pub fn wire(job: &Job, start_later: bool) -> InstallJob {
         error: job.failure.as_ref().map(failure_error),
         files_going: job.files_going && job.is_active(),
         start_later,
+        files_unfinished,
     }
 }
 
@@ -677,7 +680,7 @@ impl DaemonHooks {
 }
 
 impl Hooks for DaemonHooks {
-    fn before(&self, job: &Job) -> Result<Option<Guard>, Failure> {
+    fn before(&self, job: &Job, owner: Option<&Installation>) -> Result<Option<Guard>, Failure> {
         let game = GameId(job.game.clone());
         let lock = match job.verb {
             // Files of a game that is not installed: nothing to start meanwhile.
@@ -685,6 +688,15 @@ impl Hooks for DaemonHooks {
             Verb::Update | Verb::Repair => self.launcher.lock_for_files(&game, self.keeps(job)),
             Verb::Uninstall => {
                 let keeps = self.keeps(job);
+                // The engine forgot the game, but the folder it last named is still there:
+                // its files (and any saves in it) stayed. The engine has nothing to delete
+                // and Asobia deletes nothing itself: the job says what stayed, and where,
+                // and the owner goes.
+                if keeps == EngineKeeps::Nothing
+                    && let Some(folder) = owner.and_then(left_behind)
+                {
+                    return Err(Failure::gone(kinds::FILES_LEFT, Some(folder)));
+                }
                 // Q8: a restart goes on deleting, with no copy of a half-deleted folder. An
                 // engine that keeps nothing of the game deletes nothing: no copy either.
                 if job.files_going || keeps == EngineKeeps::Nothing {
@@ -702,6 +714,15 @@ impl Hooks for DaemonHooks {
     }
 }
 
+/// The folder the owner's engine last named, when it is a local absolute folder that is
+/// not a root and something is still there (never followed: a link there counts too).
+fn left_behind(owner: &Installation) -> Option<String> {
+    let folder = owner.folder.as_deref()?;
+    let usable =
+        asobia_core::launch::usable_dir(&HostPath::new(folder), asobia_platform::host_os());
+    (usable && std::fs::symlink_metadata(folder).is_ok()).then(|| folder.to_owned())
+}
+
 /// The queue's news: `install.changed`, `library.changed` when a job ended done (or its
 /// engine let the game go), and the queue's file.
 struct BusSink {
@@ -716,11 +737,15 @@ struct BusSink {
 }
 
 impl Sink for BusSink {
-    fn changed(&self, job: &Job) {
+    fn changed(&self, job: &Job, files_unfinished: bool) {
         let Some(bus) = self.events.get() else {
             return;
         };
-        let _ = bus.emit::<InstallChangedEvent>(wire(job, start_later(&self.library, job)));
+        let _ = bus.emit::<InstallChangedEvent>(wire(
+            job,
+            start_later(&self.library, job),
+            files_unfinished,
+        ));
         match job.phase {
             // Who installed the game changed: the window lists again.
             Phase::Done => {

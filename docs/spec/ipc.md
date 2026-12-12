@@ -257,7 +257,8 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
   accounts through legendary (`epic.accounts`, `epic.sign_in`,
   `epic.sign_in_cancel`, `epic.sign_out`, the `epic.changed` event,
   `install_block: sign_in`, the jobs' `install.signed_out`, `install.not_owned`
-  and `install.network_off`; feature `epic_accounts`, see `legendary.md`).
+  and `install.network_off`, `InstallJob.files_unfinished`; feature
+  `epic_accounts`, see `legendary.md`).
 - A second hello on the same connection is `protocol.hello_repeated`.
 - Events start flowing only after the hello (earlier ones are not sent and
   not kept). An event may arrive before the hello's own answer.
@@ -1567,7 +1568,9 @@ the window. Every account is signed in at once (one legendary folder each).
 - `game.launch` of a game with an update, a repair or an uninstall on its way
   (in any state: its files may be half done) is `install.game_busy`; of a game
   such a job left unfinished (cancelled, failed), `install.files_unfinished`
-  until an update, a repair, an install or an uninstall of it finishes; any
+  until an update, a repair, an install or an uninstall of it finishes (1.16:
+  each `InstallJob` says so in `files_unfinished`, the window's only source
+  for "check the files"); any
   other launch holds every job at once. A job that changes a game's files holds
   the game's launch lock while its engine runs, and starts only while no
   program runs from the game's folder (for a game an engine installed, the
@@ -1870,6 +1873,7 @@ type InstallJob = {             // 1.15
   error?: Error,               // only with "failed"
   files_going?: true,          // an uninstall whose files already go: no pause, no cancel
   start_later?: true,          // 1.16: a finished install of a game Asobia cannot start yet (no "have fun")
+  files_unfinished?: true,     // 1.16: the game's files may be half done now (install.files_unfinished); a cancelled update or check says "check the files" only with this
 }
 type EpicState = {              // 1.16
   tool: {state: "unsupported" | "missing" | "downloading" | "ready" | "bad",

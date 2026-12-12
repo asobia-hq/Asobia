@@ -118,6 +118,7 @@ folder and has no command to switch; the author's decision, 11.12.2026):
   installed.json                   what legendary installed for this account (Asobia reads its keys
                                    and each game's `install_path`; one that cannot be read is not
                                    "no games")
+  asobia-new-account               Asobia's mark: a new sign-in made this folder (below)
 <data>/tools/legendary/0.21.1/legendary.exe
 <data>/tools/legendary/tmp/run-*/  one TEMP per run, deleted when the run ends (however it ends);
                                    any left behind, and `_MEI*` of older Asobias, go at the start
@@ -174,6 +175,21 @@ folder and has no command to switch; the author's decision, 11.12.2026):
   a repeated uninstall finishes and the owner goes. That certainty is also
   what the engine answers to `forgot` (`install.md`, "An engine that forgot
   the game").
+- **No `installed.json` is "no games" only in a folder a new sign-in made.**
+  A new sign-in writes the mark `asobia-new-account` into the folder it makes
+  (legendary never writes or deletes it, and keeps `installed.json` once it
+  wrote it, `{}` when empty). A listed account whose folder is gone, or whose
+  folder holds neither the mark nor a list, cannot tell (a list that cannot be
+  read): its games may be on the disk, so `forgot` is false and an uninstall
+  is `install.failed` (retryable), never "finished" with no copy of the saves.
+  This is why every later run may make the folder again (`Accounts::prepare`,
+  for `config.ini`) without harm: such a folder has no mark. Likewise the
+  whole `<data>/epic` gone while accounts are listed cannot tell. Left open:
+  a folder that went, signed in again and then given a new game by legendary
+  has a list again, and a game of before is then "not listed"; and accounts
+  signed in before 12.12.2026 without a list (never a download) have no mark
+  and stay "cannot tell" (and listed after a sign-out) until legendary writes
+  their list.
 - **The game's folder** is its `install_path` in the owner's `installed.json`
   (`InstallEngine::folder`, checked by the daemon: `install.md`, "The folder
   of a game an engine installed"): its saves' `<base>`, the folder no program
@@ -281,11 +297,16 @@ download goes through the same switch.
 
 A failure before legendary began its work is `untouched` (`install.md`, Q9):
 nothing to work on, the switch off before the run, the program missing, every
-account held by a sign-in or a sign-out, and legendary's own refusals that it
-prints before it changes anything (the sign-in gone, not in the list of
-games, not installed; read from its source: `install` checks the sign-in and
-the game first). Any other failure, and a run the switch ended, may have
-changed files.
+account held by a sign-in or a sign-out, and any failure of a run before its
+first sign of work, whatever its kind (legendary's own refusals: the sign-in
+gone, not in the list of games, not installed; a real network error; a crash
+at once). A sign of work is a line that legendary began (`Preparing download
+for`, `Verifying "` for a repair, `Removing "` or `Uninstalling DLC` for an
+uninstall), the sizes, progress, resume data, the components list or the line
+of a good end; read from its source: `install` checks the sign-in and the
+game before it prints them. After a sign of work, any failure (even a refusal
+of the same words, which then no longer gives way to the next account) may
+have changed files.
 
 ## Tests
 
@@ -322,9 +343,12 @@ changed files.
   at all (PyInstaller builds may ignore `PYTHON*` variables): nothing depends
   on them (lines are decoded leniently, any bytes are a sign of life); the
   fake demands the first only as a check of Asobia's own environment.
-- That legendary 0.21.1 changes no file of a game before it prints a failed
-  sign-in or "not in the list" for an update or a repair (read from its
-  source only; the failure is then `untouched` and the game stays playable).
+- That legendary 0.21.1 changes no file of a game before it prints one of
+  its signs of work (`Preparing download for`, `Verifying "`, `Removing "`,
+  `Uninstalling DLC`, the sizes) for an update, a repair or an uninstall:
+  read from its source only. A failure before them is `untouched` and the
+  game stays playable; if a real run touched files before such a line, a
+  half-changed game could be started.
 - What the real legendary prints for an uninstall over files that are gone,
   and whether "please remove manually" comes on every uninstall that leaves
   the player's own files (saves) in the folder.
