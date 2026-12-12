@@ -74,10 +74,10 @@ pub struct Row {
     /// unless the "show hidden" filter is on, and its card's menu offers to bring it back.
     pub hidden: bool,
     /// Why a game that is not installed has no Download, as its wire name (`later`,
-    /// `folder_missing`, `unfinished`, `store_missing`, `other`; protocol 1.14); empty when Download is offered
+    /// `folder_missing`, `unfinished`, `store_missing`, `other`; protocol 1.15); empty when Download is offered
     /// (or the game is installed).
     pub install_block: &'static str,
-    /// The install engine of Asobia that installed the game (protocol 1.15), such as
+    /// The install engine of Asobia that installed the game (protocol 1.16), such as
     /// `legendary`: the card menu offers to remove it from the disk only then. Empty for
     /// none, and for a word that is not a plain engine id ([`engine_id`]).
     pub installed_by: String,
@@ -717,7 +717,7 @@ pub fn engine_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
-/// The wire name of a reason why a game has no Download (protocol 1.14).
+/// The wire name of a reason why a game has no Download (protocol 1.15).
 pub fn install_block_name(block: InstallBlock) -> &'static str {
     match block {
         InstallBlock::Later => "later",

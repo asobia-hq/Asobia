@@ -103,11 +103,11 @@ pub const FEATURES: &[&str] = &[
     // 1.12: `game.trailer`'s `from_ms` and `release`, and `start_ms` in its answer (a quality
     // switch in the media viewer where the trailer is; trailers/media/views.rs).
     "trailer_switch",
-    // 1.15: Asobia's own downloads: `game.install` answers a job, `game.update`,
+    // 1.16: Asobia's own downloads: `game.install` answers a job, `game.update`,
     // `game.repair`, `game.uninstall`, `installs.*`, `install.changed`,
     // `GameSummary.installed_by` (install/).
     "installs",
-    // 1.16: Epic's accounts through legendary: `epic.accounts`, `epic.sign_in`,
+    // 1.17: Epic's accounts through legendary: `epic.accounts`, `epic.sign_in`,
     // `epic.sign_in_cancel`, `epic.sign_out`, `epic.changed`; `install_block: sign_in`;
     // the jobs' `install.signed_out`, `install.not_owned`, `install.network_off` (epic/).
     "epic_accounts",
@@ -126,9 +126,9 @@ pub struct Services {
     pub manual: Arc<ManualGames>,
     /// `library.identify` (1.6, a prototype).
     pub identifier: Arc<crate::identify::Identifier>,
-    /// `game.install` and Asobia's own downloads (1.15).
+    /// `game.install` and Asobia's own downloads (1.16).
     pub installs: Arc<Installs>,
-    /// Epic's accounts through legendary (1.16); `None`: no Epic this run (`EpicRuns::Off`).
+    /// Epic's accounts through legendary (1.17); `None`: no Epic this run (`EpicRuns::Off`).
     pub epic: Option<Arc<crate::epic::Epic>>,
 }
 
@@ -142,7 +142,7 @@ pub fn router(library: Arc<Library>, services: Services) -> Router {
     base_router(router, library, services)
 }
 
-/// The `epic_accounts` methods (protocol 1.16): Epic's accounts through legendary
+/// The `epic_accounts` methods (protocol 1.17): Epic's accounts through legendary
 /// (`epic/`). Without Epic this run, the state says `unsupported` and the rest refuse.
 fn epic_methods(router: Router, services: &Services) -> Router {
     use asobia_rpc::methods::epic::{
@@ -177,7 +177,7 @@ fn epic_methods(router: Router, services: &Services) -> Router {
         })
 }
 
-/// The `installs` methods (protocol 1.15): Asobia's own downloads (`install/`).
+/// The `installs` methods (protocol 1.16): Asobia's own downloads (`install/`).
 fn install_methods(router: Router, library: Arc<Library>, services: &Services) -> Router {
     let (updater, repairer, remover, lister) = (
         Arc::clone(&services.installs),
@@ -513,6 +513,7 @@ fn base_router(router: Router, library: Arc<Library>, services: Services) -> Rou
                     state_seq,
                     hero: d.hero,
                     logo: d.logo,
+                    logo_position: d.logo_position,
                 }),
                 Err(None) => Err(RpcError::new(codes::UNKNOWN_GAME)),
                 Err(Some(e)) => {

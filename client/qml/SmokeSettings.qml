@@ -202,7 +202,7 @@ Item {
                 }
             },
             400,
-            // ---- Epic (protocol 1.16; the card parts/EpicCard.qml, the dialogs
+            // ---- Epic (protocol 1.17; the card parts/EpicCard.qml, the dialogs
             // parts/EpicAccounts.qml; the fake daemon's legendary, src/fake_epic.rs): the card's
             // Connect asks first (the consent, with legendary's version, licence and source
             // while it is not here), then the card waits in place of a dialog, greets the

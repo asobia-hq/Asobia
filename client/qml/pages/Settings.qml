@@ -217,7 +217,7 @@ Item {
     // account: Sign out, or Sign in again), "epic_add" (Add an Epic account), "cache", "note"
     // (words only), "licence", "caption" (a label that
     // starts a new group), "soon", "about".
-    // Epic's accounts through legendary (protocol 1.16): the daemon's state as JSON
+    // Epic's accounts through legendary (protocol 1.17): the daemon's state as JSON
     // (src/epic_link.rs), {} without them.
     readonly property var epic: {
         try {

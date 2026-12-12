@@ -269,6 +269,7 @@ pub(crate) fn copy_of(host: &dyn HostApi, game: &InstalledGame, issues: &mut Iss
         local_assets: Vec::new(),
         remote_assets: Vec::new(),
         store_page: store_page_of(game),
+        store_art: None,
         cloud: CloudInfo::default(),
         flags: CopyFlags {
             anti_cheat: None,

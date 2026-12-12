@@ -1,4 +1,4 @@
-//! Epic accounts in the fake daemon (protocol 1.16, feature `epic_accounts`): a made-up
+//! Epic accounts in the fake daemon (protocol 1.17, feature `epic_accounts`): a made-up
 //! legendary that is "downloaded" and "signs in" in a few made-up steps, without any
 //! program, window or network.
 //!

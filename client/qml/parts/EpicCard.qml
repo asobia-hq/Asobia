@@ -3,7 +3,7 @@ import QtQuick
 import Asobia.Kit
 import Asobia.App
 
-// "Epic games without the Epic launcher": the settings' card for Epic (protocol 1.16,
+// "Epic games without the Epic launcher": the settings' card for Epic (protocol 1.17,
 // docs/spec/legendary.md), at the top of the library's Epic rows (pages/Settings.qml). Every
 // state is the daemon's (`backend.epicState`, src/epic_link.rs); the card guesses nothing.
 //

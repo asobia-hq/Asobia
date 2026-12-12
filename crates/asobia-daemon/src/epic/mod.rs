@@ -1,4 +1,4 @@
-//! Epic accounts (protocol 1.16, feature `epic_accounts`): `epic.accounts`,
+//! Epic accounts (protocol 1.17, feature `epic_accounts`): `epic.accounts`,
 //! `epic.sign_in`, `epic.sign_in_cancel`, `epic.sign_out` and the `epic.changed` event,
 //! over legendary (`asobia-legendary`, `docs/spec/legendary.md`).
 //!

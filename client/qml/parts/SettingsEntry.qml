@@ -137,7 +137,7 @@ SettingRow {
         onClicked: e.page.chooseLanguage()
     }
 
-    // An Epic account (kind "epic_account", protocol 1.16): Sign out, or Sign in again for one
+    // An Epic account (kind "epic_account", protocol 1.17): Sign out, or Sign in again for one
     // whose sign-in went; Add (kind "epic_add") starts a sign-in. The shell hosts the dialogs
     // (parts/EpicAccounts.qml); the button is handed over, so the focus comes back to it. A
     // sign-in on its way without its dialog (the window came back while it ran) gets Stop on

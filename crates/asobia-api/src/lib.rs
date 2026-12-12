@@ -51,7 +51,8 @@ pub mod fake_host;
 pub use account::{Account, StoreUserId, UserIdForm};
 pub use copy::{
     AppKind, AssetKind, CloudInfo, CloudRootOverride, CloudSaveFile, CopyFlags, CopyRecord,
-    InstallState, Installation, LocalAsset, RemoteAsset, SaveRoots, StorePageRef,
+    InstallState, Installation, LocalAsset, LogoPin, LogoPosition, RemoteAsset, SaveRoots,
+    StoreArt, StorePageRef,
 };
 pub use error::ProviderError;
 pub use health::{HealthState, Issue, IssueKind, ProviderHealth};

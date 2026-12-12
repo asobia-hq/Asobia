@@ -1,4 +1,4 @@
-//! Asobia's own downloads (protocol 1.15, feature `installs`), without Qt: the queue's
+//! Asobia's own downloads (protocol 1.16, feature `installs`), without Qt: the queue's
 //! methods and its event, as the window needs them (`docs/spec/install.md`, "The window").
 //!
 //! ```text
@@ -34,7 +34,7 @@ use crate::launch_link::policy;
 
 /// The hello feature of Asobia's own downloads.
 pub const FEATURE_INSTALLS: &str = "installs";
-/// Their minor version (1.15).
+/// Their minor version (1.16).
 pub const INSTALLS_MINOR: u32 = 15;
 
 /// Whether the daemon has the queue.
@@ -172,9 +172,9 @@ pub struct JobRow {
     pub error: String,
     /// An uninstall whose files already go: no pause, no cancel.
     pub files_going: bool,
-    /// (1.16) A finished install of a game Asobia cannot start yet: no "have fun".
+    /// (1.17) A finished install of a game Asobia cannot start yet: no "have fun".
     pub start_later: bool,
-    /// (1.16) The game's files may be half done (Q9): a cancelled update or check says
+    /// (1.17) The game's files may be half done (Q9): a cancelled update or check says
     /// "check the files" only then.
     pub files_unfinished: bool,
     /// The folder files stayed in (`install.files_left`), as the daemon names it; empty

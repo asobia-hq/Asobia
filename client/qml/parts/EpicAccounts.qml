@@ -3,7 +3,7 @@ import QtQuick
 import Asobia.Kit
 import Asobia.App
 
-// The Epic accounts' dialogs (protocol 1.16, docs/spec/legendary.md), hosted by the shell over
+// The Epic accounts' dialogs (protocol 1.17, docs/spec/legendary.md), hosted by the shell over
 // the whole window and opened from the settings' Epic card (parts/EpicCard.qml) and its
 // "Epic accounts" rows (parts/SettingsEntry.qml), or from a game's "Connect Epic":
 //

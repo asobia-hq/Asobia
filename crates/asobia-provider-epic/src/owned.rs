@@ -327,6 +327,7 @@ fn copy_of(
             item_id: Some(entry.item_id.clone()),
             app_name: Some(entry.app_name.clone()),
         }),
+        store_art: None,
         cloud: CloudInfo::default(),
         flags: CopyFlags::default(),
     }

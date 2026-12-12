@@ -450,6 +450,7 @@ mod tests {
             local_assets: Vec::new(),
             remote_assets: Vec::new(),
             store_page: None,
+            store_art: None,
             cloud: asobia_api::CloudInfo::default(),
             flags: asobia_api::CopyFlags::default(),
         };

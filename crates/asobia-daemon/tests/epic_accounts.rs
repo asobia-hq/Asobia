@@ -1,4 +1,4 @@
-//! Epic accounts (protocol 1.16, feature `epic_accounts`) against a daemon over the real
+//! Epic accounts (protocol 1.17, feature `epic_accounts`) against a daemon over the real
 //! channel, with the fake legendary run inside the test (`asobia_legendary::fake`): it
 //! never goes online and starts no program. The downloads of the queue go through the
 //! legendary engine and the same fake.
@@ -144,6 +144,7 @@ fn seed_epic_game(data: &Path) -> String {
         local_assets: Vec::new(),
         remote_assets: Vec::new(),
         store_page: None,
+        store_art: None,
         cloud: Default::default(),
         flags: Default::default(),
     };
@@ -234,7 +235,7 @@ fn connect(s: &Setup) -> (Client, EventStream) {
         Client::new(StreamTransport::new(reader, writer, Limits::default())).unwrap();
     let hello = client.hello("asobia-test", "0").unwrap();
     assert!(hello.features.iter().any(|f| f == "epic_accounts"));
-    assert!(hello.protocol.minor >= 16);
+    assert!(hello.protocol.minor >= 17);
     (client, events)
 }
 

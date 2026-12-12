@@ -9,7 +9,7 @@ Steam game still opens Steam's own dialog.
 The queue, the contract of an engine, the protocol and the window are here,
 with a **fake engine** for tests and the window's fake daemon. The first real
 engine is **legendary**, run as a program of its own (`legendary.md`, protocol
-1.16): on Windows x64 Epic games say `install_block: sign_in` until an Epic
+1.17): on Windows x64 Epic games say `install_block: sign_in` until an Epic
 account is signed in in the settings, then they get Download.
 
 Code: `crates/asobia-install` (the queue, the engine contract, the scheduler,
@@ -17,7 +17,7 @@ the fake engine; no OS, no protocol, no store), `crates/asobia-daemon/src/instal
 (the methods, the copy of the saves, the queue's file, the watch of launches),
 `crates/asobia-rpc/src/methods/installs.rs` (the wire types). The window:
 `client/src/install_link.rs`, `client/qml/parts/Downloads.qml`,
-`client/qml/parts/InstallDialog.qml`, kit `ProgressLine` and `PlayPill`. Protocol: `ipc.md`, 1.15, feature
+`client/qml/parts/InstallDialog.qml`, kit `ProgressLine` and `PlayPill`. Protocol: `ipc.md`, 1.16, feature
 `installs`.
 
 ```text
@@ -171,7 +171,7 @@ downloaded stays when it stops: cancelling keeps the files for the next try.
 
 A failure is a machine key and whether a retry may help: `install.no_space`,
 `install.cannot_write`, `install.unreachable` (retryable), `install.failed`
-(retryable), (1.16) `install.signed_out`, `install.not_owned`,
+(retryable), (1.17) `install.signed_out`, `install.not_owned`,
 `install.network_off` (retryable), `install.files_left` (the engine forgot the
 game: `gone`, with the folder files stayed in, which the window names),
 `install.not_installed` (an update or a repair of a game the engine no longer

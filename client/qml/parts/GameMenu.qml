@@ -11,7 +11,7 @@ import Asobia.App
 // them again, and remove a game the user added by hand (the daemon's games file loses it;
 // its save copies stay) - the removal asks first, in the kit's dialog. The three go to the
 // daemon (protocol 1.6, feature `game_actions`); a daemon without them serves no menu at
-// all. A game Asobia downloaded itself (protocol 1.15, `installedBy`) also gets "Check
+// all. A game Asobia downloaded itself (protocol 1.16, `installedBy`) also gets "Check
 // files" and "Delete from disk"; the deletion asks first and says what happens to the saves
 // (a copy first; what can be copied when some can't; none when nobody knows where they are
 // or the game keeps none; and, after a copy that did not work, none if the user says so),
@@ -41,7 +41,7 @@ Menu {
     readonly property alias uninstallDelete: uninstallDelete
     // Asobia downloaded the game itself and it is on the disk: it may check or delete it.
     readonly property bool ours: game !== null && game.installed === true && (game.installedBy || "") !== ""
-    // Asobia works on the game now (protocol 1.15): checking or deleting it waits.
+    // Asobia works on the game now (protocol 1.16): checking or deleting it waits.
     readonly property bool busy: game !== null && shell.jobOf(game.gameId) !== null
     //% "Wait until I'm done with this game first"
     readonly property string busyNote: qsTrId("game.menu.wait_for_job")
@@ -305,7 +305,7 @@ Menu {
         }
         onDismissed: open = false
     }
-    // The question before "Delete from disk" (Asobia's own downloads, protocol 1.15). It says
+    // The question before "Delete from disk" (Asobia's own downloads, protocol 1.16). It says
     // what happens to the saves, and sends the daemon the copy that matches what it said:
     //   a copy first                                  -> required
     //   some saves can't be copied (partial, needs_confirm): what can be -> allow_incomplete

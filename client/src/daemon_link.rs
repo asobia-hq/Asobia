@@ -146,7 +146,7 @@ pub fn clear_trailer_cache(link: &Link) -> Result<TrailerCacheCleared, LinkError
 }
 
 /// `game.install`: the daemon opens the store's download of the game (Steam), or (protocol
-/// 1.15) queues a job of its own downloads, whose id it answers.
+/// 1.16) queues a job of its own downloads, whose id it answers.
 pub fn install(link: &Link, id: &str) -> Result<Option<String>, LinkError> {
     let params = GameRef {
         game: GameId(id.to_owned()),

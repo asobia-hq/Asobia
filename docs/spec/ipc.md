@@ -250,10 +250,11 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
   `library.changed` event (feature `live_library`); 1.12 `game.trailer`'s
   `from_ms` and `release` and the answer's `start_ms` (feature
   `trailer_switch`); 1.13 `GameSummary.header`; 1.14
-  `GameSummary.install_block`; 1.15 Asobia's own downloads (`game.install`
+  `GameDetails.logo_position`; 1.15 `GameSummary.install_block`; 1.16 Asobia's
+  own downloads (`game.install`
   answers a job for a store Asobia downloads itself, `game.update`,
   `game.repair`, `game.uninstall`, `installs.*`, the `install.changed` event,
-  `GameSummary.installed_by`; feature `installs`, see `install.md`); 1.16 Epic
+  `GameSummary.installed_by`; feature `installs`, see `install.md`); 1.17 Epic
   accounts through legendary (`epic.accounts`, `epic.sign_in`,
   `epic.sign_in_cancel`, `epic.sign_out`, the `epic.changed` event,
   `install_block: sign_in`, the jobs' `install.signed_out`, `install.not_owned`
@@ -411,33 +412,33 @@ Every failed call answers with this error object:
 | 1508 | `add.already_added` | no | `library.add`: the program is in the library already (`params.game`) |
 | 1509 | `add.steam_game` | no | `library.add`: a Steam game; Steam's games come from Steam |
 | 1510 | `add.not_saved` | yes | `library.add`, (1.6) `game.remove`: the games file could not be read or written just now |
-| 1601 | `install.not_ours` | no | (1.15) `game.update`, `game.repair`, `game.uninstall`: no engine of Asobia installed the game (its store's own launcher did, or another engine): Asobia does not touch it |
-| 1602 | `install.game_busy` | no | (1.15) the game has a job of another kind in the queue already (`params.job`) |
-| 1603 | `install.no_space` | no | (1.15) a job failed: not enough free space on the disk |
-| 1604 | `install.cannot_write` | no | (1.15) a job failed: the folder cannot be written to |
-| 1605 | `install.unreachable` | yes | (1.15) a job failed: the store's servers did not answer |
-| 1606 | `install.failed` | yes | (1.15) a job failed for another reason of its engine |
-| 1607 | `install.files_going` | no | (1.15) `installs.pause`, `installs.cancel`: an uninstall whose files already go is not stopped; it ends by itself |
-| 1608 | `install.queue_unavailable` | no | (1.15) the queue's file of an earlier run could be neither read nor put aside, or a newer Asobia wrote it: no new job this run (its owner could not be kept) |
-| 1609 | `install.signed_out` | no | (1.16) a job failed: the store account the engine needs is signed out, or its sign-in no longer works |
-| 1610 | `install.not_owned` | no | (1.16) a job failed: no signed-in account owns the game |
-| 1611 | `install.network_off` | yes | (1.16) a job failed: the games' network switch (`installs.download`) is off |
-| 1612 | `install.files_left` | no | (1.16) an uninstall could not delete all of the game's files; what stays is to be deleted by hand (the engine forgot the game all the same, so the owner goes and the library changes). `params.folder`: the folder files stayed in, when known (for the window only) |
-| 1613 | `install.not_installed` | no | (1.16) a job failed: an update or a repair of a game its engine no longer has (its record of the game went): there is nothing to update; Download offers it again |
-| 1614 | `install.files_unfinished` | no | (1.16) `game.launch`: an update, a repair or an uninstall of the game began and did not finish (cancelled, failed): its files may be half done until an update, a repair, an install or an uninstall of it finishes ("Check files"). Not after a job whose engine failed before it touched a file (the network switch off, the sign-in gone) |
-| 1701 | `epic.unsupported` | no | (1.16) `epic.sign_in`: no legendary is pinned for this system |
-| 1702 | `epic.tool_missing` | no | (1.16) `epic.sign_in`: legendary is not downloaded; the window asks the user, then calls again with `get_tool` |
-| 1703 | `epic.busy` | no | (1.16) `epic.sign_in`: a sign-in is on its way already |
-| 1704 | `epic.unknown_account` | no | (1.16) `epic.sign_in`, `epic.sign_out`: no such account |
-| 1705 | `epic.account_busy` | yes | (1.16) `epic.sign_out`, `epic.sign_in {account}` (at once, or in `epic.changed`): a run of the account (a download, an update) is on its way |
-| 1706 | `epic.network_off` | no | (1.16) `epic.sign_in`: the network switch is off; in `epic.changed`: it was turned off during the sign-in, which ended |
-| 1707 | `epic.too_many` | no | (1.16) `epic.sign_in`: 8 accounts already |
-| 1708 | `epic.sign_in_failed` | yes | (1.16) in `epic.changed`: the sign-in did not work (legendary said why not, or it ran out of time). legendary's window closed by the user without a sign-in is `cancelled`, not this |
-| 1709 | `epic.unreachable` | yes | (1.16) in `epic.changed`: Epic's servers did not answer during the sign-in |
-| 1710 | `epic.tool_bad` | yes | (1.16) in `epic.changed`: the legendary downloaded or on the disk is not the pinned one; it never runs |
-| 1711 | `epic.tool_download_failed` | yes | (1.16) in `epic.changed`: legendary could not be downloaded |
-| 1712 | `epic.other_account` | yes | (1.16) in `epic.changed`: `epic.sign_in {account}` signed in as another Epic account than that row's (its games would pass to it): refused, that sign-in forgotten. The row's account is the one with its name, or, under another name, one that owns every game the row installed (renamed) |
-| 1713 | `epic.already_signed_in` | no | (1.16) `epic.sign_in {account}`: that row is signed in; sign it out first |
+| 1601 | `install.not_ours` | no | (1.16) `game.update`, `game.repair`, `game.uninstall`: no engine of Asobia installed the game (its store's own launcher did, or another engine): Asobia does not touch it |
+| 1602 | `install.game_busy` | no | (1.16) the game has a job of another kind in the queue already (`params.job`) |
+| 1603 | `install.no_space` | no | (1.16) a job failed: not enough free space on the disk |
+| 1604 | `install.cannot_write` | no | (1.16) a job failed: the folder cannot be written to |
+| 1605 | `install.unreachable` | yes | (1.16) a job failed: the store's servers did not answer |
+| 1606 | `install.failed` | yes | (1.16) a job failed for another reason of its engine |
+| 1607 | `install.files_going` | no | (1.16) `installs.pause`, `installs.cancel`: an uninstall whose files already go is not stopped; it ends by itself |
+| 1608 | `install.queue_unavailable` | no | (1.16) the queue's file of an earlier run could be neither read nor put aside, or a newer Asobia wrote it: no new job this run (its owner could not be kept) |
+| 1609 | `install.signed_out` | no | (1.17) a job failed: the store account the engine needs is signed out, or its sign-in no longer works |
+| 1610 | `install.not_owned` | no | (1.17) a job failed: no signed-in account owns the game |
+| 1611 | `install.network_off` | yes | (1.17) a job failed: the games' network switch (`installs.download`) is off |
+| 1612 | `install.files_left` | no | (1.17) an uninstall could not delete all of the game's files; what stays is to be deleted by hand (the engine forgot the game all the same, so the owner goes and the library changes). `params.folder`: the folder files stayed in, when known (for the window only) |
+| 1613 | `install.not_installed` | no | (1.17) a job failed: an update or a repair of a game its engine no longer has (its record of the game went): there is nothing to update; Download offers it again |
+| 1614 | `install.files_unfinished` | no | (1.17) `game.launch`: an update, a repair or an uninstall of the game began and did not finish (cancelled, failed): its files may be half done until an update, a repair, an install or an uninstall of it finishes ("Check files"). Not after a job whose engine failed before it touched a file (the network switch off, the sign-in gone) |
+| 1701 | `epic.unsupported` | no | (1.17) `epic.sign_in`: no legendary is pinned for this system |
+| 1702 | `epic.tool_missing` | no | (1.17) `epic.sign_in`: legendary is not downloaded; the window asks the user, then calls again with `get_tool` |
+| 1703 | `epic.busy` | no | (1.17) `epic.sign_in`: a sign-in is on its way already |
+| 1704 | `epic.unknown_account` | no | (1.17) `epic.sign_in`, `epic.sign_out`: no such account |
+| 1705 | `epic.account_busy` | yes | (1.17) `epic.sign_out`, `epic.sign_in {account}` (at once, or in `epic.changed`): a run of the account (a download, an update) is on its way |
+| 1706 | `epic.network_off` | no | (1.17) `epic.sign_in`: the network switch is off; in `epic.changed`: it was turned off during the sign-in, which ended |
+| 1707 | `epic.too_many` | no | (1.17) `epic.sign_in`: 8 accounts already |
+| 1708 | `epic.sign_in_failed` | yes | (1.17) in `epic.changed`: the sign-in did not work (legendary said why not, or it ran out of time). legendary's window closed by the user without a sign-in is `cancelled`, not this |
+| 1709 | `epic.unreachable` | yes | (1.17) in `epic.changed`: Epic's servers did not answer during the sign-in |
+| 1710 | `epic.tool_bad` | yes | (1.17) in `epic.changed`: the legendary downloaded or on the disk is not the pinned one; it never runs |
+| 1711 | `epic.tool_download_failed` | yes | (1.17) in `epic.changed`: legendary could not be downloaded |
+| 1712 | `epic.other_account` | yes | (1.17) in `epic.changed`: `epic.sign_in {account}` signed in as another Epic account than that row's (its games would pass to it): refused, that sign-in forgotten. The row's account is the one with its name, or, under another name, one that owns every game the row installed (renamed) |
+| 1713 | `epic.already_signed_in` | no | (1.17) `epic.sign_in {account}`: that row is signed in; sign it out first |
 | 2001 | `saves.unknown_snapshot` | no | no such snapshot of this game |
 | 2002 | `saves.plan_changed` | no | the files changed since the plan; plan again |
 | 2003 | `saves.nothing_to_undo` | no | no restore of this game that ran and can be taken back |
@@ -525,26 +526,26 @@ client does not know read as `unknown`.
 | `game.set_hidden` (1.6, feature `game_actions`) | `{game: GameId, hidden: bool}` | `{}` | `library.unknown_game`, `library.not_saved` |
 | `game.remove` (1.6, feature `game_actions`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_manual`, `add.not_saved`, `library.not_saved` |
 | `game.set_no_saves` (1.6, feature `game_actions`) | `{game: GameId, no_saves: bool}` | `{}` | `library.unknown_game`, `library.not_saved` |
-| `game.install` (1.1, feature `install`; 1.15: a job, feature `installs`) | `{game: GameId}` | `{job?: JobId}` (`{}` for Steam's own dialog and before 1.15) | `library.unknown_game`, `library.not_installable` (also a game an engine of Asobia installed and still has), `library.store_unavailable`; 1.15: `install.game_busy`, `install.not_ours`, `install.queue_unavailable` |
-| `game.update` (1.15, feature `installs`) | `{game: GameId}` | `{job: JobId}` | `library.unknown_game`, `library.not_installable` (the engine that installed it is not there this run), `install.not_ours`, `install.game_busy`, `install.queue_unavailable`; the job's: `saves.game_running` (a program runs from the game's folder), `saves.game_busy` (the game's launch lock is held while its files change, or an engine installed it and its folder is not known), the engine's `install.*` |
-| `game.repair` (1.15, feature `installs`) | `{game: GameId}` | `{job: JobId}` | as `game.update` |
-| `game.uninstall` (1.15, feature `installs`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `rpc.invalid_params` (an unknown `pre_snapshot`), `library.unknown_game`, `library.not_installable`, `install.not_ours`, `install.game_busy`, `install.queue_unavailable`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths`, `saves.vault_unavailable`; the job's: the copy's `saves.*`, `launch.pre_snapshot_incomplete`, the engine's `install.*` |
-| `installs.list` (1.15, feature `installs`) | `{}` | `{jobs: InstallJob[], state_seq: u64}` | |
-| `installs.pause` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job`, `install.files_going` |
-| `installs.resume` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job` |
-| `installs.cancel` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job`, `install.files_going` |
+| `game.install` (1.1, feature `install`; 1.16: a job, feature `installs`) | `{game: GameId}` | `{job?: JobId}` (`{}` for Steam's own dialog and before 1.16) | `library.unknown_game`, `library.not_installable` (also a game an engine of Asobia installed and still has), `library.store_unavailable`; 1.16: `install.game_busy`, `install.not_ours`, `install.queue_unavailable` |
+| `game.update` (1.16, feature `installs`) | `{game: GameId}` | `{job: JobId}` | `library.unknown_game`, `library.not_installable` (the engine that installed it is not there this run), `install.not_ours`, `install.game_busy`, `install.queue_unavailable`; the job's: `saves.game_running` (a program runs from the game's folder), `saves.game_busy` (the game's launch lock is held while its files change, or an engine installed it and its folder is not known), the engine's `install.*` |
+| `game.repair` (1.16, feature `installs`) | `{game: GameId}` | `{job: JobId}` | as `game.update` |
+| `game.uninstall` (1.16, feature `installs`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `rpc.invalid_params` (an unknown `pre_snapshot`), `library.unknown_game`, `library.not_installable`, `install.not_ours`, `install.game_busy`, `install.queue_unavailable`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths`, `saves.vault_unavailable`; the job's: the copy's `saves.*`, `launch.pre_snapshot_incomplete`, the engine's `install.*` |
+| `installs.list` (1.16, feature `installs`) | `{}` | `{jobs: InstallJob[], state_seq: u64}` | |
+| `installs.pause` (1.16, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job`, `install.files_going` |
+| `installs.resume` (1.16, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job` |
+| `installs.cancel` (1.16, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job`, `install.files_going` |
 | `installs.plan` (draft, feature `install_plan`; without `disk`, a game with a download left by its last job is planned on that job's disk and folder; `pick_folder` waits for the user's choice inside the call, so the window waits longer for it) | `{game: GameId, disk?: string, pick_folder?: bool}` | `InstallPlan`: `{plan, download_bytes?, disk_bytes?, disks: [{id, name, free_bytes, total_bytes}], disk, folder, folder_refused?, can_pick_folder, saves: "known" \| "later", windows_parts, accounts?}` (`asobia_rpc::methods::install_plan`; only the window's fake daemon answers it so far) | `library.unknown_game`, `library.not_installable`, `install.game_busy` |
 | `installs.start` (draft, feature `install_plan`) | `{game: GameId, plan: string}` | `{job: JobId}` | those of `game.install`, and `rpc.invalid_params` for a plan the daemon no longer holds |
-| `epic.accounts` (1.16, feature `epic_accounts`) | `{}` | `EpicState` | |
-| `epic.sign_in` (1.16, feature `epic_accounts`) | `{get_tool?: bool, account?: string}` | `{}` (the steps come as `epic.changed`) | `epic.unsupported`, `epic.tool_missing`, `epic.network_off`, `epic.busy`, `epic.too_many`, `epic.unknown_account`, `epic.account_busy`, `epic.already_signed_in` |
-| `epic.sign_in_cancel` (1.16, feature `epic_accounts`) | `{}` | `{}` | |
-| `epic.sign_out` (1.16, feature `epic_accounts`) | `{account: string}` | `{}` | `epic.unsupported`, `epic.unknown_account`, `epic.account_busy` |
+| `epic.accounts` (1.17, feature `epic_accounts`) | `{}` | `EpicState` | |
+| `epic.sign_in` (1.17, feature `epic_accounts`) | `{get_tool?: bool, account?: string}` | `{}` (the steps come as `epic.changed`) | `epic.unsupported`, `epic.tool_missing`, `epic.network_off`, `epic.busy`, `epic.too_many`, `epic.unknown_account`, `epic.account_busy`, `epic.already_signed_in` |
+| `epic.sign_in_cancel` (1.17, feature `epic_accounts`) | `{}` | `{}` | |
+| `epic.sign_out` (1.17, feature `epic_accounts`) | `{account: string}` | `{}` | `epic.unsupported`, `epic.unknown_account`, `epic.account_busy` |
 | `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool, movie?: string, lang?: string, quality?: "480" \| "720" \| "1080", from_ms?: u32, release?: bool}` (1.9: `movie`, `lang`, feature `movies`; 1.10: `quality`, feature `trailer_quality`; 1.12: `from_ms`, `release`, feature `trailer_switch`) | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8, length_ms?: u32, quality?: string, start_ms?: u32}` (1.9: `length_ms`; 1.10: `quality`; 1.12: `start_ms`) | `library.unknown_game`, `net.unavailable`, `net.rate_limited`; with `movie` also `rpc.invalid_params` (an id that is not one of the game's movies, or a game with no Steam copy) |
 | `game.sessions` (1.7, feature `history`) | `{game: GameId, limit?: u32}` (default 200, at most 1000: more is clamped) | `{sessions: PlaySession[], count: u32, total_s: u64, longest_s: u64}` (newest first) | `library.unknown_game` |
 | `game.open_folder` (1.7, feature `open_folder`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installed`, `library.folder_missing`, `library.folder_refused`, `library.folder_not_opened` |
 | `game.about` (1.7, feature `about`) | `{game: GameId, lang?: string}` | `{about?: GameAbout, pending?: bool, screenshots?: ScreenshotRef[], movies?: MovieRef[]}` (1.8: the two lists, feature `media`; missing when empty) | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
 | `game.media` (1.8, feature `media`) | `{game: GameId, id: string, size: "thumb" \| "full", lang?: string, retry?: bool}` (1.9: `retry`, feature `movies`) | `{path: string}` (an absolute path of a JPEG, PNG or WebP file in the daemon's cache) | `library.unknown_game`, `rpc.invalid_params` (an id that is not one of the game's pictures, or a game with no store page: neither a Steam copy nor an Epic copy whose page is known), `net.unavailable`, `net.rate_limited` |
-| `game.launch` (1.4, feature `launch`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `library.unknown_game`, `launch.already_running`, `launch.not_launchable`, `launch.unknown_save_paths`, `launch.busy`, (1.15) `install.game_busy` (an update, a repair or an uninstall of the game is on its way, `params.job`), (1.16) `install.files_unfinished`; the job's: every `launch.*` (see "Launching") |
+| `game.launch` (1.4, feature `launch`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `library.unknown_game`, `launch.already_running`, `launch.not_launchable`, `launch.unknown_save_paths`, `launch.busy`, (1.16) `install.game_busy` (an update, a repair or an uninstall of the game is on its way, `params.job`), (1.17) `install.files_unfinished`; the job's: every `launch.*` (see "Launching") |
 | `saves.list` | `{game: GameId}` | `{snapshots: SnapshotSummary[], state_seq: u64}` (newest first) | `library.unknown_game` |
 | `saves.snapshot` (the daemon answers it from 1.6, feature `saves`) | `{game: GameId, label?: string}` (a label of at most 200 characters, no control characters) | `{job: JobId}` (the job's result: a copy of kind `manual`, or `null` when the files equal the newest copy) | `library.unknown_game`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths`, `rpc.invalid_params`; the job fails with (1.7) `saves.no_saves_found` when no save file is there, or `saves.scan_incomplete` when none was found but not every place could be looked at |
 | `saves.restore.plan` (the daemon answers it from 1.6) | `{game: GameId, snapshot: SnapshotId}` | `RestorePlan` (1.6 warnings: `saves.client_owned` (files in the store's own folder, left to its cloud), `saves.waiting_for_steam` (files of the game's Steam Cloud folder that would change, left as they are while Steam runs, see "Steam Cloud's folder" below), `saves.not_restored`, `saves.copy_incomplete`, each with `files`) | `library.unknown_game`, `saves.unknown_snapshot`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths`, `saves.scan_incomplete` |
@@ -588,12 +589,12 @@ type GameSummary = {
   header?: string,             // 1.13: the store's wide picture (cover rules), see "Covers"
   hidden?: bool,               // 1.6: the user hid it from the library (see "Hiding and removing games");
                                // sent only when true, and only to a listing that asked for hidden games
-  install_block?: InstallBlock, // 1.14: a game that is not installed has no Download, and why (see "Installing")
-  installed_by?: string,       // 1.15: the install engine of Asobia that installed it (see "Asobia's own downloads")
+  install_block?: InstallBlock, // 1.15: a game that is not installed has no Download, and why (see "Installing")
+  installed_by?: string,       // 1.16: the install engine of Asobia that installed it (see "Asobia's own downloads")
 }
 type InstallBlock = "later" | "folder_missing" | "unfinished" | "store_missing"   // a value the window does not know: still no Download
-  | "sign_in"                  // 1.16
-  | "start_later"              // 1.16: with installed: true; Asobia downloaded it but cannot start it yet
+  | "sign_in"                  // 1.17
+  | "start_later"              // 1.17: with installed: true; Asobia downloaded it but cannot start it yet
 type GameAccount = {
   key: string,                 // opaque and stable: `steam-` and 10 hex digits, see below
   name?: string,               // as the store shows it (personal data, see below)
@@ -611,6 +612,12 @@ type GameDetails = {
   last_snapshot?: SnapshotSummary, state_seq: u64,
   hero?: string,               // 1.3: the wide art across the top of the game's page, see below
   logo?: string,               // 1.3: the game's logo, a picture with transparency, see below
+  logo_position?: LogoPosition,  // 1.14: where the store sets the logo on its art, see below
+}
+type LogoPosition = {           // 1.14
+  pin: "bottom_left" | "upper_center" | "center_center" | "bottom_center",
+  width_pct?: u16,             // the logo's box, whole percent of the hero box's width and height
+  height_pct?: u16,            // (100: the whole box; more is possible); missing: not said
 }
 type PlayState = "idle" | "launching" | "running" | "exiting"
 
@@ -752,10 +759,12 @@ pinned hosts, certificates checked by the system, no redirect, no proxy)
 and hands the window a local file:
 
 1. **The movie list.** `https://store.steampowered.com/api/appdetails?appids=<id>&filters=movies`
-   (no key, no cookies), cached in `cache/steam-store/<appid>.json` for 7
+   (no key, no cookies; an answer `success: false` is asked once more with
+   `&cc=us`, see "A store that hides a game" below), cached in `cache/steam-store/<appid>.json` for 7
    days, a game without movies for 1 day, a failure for 10 minutes (then
    `net.unavailable` without asking again). One lookup per game at a time
-   (two calls for one game make one request, a slow game holds up no
+   (two calls for one game make one lookup, which is one request, or two for
+   a game the store hides here; a slow game holds up no
    other); Steam is asked at most once every 1.5 s with bursts of 4
    (`net.rate_limited` beyond). Steam dropped its `mp4` and `webm` fields
    in 2025: the movies come as `dash_av1`, `dash_h264` and `hls_h264`, and
@@ -943,8 +952,10 @@ copy and no Steam copy it is the Epic store's page (**Epic store page**,
 below), in the same answer; any other game answers `{}` (no `about`).
 
 1. **The request.** `https://store.steampowered.com/api/appdetails?appids=<id>&l=<language>`
-   (no key, no cookies), through the same network module, pinned host,
-   size limit (2 MiB) and rate limit as the movie list of `game.trailer`
+   (no key, no cookies; `success: false` is asked once more with `&cc=us`,
+   see "A store that hides a game" below), through the same network module, pinned host
+   and rate limit as the movie list of `game.trailer`, with a size limit of its own
+   (2 MiB; the movie list's is 1 MiB)
    (they draw on one allowance: a burst of 4, then one every 1.5 s;
    `net.rate_limited` beyond). One request per app and language at a time.
    `lang` is a BCP 47 tag; its primary part picks the store's language:
@@ -1001,6 +1012,33 @@ below), in the same answer; any other game answers `{}` (no `about`).
 
 The log gets no app id, no URL and no text.
 
+**A store that hides a game** (both `appdetails` asks above: the movie
+list and the text with its pictures). The store reads a region from the
+address it is asked from and answers `{"<id>": {"success": false}}` for an
+app it does not show there (seen for big games in a region where the
+store hides them; with `cc=us` the same request gave the whole page, text
+still in the language asked, and its trailers). So an answer
+`success: false`, and only that (not an answer without `success`, not one
+that is no JSON, not a failure), is asked **once** more with `&cc=us`
+added to the same URL, and that second answer is the one kept, whatever it
+says: unknown in both regions is "unknown" as before, with no third ask.
+The second ask takes its own place in the rate limit; without one the
+call is `net.rate_limited` and nothing is kept. A call given up after the
+first answer (`rpc.cancel`) makes no second ask. Either way the first
+answer is not lost: the app is remembered as hidden here while the daemon
+runs (at most 4096 apps), and its next ask, of the movies or of a text, goes
+with `&cc=us` straight away, one request. Both asks belong to one operation
+of the network switch (`trailers.download`): after a turn (off, or off and on
+again) the second ask does not go out, and an answer the switch refused is
+kept no more than a first one. The cache is keyed as before (`<appid>.json`,
+`<appid>-<language>.json`, the region is not in the name), so a file kept
+before this rule reads as it did, also an "unknown" until it ages out. The
+log says only "asked again as region us", no app id. Steam's own soft
+throttling can also answer `success: false` (`docs/research/game-metadata-sources.md`);
+such an answer then costs one more request, never more, and that one takes
+its own place in the same rate limit, so the daemon never asks faster than
+the limit allows.
+
 **Pictures of a game** (1.8, feature `media`). The About tab shows the
 store's screenshots and trailers' stills. **The window opens no network
 connection and is given no URL:** `game.about` lists ids, and `game.media`
@@ -1041,10 +1079,15 @@ turns an id into a local file the window only reads.
    part, no other host), through the same network module and switch as
    the rest. It is streamed into a draft (at most 300 KB for a URL that is
    the thumbnail, 8 MB for the full one; more is dropped) and its first bytes
-   must be JPEG (`FF D8 FF`), PNG or WebP (`RIFF`..`WEBP`) and its end the
-   format's own (JPEG `FF D9`, PNG's `IEND` chunk, WebP's RIFF size equal to
-   the file's), and at least 24 bytes, else it is thrown away: the file's
-   extension comes from the bytes, not the URL. Then it is renamed into
+   must be JPEG (`FF D8 FF`) or PNG and its end the
+   format's own (JPEG `FF D9`, PNG's `IEND` chunk), and at least 24 bytes,
+   else it is thrown away: the file's
+   extension comes from the bytes, not the URL. A WebP (`RIFF`..`WEBP`) is
+   thrown away too (the log says `media.not_drawable`, and it counts as the
+   picture's failure): the window's Qt has no WebP plugin, so it could not
+   draw it. The first 12 bytes decide: a body that starts as no JPEG or PNG
+   (a WebP, a page of text) is cut there, at its first piece, not downloaded
+   whole to be thrown away. Then it is renamed into
    place. If the store lists only one size, the other is answered with it,
    under the cap of the URL actually fetched; a movie's still has one URL,
    so `thumb` and `full` give one file. Every ask that misses the cache is
@@ -1068,12 +1111,15 @@ turns an id into a local file the window only reads.
    numbers only: its size (thumb or full), kilobytes, how long it took and
    how long it waited for a place. Any failure of the source (offline, a status, a
    wrong type, too large, cut short) is `net.unavailable`.
-4. **The cache.** `cache/steam-media/<appid>-<16 hex>.<jpg|png|webp>` in the
+4. **The cache.** `cache/steam-media/<appid>-<16 hex>.<jpg|png>` in the
    data folder, where the hex is the start of the BLAKE3 of the picture's
    URL: one URL is one file whatever size or id asked, and a picture the
    store changed (its URL carries a new `t=`) is a new file. 256 MiB at most:
    past it the oldest files go (one clean-up at a time, never the file just
-   written), and drafts of a download that died. A picture in the cache is
+   written), and drafts of a download that died; a `.webp` an older daemon
+   kept there is taken away by the same clean-up and never served (in a
+   store's folder, `cache/store-media/<owner>`, also the first time the
+   folder is used in a run, with the network off too). A picture in the cache is
    served with no network, also while the network is switched off, as long as
    the stored answer that names its URL is still fresh (anything else is then
    `net.unavailable`, nothing asked); it is looked at again each time (a
@@ -1479,7 +1525,7 @@ leading zero) of a Steam copy the daemon knows becomes a link, and the
 opener refuses any other scheme. The window calls it only when the user
 presses Download; tests use a fake opener and never start Steam.
 
-**No Download** (1.14). `GameSummary.install_block` is set for a game that
+**No Download** (1.15). `GameSummary.install_block` is set for a game that
 is not installed when Download cannot be offered; the window then shows its
 button off, says why in a line under it, and never calls `game.install` (a
 press elsewhere, on the card or with a key, shows the same line). Today
@@ -1490,15 +1536,15 @@ only Epic games get one:
 | `later` | an Epic game that is owned and not installed (the new launcher's owned list, `provider-epic.md`), also one whose card stays for its saves with no copy left, and one not installed while Epic is not served this run: Asobia cannot download Epic games yet | "I can't download Epic games yet. I'm learning, it's coming soon." |
 | `folder_missing` | an Epic copy whose folder cannot be reached (`unavailable`: a drive that is not plugged in, or a folder moved or deleted; the provider cannot tell which): never a fresh download of a game whose files may be on a drive that is not plugged in | "I can't find this game's folder. If it's on another drive, plug it in." |
 | `unfinished` | an Epic copy that is not whole (`incomplete`) | "This game didn't finish downloading. I can't finish it myself yet." |
-| `sign_in` | (1.16) an Epic game that is not installed while legendary (the engine of Epic games, `legendary.md`) waits for a signed-in Epic account: Download comes once one is signed in (settings, "Epic accounts") | "Sign in to Epic in the settings, and I'll download this game." |
+| `sign_in` | (1.17) an Epic game that is not installed while legendary (the engine of Epic games, `legendary.md`) waits for a signed-in Epic account: Download comes once one is signed in (settings, "Epic accounts") | "Sign in to Epic in the settings, and I'll download this game." |
 | `store_missing` | an Epic copy whose files the store said were there (installed, incomplete or unavailable) while Epic is not served this run (its launcher's data gone, or Epic turned off): it can neither start nor be downloaded from here now | "I can't find Epic on this computer right now, so I can't start this game." |
-| `start_later` | (1.16) **with `installed: true`**: an install engine of Asobia downloaded the game (legendary) and still has it, but Asobia cannot start it yet (the launch through legendary is not built; the store's own files do not list it). The window keeps Play off, says why under it, and Play pressed anywhere tells the same; `game.launch` would be `launch.not_launchable` | "I downloaded this game, but I can't start it myself yet. That's coming soon." |
+| `start_later` | (1.17) **with `installed: true`**: an install engine of Asobia downloaded the game (legendary) and still has it, but Asobia cannot start it yet (the launch through legendary is not built; the store's own files do not list it). The window keeps Play off, says why under it, and Play pressed anywhere tells the same; `game.launch` would be `launch.not_launchable` | "I downloaded this game, but I can't start it myself yet. That's coming soon." |
 | (another value) | a reason of a newer daemon | "I can't download this game from here yet." |
 
-A daemon before 1.14 never sends it: the window keeps Download, and such a
+A daemon before 1.15 never sends it: the window keeps Download, and such a
 daemon answers `library.not_installable` for an Epic game as before.
 
-**Asobia's own downloads** (1.15, feature `installs`; the rules in
+**Asobia's own downloads** (1.16, feature `installs`; the rules in
 `install.md`). Every store but Steam is downloaded by Asobia itself, through
 an install engine (later legendary, then Asobia's own), never through the
 store's own launcher (the author, 11.12.2026). A game of such a store that is
@@ -1507,12 +1553,12 @@ daemon has an engine for its store; `game.install` then answers `{job}`, and
 the job's progress comes as `install.changed`. Steam stays as above: its
 games are Steam's to download (its DRM needs its client), and the answer is
 `{}`. `folder_missing` and `unfinished` keep their block (never a fresh
-download over files that may be there). (1.16) The engine of Epic games is
+download over files that may be there). (1.17) The engine of Epic games is
 legendary, run as a program of its own (`legendary.md`): a real daemon on
 Windows x64 sends `sign_in` for Epic games until an Epic account is signed
 in, then nothing (Download). A daemon with Epic off keeps `later`.
 
-**Epic accounts** (1.16, feature `epic_accounts`; the rules in
+**Epic accounts** (1.17, feature `epic_accounts`; the rules in
 `legendary.md`). Asobia signs Epic accounts in through legendary's own
 sign-in window (Epic's page in it): no code or token passes through Asobia or
 the window. Every account is signed in at once (one legendary folder each).
@@ -1571,7 +1617,7 @@ the window. Every account is signed in at once (one legendary folder each).
 - `game.launch` of a game with an update, a repair or an uninstall on its way
   (in any state: its files may be half done) is `install.game_busy`; of a game
   such a job left unfinished (cancelled, failed), `install.files_unfinished`
-  until an update, a repair, an install or an uninstall of it finishes (1.16:
+  until an update, a repair, an install or an uninstall of it finishes (1.17:
   each `InstallJob` says so in `files_unfinished`, the window's only source
   for "check the files"); any
   other launch holds every job at once. A job that changes a game's files holds
@@ -1635,6 +1681,26 @@ minor 3 or more that names the feature. `snapshot_count` and
 the daemon's launch of the game does now (1.4, see "Launching"), `idle`
 before 1.4. Like `cover`, these fields
 carry paths on purpose and never go into a log or an error.
+
+**Where the logo stands** (1.14). `GameDetails.logo_position` is where the
+store sets the game's logo on its wide art (Steam's `logo_position` from
+appinfo, `providers.md` "Store art"), sent only with a logo of that store
+(the daemon has it for Steam games; the last Steam scan's, held in memory,
+so a page opened before the first scan of a run has none). `bottom_left`,
+or none, is the page's own place: in the column at the bottom left, above
+Play. `upper_center`, `center_center` and `bottom_center` stand the logo
+on the art by itself, centred across it: at the top of the room under the
+back button, in the middle of that room, or at its bottom above the
+buttons (the buttons and the meta line stay at the bottom left).
+`width_pct` and `height_pct` are the box the store gives the logo, as a
+share of the width and the height of the hero's box (the area the art is
+drawn to fill, cropped as it must be, as Steam's own library measures
+it): the logo is never larger than that box, nor than the page's own
+limits (it is still sized by its area). A pin the window does not know
+(from a newer daemon) is read as none. The window reads the place
+leniently: a percent with a fraction is rounded, one that is no number is
+not said, and a place that does not read at all is none; it never fails
+the whole `game.get`. A daemon before 1.14 leaves the field out.
 
 **Launching** (1.4, feature `launch`). `game.launch` starts a game through the
 launch pipeline (`docs/spec/launch.md`: a copy of the saves before, follow the game,
@@ -1846,8 +1912,8 @@ version is newer.
 |---|---|
 | `job.progress` | `JobProgress` |
 | `library.changed` (1.11, feature `live_library`) | `{}` (only `seq`): the library's games changed without a request, list again |
-| `install.changed` (1.15, feature `installs`) | `InstallJob`: a job of Asobia's downloads changed (state, stage, progress at most 4 times a second) |
-| `epic.changed` (1.16, feature `epic_accounts`) | `EpicState`: Epic's accounts or the sign-in changed |
+| `install.changed` (1.16, feature `installs`) | `InstallJob`: a job of Asobia's downloads changed (state, stage, progress at most 4 times a second) |
+| `epic.changed` (1.17, feature `epic_accounts`) | `EpicState`: Epic's accounts or the sign-in changed |
 | `game.state` | `{game: GameId, state: PlayState, session?: string, since: Time, playtime_s?: u64, last_played?: Time, copy?: bool}` (1.4: `playtime_s` and `last_played` with `idle` after a session; 1.6: `copy` with the states of a launch, see "Launching") |
 
 ```ts
@@ -1866,7 +1932,7 @@ type JobProgress = {
                                //   game.launch: LaunchResult (1.4)
   error?: Error,               // only with "failed": the error object above
 }
-type InstallJob = {             // 1.15
+type InstallJob = {             // 1.16
   job: JobId, game: GameId,
   verb: "install" | "update" | "repair" | "uninstall",
   state: "queued" | "running" | "paused" | "held" | "done" | "failed" | "cancelled",
@@ -1875,10 +1941,10 @@ type InstallJob = {             // 1.15
   rate_bps?: u64, eta_s?: u64, // measured while it runs
   error?: Error,               // only with "failed"
   files_going?: true,          // an uninstall whose files already go: no pause, no cancel
-  start_later?: true,          // 1.16: a finished install of a game Asobia cannot start yet (no "have fun")
-  files_unfinished?: true,     // 1.16: the game's files may be half done now (install.files_unfinished); a cancelled update or check says "check the files" only with this
+  start_later?: true,          // 1.17: a finished install of a game Asobia cannot start yet (no "have fun")
+  files_unfinished?: true,     // 1.17: the game's files may be half done now (install.files_unfinished); a cancelled update or check says "check the files" only with this
 }
-type EpicState = {              // 1.16
+type EpicState = {              // 1.17
   tool: {state: "unsupported" | "missing" | "downloading" | "ready" | "bad",
          program: "legendary", version: string, license: string, source: string,
          size_bytes: u64},
@@ -1941,7 +2007,8 @@ which is always correct, only less live.
   `game.about` and `game.open_folder`, and (1.8) `game.media`, and (1.9)
   `game.trailer`'s `movie` and `game.media`'s `retry`, and (1.10)
   `game.trailer`'s `quality`, and (1.11) the `library.changed` event, and (1.12)
-  `game.trailer`'s `from_ms` and `release` so far; its hello names the features
+  `game.trailer`'s `from_ms` and `release`, and (1.14) `game.get`'s `logo_position`
+  so far; its hello names the features
   `install`, `trailers`, `settings`, `trailer_cache`, `details`, `launch`,
   `add_games`, `saves`, `identify`, `game_actions`, `history`, `about`, `open_folder`, `media`, `movies`, `trailer_quality`, `live_library` and `trailer_switch`. A window calls the 1.1 methods only when the daemon's
   minor is 1 or more and it names the feature, the 1.2 ones only from

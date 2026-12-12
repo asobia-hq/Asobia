@@ -1,4 +1,4 @@
-//! Asobia's own downloads (protocol 1.15, feature `installs`): installs, updates, repairs
+//! Asobia's own downloads (protocol 1.16, feature `installs`): installs, updates, repairs
 //! and uninstalls of games whose store Asobia downloads itself (every store but Steam,
 //! whose own client must download: `game.install` still opens Steam's dialog for a Steam
 //! game). The rules are in `docs/spec/install.md`.
@@ -21,11 +21,11 @@ use super::{GameId, GameRef};
 use crate::error::RpcError;
 use crate::method::{Event, Method, NoParams, NoResult};
 
-/// What `game.install` (1.15), `game.update`, `game.repair` and `game.uninstall` answer.
+/// What `game.install` (1.16), `game.update`, `game.repair` and `game.uninstall` answer.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallStarted {
     /// The job that does it. `None` from `game.install` when the store's own client was
-    /// opened instead (Steam), and from daemons before 1.15 (whose answer is `{}`).
+    /// opened instead (Steam), and from daemons before 1.16 (whose answer is `{}`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<JobId>,
 }
@@ -151,12 +151,12 @@ pub struct InstallJob {
     /// (`install.files_going`). Sent only when true.
     #[serde(default, skip_serializing_if = "is_false")]
     pub files_going: bool,
-    /// (1.16) A finished install of a game Asobia cannot start yet (the launch through its
+    /// (1.17) A finished install of a game Asobia cannot start yet (the launch through its
     /// engine is not built; the game's store does not list it as installed): the window
     /// says so instead of "have fun". Sent only when true.
     #[serde(default, skip_serializing_if = "is_false")]
     pub start_later: bool,
-    /// (1.16) The game's files may be half done now (an update, a repair or an uninstall
+    /// (1.17) The game's files may be half done now (an update, a repair or an uninstall
     /// of it began and did not finish; `install.files_unfinished` refuses its launch): a
     /// cancelled update or check says "check the files" only with this. Not after a job
     /// whose engine failed before it touched a file. Sent only when true.

@@ -3,7 +3,7 @@ import QtQuick
 import Asobia.Kit
 import Asobia.App
 
-// The downloads pane (protocol 1.15, docs/spec/install.md, "The window"; the install UI plan,
+// The downloads pane (protocol 1.16, docs/spec/install.md, "The window"; the install UI plan,
 // 3.6): a side pane at the window's trailing edge (kit SidePane). It pushes the page aside
 // when the page keeps its primary minimum beside it, and comes over the content with a scrim
 // on a narrower window (modal then: Tab stays inside, a press beside it closes it). The rail's

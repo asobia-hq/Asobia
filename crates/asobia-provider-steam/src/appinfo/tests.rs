@@ -296,7 +296,7 @@ fn cloud_needs_a_quota_or_a_file_count_above_zero() {
         (Node::U64(1), Node::I32(0), Some(true)),
         (Node::I64(0), Node::U64(0), Some(false)),
         (Node::Str("100".into()), Node::Str("0".into()), Some(true)),
-        (Node::Str("+1".into()), Node::Float, Some(false)),
+        (Node::Str("+1".into()), Node::Float(0.0), Some(false)),
     ];
     for (i, (quota, max_files, cloud)) in cases.into_iter().enumerate() {
         let data = file(41, &[with_ufs(app(7, "G", "Game"), quota, max_files)]);
@@ -464,7 +464,7 @@ fn many_pairs_on_one_long_key_parse_fine() {
     // `tests/memory.rs`).
     let long_key = "k".repeat(64 * 1024);
     let pairs: Vec<(String, Node)> = (0..4_000)
-        .map(|_| (long_key.clone(), Node::Float))
+        .map(|_| (long_key.clone(), Node::Float(0.0)))
         .collect();
     let records = [Record {
         appid: 5,

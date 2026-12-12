@@ -91,7 +91,7 @@ Item {
     // menu plainly belongs to it; it plays no trailer and shows no play button meanwhile.
     readonly property bool menuOpen: shell.gameMenu.openId === gameId
     readonly property bool lit: active || menuOpen
-    // ---- Asobia's own work on the game (protocol 1.15, the install UI's plan 3.3): the job on
+    // ---- Asobia's own work on the game (protocol 1.16, the install UI's plan 3.3): the job on
     // its way, else null. The line under the title says what happens; a line along the cover's
     // bottom edge (over a soft shade) says how far, and the quick button above it becomes the
     // job's pause or resume, with a ring of the same progress around it.
@@ -534,7 +534,7 @@ Item {
                 radius: corner.value
                 active: card.previewing
             }
-            // How far its job is (Asobia's own, protocol 1.15): a soft shade up from the
+            // How far its job is (Asobia's own, protocol 1.16): a soft shade up from the
             // cover's bottom edge (from `scrim` to clear, so the line reads on any art; the
             // cover itself never dims: dimmed, it looked broken), the line on it. Fades in and
             // out together on effectsSlow.

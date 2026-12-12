@@ -1,4 +1,4 @@
-//! Epic accounts (protocol 1.16, feature `epic_accounts`), without Qt: the methods and the
+//! Epic accounts (protocol 1.17, feature `epic_accounts`), without Qt: the methods and the
 //! event as the settings page needs them (`docs/spec/legendary.md`).
 //!
 //! ```text
@@ -26,7 +26,7 @@ use crate::daemon_link::{Link, LinkError, supports_since};
 
 /// The hello feature of Epic accounts.
 pub const FEATURE_EPIC_ACCOUNTS: &str = "epic_accounts";
-/// Their minor version (1.16).
+/// Their minor version (1.17).
 pub const EPIC_MINOR: u32 = 16;
 
 /// The longest name shown.

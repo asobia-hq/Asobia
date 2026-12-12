@@ -1,4 +1,4 @@
-//! Epic accounts (protocol 1.16, feature `epic_accounts`): signing Epic accounts in and out
+//! Epic accounts (protocol 1.17, feature `epic_accounts`): signing Epic accounts in and out
 //! through legendary, the program Asobia downloads Epic games with (`docs/spec/legendary.md`).
 //!
 //! ```text

@@ -1,4 +1,4 @@
-//! Downloads: `game.install` and (protocol 1.15, feature `installs`) Asobia's own queue,
+//! Downloads: `game.install` and (protocol 1.16, feature `installs`) Asobia's own queue,
 //! `game.update`, `game.repair`, `game.uninstall`, `installs.*` and `install.changed`.
 //! The rules are in `docs/spec/install.md`.
 //!

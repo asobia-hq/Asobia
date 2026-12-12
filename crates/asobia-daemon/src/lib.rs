@@ -43,12 +43,14 @@
 //! | `ludusavi_index` | the manifest's compact index on disk: the daemon asks it for a game at a time instead of keeping the whole manifest in memory |
 //! | `save_sources` | where saves are when nobody gave rules: Steam Cloud of the last scan, the ludusavi manifest |
 //! | `methods` | the protocol methods: `library.list` with paging, `game.install`, `game.trailer`, `settings.*`, `trailers.cache.*`, `game.sessions`, `game.about`, the `installs` methods |
-//! | `epic` | (1.16) Epic's accounts through legendary (`asobia-legendary`): sign-in in legendary's own window, sign-out, the download of legendary itself; its install engine for Epic games |
-//! | `install` | `game.install`: Steam's own dialog for a Steam game, else Asobia's own queue (1.15: `game.update`, `game.repair`, `game.uninstall`, `installs.*`, `install.changed`; `docs/spec/install.md`) |
+//! | `epic` | (1.17) Epic's accounts through legendary (`asobia-legendary`): sign-in in legendary's own window, sign-out, the download of legendary itself; its install engine for Epic games |
+//! | `install` | `game.install`: Steam's own dialog for a Steam game, else Asobia's own queue (1.16: `game.update`, `game.repair`, `game.uninstall`, `installs.*`, `install.changed`; `docs/spec/install.md`) |
 //! | `launch` | `game.launch`, `jobs.cancel`: the launch pipeline on a thread per game, the providers that launch, where the saves are |
 //! | `trailers` | `game.trailer`: Steam store movies, rate-limited, cached on disk; the trailer cache's size and clearing; `game.about`: the store's text (`trailers/store/about.rs`) |
 //! | `plain_text` | the store's HTML as plain text, bounded (`game.about`) |
-//! | `store_media` | the pictures a store publishes at an address (Epic's covers): downloaded in the background under the plugin's `media_hosts`, given to the window as local files |
+//! | `media_plan` | which picture of each kind a game shows, its sources in order, and how the kinds that come by address are downloaded: one table |
+//! | `steam_art` | Steam's own pictures for the player's Steam games that lack them: appinfo's names become `steam-store` wants on Steam's CDN, and where each logo sits |
+//! | `store_media` | the pictures stores publish at an address (Epic's covers, later Steam's CDN): a queue of (owner, URL, kind, game), each owner on its own hosts (a plugin's `media_hosts`, or the daemon's fixed ones), downloaded in the background, given to the window as local files |
 //! | `settings` | `settings.get` / `settings.set`: the allowlist's keys in the database; the network switch of trailers |
 //! | `trust` | what the daemon takes of a provider's word about saves: `<root>`, `<base>`, Steam Cloud entries, account ids |
 //! | `log` | `logs/daemon.log`, lines without paths, titles or account names |
@@ -68,6 +70,7 @@ pub mod log;
 pub mod ludusavi;
 pub mod ludusavi_index;
 pub mod manual;
+pub mod media_plan;
 pub mod methods;
 pub mod plain_text;
 pub mod plugins;
@@ -75,6 +78,7 @@ pub mod quiet;
 pub mod save_sources;
 pub mod serve;
 pub mod settings;
+pub mod steam_art;
 pub mod store_media;
 pub mod trailers;
 pub mod trust;

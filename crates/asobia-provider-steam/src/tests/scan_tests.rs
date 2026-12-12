@@ -268,8 +268,8 @@ fn local_pictures_are_listed_with_their_language() {
             ),
             (
                 AssetKind::Cover,
-                Some("russian"),
-                r"\appcache\librarycache\10\library_600x900_russian.jpg".to_owned()
+                Some("german"),
+                r"\appcache\librarycache\10\library_600x900_german.jpg".to_owned()
             ),
             (
                 AssetKind::Logo,

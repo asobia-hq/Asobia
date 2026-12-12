@@ -25,7 +25,7 @@
 //! there instead, such as a trailer a real daemon downloaded, to watch it play. The hostile
 //! mode answers a URL and a `file:` share there, which the window must not play.
 //!
-//! Epic accounts (protocol 1.16): a made-up legendary and sign-in in a few steps
+//! Epic accounts (protocol 1.17): a made-up legendary and sign-in in a few steps
 //! (`fake_epic.rs`); nothing is downloaded and no window opens.
 //!
 //! Adding games (protocol 1.5, `library.inspect` and `library.add`): made-up answers by the
@@ -63,7 +63,8 @@
 //! and Paper Comet have both, Moss and Iron a hero only (the page writes its title), Saltwind
 //! Harbor a logo only (the page draws its header from the game's colour), the rest neither;
 //! Willow Pass (Epic) has a tall cover and a wide hero as the daemon's store media give them,
-//! and a logo as the daemon gives it from the Epic store page.
+//! and a logo as the daemon gives it from the Epic store page. Paper Comet's logo has Steam's
+//! place at the centre, Saltwind Harbor's at the bottom centre (protocol 1.14).
 //! The hostile mode answers a URL and a network share there, which the window must not load.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -77,8 +78,8 @@ use asobia_rpc::methods::launch::{GameLaunch, GameLaunchParams};
 use asobia_rpc::methods::library::{
     GameAccount, GameDetails, GameGet, GameInstall, GameRemove, GameSetHidden, GameSetNoSaves,
     GameSummary, GameTrailer, GameTrailerParams, GameTrailerResult, InstallBlock, LIBRARY_PAGE_MAX,
-    LibraryList, LibraryListParams, LibraryListResult, PlayState, Protection, SetHiddenParams,
-    SetNoSavesParams,
+    LibraryList, LibraryListParams, LibraryListResult, LogoPin, LogoPosition, PlayState,
+    Protection, SetHiddenParams, SetNoSavesParams,
 };
 use asobia_rpc::methods::media::{
     TrailerCache, TrailerCacheClear, TrailerCacheCleared, TrailerCacheGet,
@@ -225,10 +226,10 @@ fn start_full(
             // The switch where the trailer is (protocol 1.12): `from_ms`, `release` and
             // `start_ms`, `fake_stream.rs`.
             crate::daemon_link::FEATURE_TRAILER_SWITCH.into(),
-            // Asobia's own downloads (protocol 1.15): the real queue with the fake engine,
+            // Asobia's own downloads (protocol 1.16): the real queue with the fake engine,
             // `fake_install.rs`.
             crate::install_link::FEATURE_INSTALLS.into(),
-            // Epic accounts (protocol 1.16): a made-up legendary and sign-in, `fake_epic.rs`.
+            // Epic accounts (protocol 1.17): a made-up legendary and sign-in, `fake_epic.rs`.
             crate::epic_link::FEATURE_EPIC_ACCOUNTS.into(),
             // The Download dialog's questions (draft): made-up disks, `fake_install.rs`.
             asobia_rpc::methods::install_plan::FEATURE.into(),
@@ -591,6 +592,7 @@ fn router(
             let snapshots = snapshots(&game);
             get_plays.apply(&mut game);
             let (hero, logo) = pictures_for(mode, &game.id.0);
+            let logo_position = logo.as_ref().and_then(|_| logo_position_for(&game.id.0));
             Ok(GameDetails {
                 state: game.state,
                 snapshot_count: u32::try_from(snapshots.len()).unwrap_or(u32::MAX),
@@ -599,6 +601,7 @@ fn router(
                 state_seq,
                 hero,
                 logo,
+                logo_position,
             })
         })
         .method::<GameInstall, _>(move |params: GameRef, _| {
@@ -608,7 +611,7 @@ fn router(
             let mut games = with_actions(&crate::fake_add::with_added(&install), &install_actions);
             install_queue.apply(&mut games);
             let game = find(&games, &params.game)?;
-            // Not Steam: a job of Asobia's own queue (protocol 1.15).
+            // Not Steam: a job of Asobia's own queue (protocol 1.16).
             if game.provider != "steam" {
                 return install_queue.install(&game);
             }
@@ -668,7 +671,7 @@ fn router(
         })
 }
 
-/// The `installs` methods (protocol 1.15) over the fake queue (`fake_install.rs`).
+/// The `installs` methods (protocol 1.16) over the fake queue (`fake_install.rs`).
 fn install_methods(
     router: Router,
     library: Arc<Vec<GameSummary>>,
@@ -909,7 +912,7 @@ const GAMES: &[Row] = &[
         Protection::Known,
     ),
     // A game the player owns on Epic and has not installed, which Asobia downloads itself
-    // (protocol 1.15): the fake engine's game (`fake_install.rs`).
+    // (protocol 1.16): the fake engine's game (`fake_install.rs`).
     (
         crate::fake_install::ZINNIA_ID,
         "Zinnia Falls",
@@ -921,7 +924,7 @@ const GAMES: &[Row] = &[
         Protection::Known,
     ),
     // A game the player owns on Epic and has not installed (the new launcher's owned list):
-    // no Download, the page says why (`install_block: later`, protocol 1.14), as a daemon
+    // no Download, the page says why (`install_block: later`, protocol 1.15), as a daemon
     // without an engine for it shows it.
     (
         EPIC_OWNED_ID,
@@ -1081,6 +1084,26 @@ fn pictures_for(mode: Mode, id: &str) -> (Option<String>, Option<String>) {
             .into_owned()
     };
     (hero.as_ref().map(path), logo.as_ref().map(path))
+}
+
+/// Where the store sets the logo of the games that have one (protocol 1.14): Paper Comet's at
+/// the centre in a box of 40 % x 60 % of the art, Saltwind Harbor's at the bottom centre
+/// without a box; Lantern Tide and Willow Pass name none (the page's own place). The smoke
+/// test moves Lantern Tide's through all four itself.
+fn logo_position_for(id: &str) -> Option<LogoPosition> {
+    match id {
+        "steam-900002" => Some(LogoPosition {
+            pin: LogoPin::CenterCenter,
+            width_pct: Some(40),
+            height_pct: Some(60),
+        }),
+        "steam-900005" => Some(LogoPosition {
+            pin: LogoPin::BottomCenter,
+            width_pct: None,
+            height_pct: None,
+        }),
+        _ => None,
+    }
 }
 
 /// Ids of the hostile mode's extra games (the smoke test looks for them).

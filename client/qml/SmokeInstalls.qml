@@ -2,7 +2,7 @@ import QtQuick
 import Asobia.Kit
 import Asobia.App
 
-// The smoke test's walk through Asobia's own downloads (protocol 1.15, docs/spec/install.md,
+// The smoke test's walk through Asobia's own downloads (protocol 1.16, docs/spec/install.md,
 // "The window"), run by Smoke.qml after adding a game; `begin(done)` holds the walk and calls
 // `done` at the end. Only against the fake daemon's ordinary library: its queue is the real
 // one (asobia-install) with the fake engine, which downloads nothing (src/fake_install.rs).

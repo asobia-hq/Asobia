@@ -21,7 +21,9 @@ use asobia_daemon::library::{Library, sync_steam};
 use asobia_daemon::log::Log;
 use asobia_daemon::plugins::{STEAM_PLUGIN_PROGRAM, steam_provider};
 use asobia_platform::LocalHost;
-use asobia_provider_steam::test_support::{Node, app, file, tree, with_parent, with_ufs_tree};
+use asobia_provider_steam::test_support::{
+    Node, app, file, tree, with_common, with_parent, with_ufs_tree,
+};
 use asobia_store::Store;
 
 /// The plugin's program as cargo built it for these tests.
@@ -97,12 +99,32 @@ fn fake_steam(root: &Path) -> PathBuf {
         ("maxnumfiles", Node::I32(10)),
         ("savefiles", tree(vec![("0", cloud)])),
     ];
+    // The store's art: a logo with its place (the pin as text, a percent as a number).
+    let art = vec![(
+        "library_assets_full",
+        tree(vec![(
+            "library_logo",
+            tree(vec![
+                (
+                    "image",
+                    tree(vec![("english", Node::Str("logo.png".into()))]),
+                ),
+                (
+                    "logo_position",
+                    tree(vec![
+                        ("pinned_position", Node::Str("UpperCenter".into())),
+                        ("width_pct", Node::I32(50)),
+                    ]),
+                ),
+            ]),
+        )]),
+    )];
     write(
         &steam.join("appcache/appinfo.vdf"),
         file(
             41,
             &[
-                with_ufs_tree(app(10, "Fake Ten", "Game"), ufs),
+                with_common(with_ufs_tree(app(10, "Fake Ten", "Game"), ufs), art),
                 app(20, "The Fake Twenty", "Game"),
                 app(30, "Fake Thirty", "Game"),
                 app(40, "Fake Forty", "Demo"),
@@ -261,6 +283,12 @@ fn a_fake_steam_gives_the_same_answers_in_its_own_process() {
         .unwrap();
     assert!(!ten.cloud.save_files.is_empty(), "Steam Cloud came through");
     assert!(!ten.local_assets.is_empty(), "pictures came through");
+    assert!(
+        ten.store_art
+            .as_ref()
+            .is_some_and(|art| art.logo.is_some() && art.logo_position.is_some()),
+        "the store's art and the logo's place came through"
+    );
     let twenty = report
         .copies
         .iter()

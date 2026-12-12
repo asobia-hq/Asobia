@@ -153,6 +153,13 @@ cargo build --release
 & $AsobiaUiExe               # the real window from the build (needs the daemon next to it)
 ```
 
+To use Asobia as it is on `main`, apart from any branch work, run `scripts/run-main.ps1` (from
+anywhere; `-Shortcut` puts an "Asobia (main)" icon on the desktop that runs it). It builds the
+newest `main` commit in a checkout and build folders of its own under the lab folder, keeps a
+copy of the last build that worked and starts it with its own daemon. Only one daemon runs at
+a time: while a `try.ps1` daemon is still up, the main window finds the channel taken until
+that daemon stops (30 s after its last window).
+
 `env.ps1` changes only the current PowerShell session. Builds go to
 `%LOCALAPPDATA%\asobia-lab\target\client\<Qt version>`, one folder per Qt version (cxx-qt
 caches code generated for one Qt); a `CARGO_TARGET_DIR` set before keeps its value. The first
@@ -235,7 +242,7 @@ about the game just pressed waits and comes when it closes, never in its place.
 
 A game that is not installed has Download in Play's place; it asks the daemon to open the
 store's own download (`game.install`, Steam only). When the listing says why there is none
-(`install_block`, protocol 1.14: `later` for an Epic game the player owns, `folder_missing`,
+(`install_block`, protocol 1.15: `later` for an Epic game the player owns, `folder_missing`,
 `unfinished`, `store_missing`; `docs/spec/ipc.md`, "No Download"), the page's button is off, a line under it
 says why ("I can't download Epic games yet. I'm learning, it's coming soon."), and a press on
 the card or a key shows the same line in the snackbar without asking the daemon
@@ -246,7 +253,7 @@ that the page follows the library's row, not the copy of the game it opened with
 
 ### Downloads
 
-A store Asobia downloads itself (protocol 1.15, feature `installs`; every store but Steam,
+A store Asobia downloads itself (protocol 1.16, feature `installs`; every store but Steam,
 through an install engine of the daemon; `docs/spec/install.md`) gets Download as a job of the
 daemon's queue: `game.install` answers the job, and its news come as `install.changed` on the
 events thread (`install_link.rs`, `Jobs`: the backend lists the queue at each load and when
@@ -315,7 +322,7 @@ daemon downloads its Epic game Zinnia Falls with the fake engine in about four s
 (`ASOBIA_FAKE_INSTALL_TICK_MS`, 100 by default, times 40 steps); its "Check files" fails as a
 store that does not answer, so the failure's words show. The smoke test walks all of it
 (`qml/SmokeInstalls.qml`). A real daemon downloads Epic games through legendary once an Epic
-account is signed in (protocol 1.16, `docs/spec/legendary.md`); before that an Epic game that
+account is signed in (protocol 1.17, `docs/spec/legendary.md`); before that an Epic game that
 is not installed says why it has no Download ("Sign in to Epic in the settings, and I'll
 download this game", `install_block: sign_in`).
 
@@ -329,7 +336,7 @@ letter pops in once), a band for a sign-in that went (Sign in again) and "Couldn
 Download asks its question once connected) always ask first: "Connect Epic?", Epic's sign-in
 in a window of its own, the password never seen, only the sign-in kept, and "How it works",
 which opens About, "Other people's programs" (legendary, its licence and source). Once there
-is an account, "Epic accounts" lists (protocol 1.16, feature `epic_accounts`;
+is an account, "Epic accounts" lists (protocol 1.17, feature `epic_accounts`;
 `docs/spec/legendary.md`) each account with its games and how many are installed, Sign out
 (asked first), Sign in for one whose sign-in went, and "Add an Epic account". `epic_link.rs`
 reads `epic.accounts` at each load and follows `epic.changed` on the events thread;
@@ -581,7 +588,8 @@ on the cover's rectangle, its spring swings past by less than 1 %, the hero art 
 its zoom, the library recedes and blurs during the motion only (no blur once covered, none at
 rest), the window casts a shadow while it flies, the logo, the actions and the ledger rise in
 that order, the page at rest is drawn without the window's texture, the hero and the logo
-from `game.get` load, the art stands still at rest with the page's top-left corner rounded over it, Play is the 56 px pill, the ledger lists the accounts
+from `game.get` load, the logo stands where the store sets it (all four places and none, the
+store's box), the art stands still at rest with the page's top-left corner rounded over it, Play is the 56 px pill, the ledger lists the accounts
 and the snapshots, the art ends in exactly the page's colour; on Back the content is gone
 before the window has shrunk much and the window lands on the cover; a game with only a
 cover, one with nothing (the game's colours) and one that is not installed (Download, the
@@ -915,7 +923,7 @@ What each one does:
 | A store account's switch | the library hides the games only hidden accounts have |
 | Trailers | `Theme.trailersOn` (`Theme.videoAllowed`) |
 | Trailer sound | shown as "later" and disabled: trailers have no audio output yet |
-| Pictures and trailers from stores | the daemon's network switch (`trailers.download`): off, nothing is downloaded from any store: `game.trailer`, `game.media` and the covers Epic's games get (`store_media.rs`) ask the network for nothing; what is already downloaded still shows |
+| Pictures and trailers from stores | the daemon's network switch (`trailers.download`): off, nothing is downloaded from any store: `game.trailer`, `game.media` and the covers, icons, logos and heroes stores publish at an address (`store_media.rs`, `docs/spec/store-media.md`) ask the network for nothing; what is already downloaded still shows |
 | Trailer quality: 480p, 720p, 1080p | the daemon's (protocol 1.10): the tallest picture it takes for the cards, the game page and the previews, and where the viewer starts; shown only by a daemon that has it |
 | Trailer cache | its size (`trailers.cache.get`) and Clear (`trailers.cache.clear`), behind a confirmation inside the row; a trailer played in the last 10 minutes and a running download stay |
 
@@ -1087,7 +1095,8 @@ cover it came from; `Backend.requestScheme` answers "" meanwhile and `schemeRead
 the window keeps the colours it has until then (no flash of the hue). Bounds: only a `file:`
 URL that `library_rows::cover_url` makes from an absolute local path (checked again before
 the file is opened: no URL, no network share, no device name), at most 16 MB read by Rust,
-the format decided from the content (PNG, JPEG, WebP, BMP, GIF; never SVG), at most 40
+the format decided from the content (PNG, JPEG, BMP, GIF; never SVG; WebP is on the reader's
+list, but the window's Qt has no WebP plugin, so a WebP cover gives no colour), at most 40
 million pixels by the picture's header before anything is decoded; a broken picture gives no
 colour. Measured 22.11.2026 (smoke test on a busy machine, 600 x 900 covers, sampled at 85 x
 128 px): reading and decoding a JPEG about 1 ms (it decodes at an eighth of its size), a PNG 3
@@ -1267,6 +1276,16 @@ The QML rules of the agent notes apply; the short version:
   add-ons, achievements or theme card until the daemon has them; one tab of content is no tab
   bar. The header's stand-ins: no hero, the cover blurred into a field of its colours, or the
   game's colours; no logo, the title in words.
+- **The logo stands where the store sets it** (`game.get`'s `logo_position`, protocol 1.14;
+  Steam's `logo_position` from appinfo). None or `bottom_left`: in its slot of the column at
+  the bottom left, above Play (`logoSlot` in `pages/Game.qml`). `upper_center`,
+  `center_center` and `bottom_center`: the logo leaves the column (`page.logoFree`) and stands
+  on the art centred across it, at the top of the room under the back button, in its middle,
+  or at its bottom `Theme.gameLogoGap` above the buttons; the buttons and the meta line stay at
+  the bottom left. The store's box (`width_pct`, `height_pct` of the art) only caps its size:
+  the logo is still sized by its area within the page's limits. The smoke test moves Lantern
+  Tide's logo through the four places and none, checks the box, and reads Paper Comet's place
+  from the fake daemon.
 - **Effects cost nothing at rest.** The library's blur (a `MultiEffect` layer) and the
   window's texture exist only while the page grows or shrinks; at rest nothing on the page
   moves except the trailer.

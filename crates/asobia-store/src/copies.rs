@@ -369,6 +369,8 @@ impl RawCopy {
                     .store_page_json
                     .as_deref()
                     .and_then(|text| serde_json::from_str::<StorePageRef>(text).ok()),
+                // Not kept: the daemon holds the last scan's (`providers.md`, "Store art").
+                store_art: None,
                 cloud: CloudInfo {
                     store_cloud: self.store_cloud,
                     ..CloudInfo::default()

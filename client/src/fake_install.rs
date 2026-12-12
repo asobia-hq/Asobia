@@ -1,4 +1,4 @@
-//! Asobia's own downloads in the fake daemon (protocol 1.15, feature `installs`): the real
+//! Asobia's own downloads in the fake daemon (protocol 1.16, feature `installs`): the real
 //! queue (`asobia-install`'s scheduler) with its fake engine, which downloads nothing.
 //!
 //! Zinnia Falls (Epic, owned, not installed) is the game it downloads: a few seconds of
@@ -6,7 +6,7 @@
 //! who installed it. Its "check files" (repair) fails as a store that does not answer
 //! (`install.unreachable`), so the window shows a failure in its own words. An uninstall
 //! pretends to copy the saves for a moment, then removes the game. Zephyr Vale stays
-//! without Download, as a daemon with no engine for it shows it (protocol 1.14).
+//! without Download, as a daemon with no engine for it shows it (protocol 1.15).
 //!
 //! The Download dialog's questions (draft, feature `install_plan`): two made-up disks, D
 //! ("Games", room enough) and C ("System", 2.5 GB free, too little), the folder

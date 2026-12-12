@@ -127,6 +127,7 @@ pub fn installed_copy(app_id: &str) -> CopyRecord {
             item_id: Some("item0001".into()),
             app_name: Some(format!("App{app_id}")),
         }),
+        store_art: None,
         cloud: CloudInfo {
             store_cloud: Some(true),
             ..CloudInfo::default()
@@ -150,6 +151,7 @@ pub fn bare_copy(app_id: &str) -> CopyRecord {
         local_assets: vec![],
         remote_assets: vec![],
         store_page: None,
+        store_art: None,
         cloud: CloudInfo::default(),
         flags: CopyFlags::default(),
     }

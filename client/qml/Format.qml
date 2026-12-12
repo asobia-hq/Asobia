@@ -71,7 +71,7 @@ QtObject {
         return installed ? "play_arrow" : "download"
     }
 
-    // Why a game that is not installed has no Download (protocol 1.14), as the line under its
+    // Why a game that is not installed has no Download (protocol 1.15), as the line under its
     // button says it; "" for none.
     function installBlockText(block) {
         switch (block) {
@@ -93,7 +93,7 @@ QtObject {
         return qsTrId("game.install_other")
     }
 
-    // ---- Asobia's own downloads (protocol 1.15, docs/spec/install.md, "The window"). A job is
+    // ---- Asobia's own downloads (protocol 1.16, docs/spec/install.md, "The window"). A job is
     // the window's JSON row: { job, game, verb, state, stage, done, total, rate, eta, error }.
 
     // How far a job is, 0..1; -1 while the size is not known.
@@ -637,7 +637,7 @@ QtObject {
         }
     }
 
-    // An Epic account's line in the settings (protocol 1.16): "12 games · 2 installed", or
+    // An Epic account's line in the settings (protocol 1.17): "12 games · 2 installed", or
     // "Signed out · 2 installed". `games` -1: not known yet.
     function epicAccountLine(signedIn, games, installed) {
         //% "%n installed"

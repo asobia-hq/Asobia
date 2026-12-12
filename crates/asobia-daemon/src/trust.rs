@@ -15,6 +15,7 @@
 //! | `<root>`, `<base>` of any other provider | never, for now |
 //! | Steam Cloud entries (`CloudInfo`) | within the provider's own caps: at most 64 entries of each kind, 16 platforms or transforms each, 1 KiB a text; over a cap, no entries at all (`too_many_entries`, as the provider says it itself) |
 //! | `<storeUserId>` values | digits only, at most 20 |
+//! | Steam's store art (`store_art`: picture names, where the logo sits) | only names in the shapes Steam writes, for a digits-only app id; the daemon builds the addresses on its own fixed hosts (`steam_art.rs`). Not a word about saves: it only picks pictures |
 //!
 //! What the entries mean stays the save engine's job (`asobia-saves`'s
 //! `steam_cloud`: known roots only, no `..`, no whole folders). Whether an
@@ -199,6 +200,7 @@ mod tests {
             local_assets: Vec::new(),
             remote_assets: Vec::new(),
             store_page: None,
+            store_art: None,
             cloud: CloudInfo::default(),
             flags: asobia_api::CopyFlags::default(),
         }

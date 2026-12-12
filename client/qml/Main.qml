@@ -120,7 +120,7 @@ Window {
     // { state, playtime, lastPlayed } (-1: not told). The card has it from its row too.
     property var playNews: ({})
     readonly property alias launchSheet: launchSheet
-    // ---- Asobia's own downloads (protocol 1.15, docs/spec/install.md, "The window"; the
+    // ---- Asobia's own downloads (protocol 1.16, docs/spec/install.md, "The window"; the
     // install UI plan, 3.5, 3.6, 3.10): the queue's jobs as the backend keeps them ({ job, game,
     // verb, state, stage, done, total, rate, eta, error }), the ones on their way, the ones
     // that ended, the rail's Downloads and the downloads pane (parts/Downloads.qml).
@@ -309,7 +309,18 @@ Window {
                 detail.onlineTrailer = url
         }
         // What the open page shows besides the listing (game.get): the hero art, the logo
-        // and the snapshots. Late answers for another page are dropped.
+        // and where the store sets it, and the snapshots. Late answers for another page are
+        // dropped.
+        // Where the store sets the logo (game.get 1.14), just before detailsReady:
+        // "<pin>:<width %>:<height %>", or "" for the page's own place.
+        onLogoPlaceReady: (id, logoPlace) => {
+            if (!app.selected || app.selected.gameId !== id)
+                return
+            const place = logoPlace.split(":")
+            detail.logoPin = place.length === 3 ? place[0] : ""
+            detail.logoWidthPct = place.length === 3 ? (parseInt(place[1]) || 0) : 0
+            detail.logoHeightPct = place.length === 3 ? (parseInt(place[2]) || 0) : 0
+        }
         onDetailsReady: (id, hero, logo, snapshots, lastSnapshot) => {
             if (!app.selected || app.selected.gameId !== id)
                 return
@@ -319,7 +330,7 @@ Window {
             detail.lastSnapshot = lastSnapshot
             detail.detailsKnown = true
         }
-        // Download was pressed: a job of Asobia's queue took it (protocol 1.15), or the
+        // Download was pressed: a job of Asobia's queue took it (protocol 1.16), or the
         // store's own download opened (Steam), or it was refused.
         onInstallFinished: (id, errorKind, job) => {
             const name = appBackend.gameName(id)
@@ -770,7 +781,7 @@ Window {
         languageSheet.open = true
     }
     // The settings' "Epic accounts" rows open their dialogs (parts/EpicAccounts.qml, protocol
-    // 1.16): Add, Sign in again, Sign out. The row's button is handed over, so the focus comes
+    // 1.17): Add, Sign in again, Sign out. The row's button is handed over, so the focus comes
     // back to it.
     function epicAdd(from) {
         epicAccounts.add(from)
@@ -843,6 +854,9 @@ Window {
         detail.detailsKnown = false
         detail.hero = ""
         detail.logo = ""
+        detail.logoPin = ""
+        detail.logoWidthPct = 0
+        detail.logoHeightPct = 0
         detail.snapshots = -1
         detail.lastSnapshot = 0
         // A trailer from the store's data online, when the listing has none: asked once the
@@ -1015,7 +1029,7 @@ Window {
     function install(game, from, signedIn) {
         if (!game)
             return
-        // No Download for this game (protocol 1.14): say why, ask the daemon nothing. An
+        // No Download for this game (protocol 1.15): say why, ask the daemon nothing. An
         // Epic game before Epic is connected: "Connect Epic" instead, then the question. Right
         // after a sign-in (`signedIn`) it never asks to connect again: the library still
         // saying "sign in" then is a listing older than the sign-in, or an account without
@@ -1144,7 +1158,7 @@ Window {
                 app.resumeWaitingDownloads()
         }
     }
-    // ---- Asobia's own downloads (protocol 1.15)
+    // ---- Asobia's own downloads (protocol 1.16)
     function jobActive(job) {
         return job !== null && job !== undefined
                && (job.state === "queued" || job.state === "running" || job.state === "paused" || job.state === "held")
@@ -1481,7 +1495,7 @@ Window {
             openDetail(card)
     }
 
-    // Why a game that is not installed has no Download (protocol 1.14), as the library's row
+    // Why a game that is not installed has no Download (protocol 1.15), as the library's row
     // the last load left says: "" when Download is offered (also for an unknown game).
     function installBlockOf(id) {
         appBackend.libraryRevision

@@ -1,4 +1,4 @@
-//! Asobia's own downloads (protocol 1.15, feature `installs`) against a daemon over the
+//! Asobia's own downloads (protocol 1.16, feature `installs`) against a daemon over the
 //! real channel, with the fake engine (`asobia_install::FakeEngine`): it downloads
 //! nothing and touches no file of a store.
 //!
@@ -179,6 +179,7 @@ fn seed_epic_game(data: &Path) -> String {
         local_assets: Vec::new(),
         remote_assets: Vec::new(),
         store_page: None,
+        store_art: None,
         cloud: Default::default(),
         flags: Default::default(),
     };
@@ -344,7 +345,7 @@ fn connect(s: &Setup) -> (Client, EventStream) {
         Client::new(StreamTransport::new(reader, writer, Limits::default())).unwrap();
     let hello = client.hello("asobia-test", "0").unwrap();
     assert!(hello.features.iter().any(|f| f == "installs"));
-    assert!(hello.protocol.minor >= 15);
+    assert!(hello.protocol.minor >= 16);
     (client, events)
 }
 

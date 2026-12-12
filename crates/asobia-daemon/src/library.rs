@@ -32,7 +32,9 @@ use asobia_provider_epic::EPIC_PROVIDER_ID;
 use asobia_provider_steam::STEAM_PROVIDER_ID;
 use asobia_rpc::RpcError;
 use asobia_rpc::error::codes;
-use asobia_rpc::methods::library::{GameSummary, InstallBlock, PlayState, Protection};
+use asobia_rpc::methods::library::{
+    GameSummary, InstallBlock, LogoPosition, PlayState, Protection,
+};
 use asobia_rpc::methods::saves::{SnapshotKind, SnapshotSummary};
 use asobia_rpc::methods::tabs::{GameSessionsResult, PlaySession};
 use asobia_rpc::methods::{GameId, SnapshotId};
@@ -41,7 +43,9 @@ use asobia_store::{Game, Reader, SnapshotRow, Store, StoreError, StoredCopy};
 use jiff::Timestamp;
 
 use crate::accounts::{AccountBook, account_secret, random_secret};
-use crate::store_media::{Job, StoreMedia};
+use crate::media_plan::{self, Source};
+use crate::steam_art::ArtScan;
+use crate::store_media::{MAX_WANTS_PER_GAME, StoreMedia, Want};
 use crate::trailers::epic::EpicStore;
 
 /// The name the window shows for a store, by provider id. A provider not
@@ -123,12 +127,15 @@ pub struct Library {
     /// id: `known` (they know where the saves are) or `online` (played only with others);
     /// any other game without a copy is `unknown_paths`.
     save_states: RwLock<HashMap<String, Protection>>,
+    /// Where the store sets each game's logo, by game id (`steam_art.rs`, from the last
+    /// Steam scan): `game.get`'s `logo_position`, with a logo of that store.
+    logo_positions: RwLock<HashMap<String, LogoPosition>>,
     /// Providers whose copies are kept but not served this run (Epic turned off, or its
     /// data folder gone): their copies show as not installed, never as playable.
     inactive: RwLock<std::collections::HashSet<String>>,
     /// Providers whose games an install engine of Asobia downloads (`install/`): a copy
     /// of theirs that is not installed gets Download instead of `install_block: later`;
-    /// (1.16) or `sign_in` while its engine waits for a signed-in account.
+    /// (1.17) or `sign_in` while its engine waits for a signed-in account.
     engines: RwLock<EngineProviders>,
     /// The pictures stores publish at an address, downloaded by the daemon
     /// (`store_media.rs`); `None` until the daemon hands them in.
@@ -158,6 +165,7 @@ impl Library {
             secret: std::sync::OnceLock::new(),
             seeds: RwLock::new(HashMap::new()),
             save_states: RwLock::new(HashMap::new()),
+            logo_positions: RwLock::new(HashMap::new()),
             inactive: RwLock::new(std::collections::HashSet::new()),
             engines: RwLock::new(EngineProviders::default()),
             store_media: RwLock::new(None),
@@ -198,20 +206,71 @@ impl Library {
         }
     }
 
-    /// Downloads, on a thread of its own, the pictures `provider`'s copies list and the
-    /// cache lacks; when new ones are kept the view is built again and the windows are
-    /// told (`StoreMedia::set_announce`). One pass at a time per provider: a call while
-    /// one runs asks for one more pass. Nothing happens without store media, a network
-    /// switch that is on, or hosts for the provider.
-    pub fn fetch_store_media(self: &Arc<Self>, provider: &str) {
+    /// Holds `wants` for a daemon owner (`StoreMedia::queue`: Steam's CDN) and, when they
+    /// changed, starts its pass. False, and nothing done, for an owner that is not a daemon
+    /// owner or without store media. Queue what one scan found in one call: every pass looks
+    /// at all the owner's wants.
+    pub fn queue_media(self: &Arc<Self>, owner: &str, wants: Vec<Want>) -> bool {
+        let Some(media) = self.store_media() else {
+            return false;
+        };
+        self.after_queue(owner, media.queue(owner, wants))
+    }
+
+    /// Holds `wants` for a daemon owner in place of all it held (`StoreMedia::replace`: a
+    /// held game they do not name stays only when `keep` says so) and, when that changed
+    /// anything, starts its pass. False, and nothing done, for an owner that is not a daemon
+    /// owner or without store media.
+    pub fn replace_media(
+        self: &Arc<Self>,
+        owner: &str,
+        wants: Vec<Want>,
+        keep: &dyn Fn(&str) -> bool,
+    ) -> bool {
+        let Some(media) = self.store_media() else {
+            return false;
+        };
+        self.after_queue(owner, media.replace(owner, wants, keep))
+    }
+
+    /// Lets go of what a daemon owner holds for `games` (`StoreMedia::forget`), and builds
+    /// the view again when it held anything. False for an owner that is not a daemon owner
+    /// or without store media.
+    pub fn forget_media(self: &Arc<Self>, owner: &str, games: &[&str]) -> bool {
+        let Some(media) = self.store_media() else {
+            return false;
+        };
+        self.after_queue(owner, media.forget(owner, games))
+    }
+
+    /// A pass after a change of a daemon owner's queue (it builds the view again too).
+    fn after_queue(self: &Arc<Self>, owner: &str, changed: Option<bool>) -> bool {
+        match changed {
+            None => false,
+            Some(changed) => {
+                if changed {
+                    self.fetch_store_media(owner);
+                }
+                true
+            }
+        }
+    }
+
+    /// Downloads, on a thread of its own, the pictures `owner` wants and the cache lacks: a
+    /// provider's are its installed copies' (read again at every pass), a daemon owner's are
+    /// the ones it holds (`StoreMedia::queue`). When new ones are kept the view is built
+    /// again and the windows are told (`StoreMedia::set_announce`). One pass at a time per
+    /// owner: a call while one runs asks for one more pass. Nothing happens without store
+    /// media, a network switch that is on, or hosts for the owner.
+    pub fn fetch_store_media(self: &Arc<Self>, owner: &str) {
         let Some(media) = self.store_media() else {
             return;
         };
-        let Some(mut pass) = media.begin(provider) else {
+        let Some(mut pass) = media.begin(owner) else {
             return;
         };
         let library = Arc::clone(self);
-        let named = provider.to_owned();
+        let named = owner.to_owned();
         let remembered = Arc::clone(&media);
         // The pass moves into the thread; if the thread cannot start it is dropped with the
         // closure, which gives the provider its next pass back, and the pass is remembered
@@ -222,11 +281,35 @@ impl Library {
                 loop {
                     // A list of jobs that cannot be read is no list: nothing is fetched, and
                     // the pass is remembered for the next try.
-                    match library.store_media_jobs(&named) {
+                    // A daemon owner's wants that changed since a pass last read them change
+                    // what the window may show too (a URL already in the cache, a game gone).
+                    let wants = if StoreMedia::is_daemon_owner(&named) {
+                        Ok(media.queued_for_pass(&named))
+                    } else {
+                        library.store_media_wants(&named).map(|w| (w, false))
+                    };
+                    match wants {
                         // Pictures kept, and files the trim took away, both change what the
                         // window may show: the view is built again from what is in the cache.
-                        Ok(jobs) => {
-                            if media.fetch(&named, &jobs) > 0 && library.refresh().is_ok() {
+                        Ok((wants, unread)) => {
+                            // A long pass (a first Steam scan: hundreds of pictures) shows
+                            // what it kept as it goes: the first picture at once, then at
+                            // most once every PASS_PROGRESS_EVERY, never two at a time.
+                            let shown: Mutex<Option<Instant>> = Mutex::new(None);
+                            let progress = || {
+                                let Ok(mut last) = shown.try_lock() else {
+                                    return;
+                                };
+                                if last.is_some_and(|at| at.elapsed() < PASS_PROGRESS_EVERY) {
+                                    return;
+                                }
+                                if library.refresh().is_ok() {
+                                    media.announce();
+                                }
+                                *last = Some(Instant::now());
+                            };
+                            let changed = media.fetch_with_progress(&named, &wants, &progress) > 0;
+                            if (changed || unread) && library.refresh().is_ok() {
                                 media.announce();
                             }
                         }
@@ -238,46 +321,52 @@ impl Library {
                 }
             });
         if spawned.is_err() {
-            remembered.mark_interrupted(provider);
+            remembered.mark_interrupted(owner);
         }
     }
 
-    /// Starts again, for every provider whose pass stopped for the network switch or a game,
+    /// Starts again, for every owner whose pass stopped for the network switch or a game,
     /// once pictures may be asked for (`StoreMedia::take_resumable`). Cheap when none did.
     pub fn resume_store_media(self: &Arc<Self>) {
         let Some(media) = self.store_media() else {
             return;
         };
-        for provider in media.take_resumable() {
-            self.fetch_store_media(&provider);
+        for owner in media.take_resumable() {
+            self.fetch_store_media(&owner);
         }
     }
 
-    /// The pictures of each live playable copy of `provider`, by the copy's id in the store:
-    /// the installed ones first, then the rest (Epic's owned games that are not installed),
-    /// so a pass that runs out of its budget has done the games one can play; the next
-    /// pass (the next scan) goes on where it stopped, the cache keeping what came.
-    pub(crate) fn store_media_jobs(&self, provider: &str) -> Result<Vec<Job>, StoreError> {
+    /// The pictures of each live playable copy of `provider` (the first
+    /// [`MAX_WANTS_PER_GAME`] of a copy), each for its copy's game: the installed copies
+    /// first, then the rest (Epic's owned games that are not installed), so a pass that
+    /// runs out of its budget has done the games one can play and the next pass goes on
+    /// with the rest.
+    pub(crate) fn store_media_wants(&self, provider: &str) -> Result<Vec<Want>, StoreError> {
         self.store.read(|r| {
-            let mut jobs = Vec::new();
+            let (mut installed, mut rest) = (Vec::new(), Vec::new());
             for game in r.games()? {
                 for copy in r.copies_of_game(&game.key)? {
                     if copy.provider.0 == provider
                         && copy.removed_at.is_none()
                         && copy.record.kind.is_playable()
-                        && !copy.record.remote_assets.is_empty()
                     {
-                        let installed = matches!(copy.record.install, InstallState::Installed(_));
-                        jobs.push((
-                            !installed,
-                            (copy.record.external_id.0.clone(), copy.record.remote_assets),
-                        ));
+                        let wants = if matches!(copy.record.install, InstallState::Installed(_)) {
+                            &mut installed
+                        } else {
+                            &mut rest
+                        };
+                        wants.extend(
+                            copy.record
+                                .remote_assets
+                                .iter()
+                                .take(MAX_WANTS_PER_GAME)
+                                .map(|asset| Want::of_asset(game.key.as_str(), asset)),
+                        );
                     }
                 }
             }
-            // Stable: the games' order stays within each group.
-            jobs.sort_by_key(|(later, _)| *later);
-            Ok(jobs.into_iter().map(|(_, job)| job).collect())
+            installed.append(&mut rest);
+            Ok(installed)
         })
     }
 
@@ -313,7 +402,7 @@ impl Library {
         }
     }
 
-    /// (1.16) The providers an install engine of Asobia would serve once an account of
+    /// (1.17) The providers an install engine of Asobia would serve once an account of
     /// theirs is signed in, for the next [`Library::refresh`]: their games that are not
     /// installed get `install_block: sign_in`.
     pub fn set_sign_in_providers(&self, providers: std::collections::HashSet<String>) {
@@ -361,6 +450,29 @@ impl Library {
         match self.save_states.write() {
             Ok(mut kept) => *kept = states,
             Err(poisoned) => *poisoned.into_inner() = states,
+        }
+    }
+
+    /// Where the store sets each game's logo, by game id (a Steam scan's, `steam_art.rs`):
+    /// a place set before stays only when `keep` says so, then `found` is put in.
+    pub fn update_logo_positions(
+        &self,
+        keep: &dyn Fn(&str) -> bool,
+        found: HashMap<String, LogoPosition>,
+    ) {
+        let mut kept = match self.logo_positions.write() {
+            Ok(kept) => kept,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        kept.retain(|game, _| keep(game));
+        kept.extend(found);
+    }
+
+    /// Where the store sets the logo of game `key`, if it said.
+    pub(crate) fn logo_position(&self, key: &str) -> Option<LogoPosition> {
+        match self.logo_positions.read() {
+            Ok(kept) => kept.get(key).copied(),
+            Err(poisoned) => poisoned.into_inner().get(key).copied(),
         }
     }
 
@@ -689,30 +801,43 @@ impl Library {
         live.sort_by_key(|c| !matches!(c.record.install, InstallState::Installed(_)));
         let host = self.host.as_ref();
         let media = self.store_media();
-        let picture = |kind| {
-            live.iter()
-                .find_map(|c| picture_of(&c.record.local_assets, kind, host))
-                .or_else(|| remote_picture(media.as_deref(), &live, kind))
-        };
         let last_snapshot = snapshots
             .iter()
             .max_by_key(|s| s.created_at)
             .map(snapshot_summary);
-        // A copy's own logo first; for a game with no Steam copy, the Epic store page's when
-        // it is in the cache (never waited for: see `EpicStore::logo`).
+        // The Epic store page's logo only for a game with no Steam copy, and only when it is
+        // in the cache (never waited for: see `EpicStore::logo`).
         let has_steam = live.iter().any(|c| c.provider.0 == STEAM_PROVIDER_ID);
-        let logo = picture(AssetKind::Logo).or_else(|| {
+        let epic_logo = || {
             if has_steam {
                 return None;
             }
             let page = epic_page(&live)?;
             self.epic_store()?.logo(&page)
-        });
+        };
+        let picture = |kind| {
+            game_picture(
+                kind,
+                key.as_str(),
+                &live,
+                host,
+                media.as_deref(),
+                &epic_logo,
+            )
+        };
+        let logo = picture(AssetKind::Logo);
+        // Steam's place for the logo, only with Steam's logo: a game with a Steam copy shows
+        // no other store's.
+        let logo_position = logo
+            .as_ref()
+            .filter(|_| has_steam)
+            .and_then(|_| self.logo_position(key.as_str()));
         Ok(Details {
             snapshot_count: u32::try_from(snapshots.len()).unwrap_or(u32::MAX),
             last_snapshot,
             hero: picture(AssetKind::Hero),
             logo,
+            logo_position,
             game,
         })
     }
@@ -726,6 +851,8 @@ pub struct Details {
     pub last_snapshot: Option<SnapshotSummary>,
     pub hero: Option<String>,
     pub logo: Option<String>,
+    /// Where the store sets the logo (protocol 1.14), with a logo of that store only.
+    pub logo_position: Option<LogoPosition>,
 }
 
 /// A snapshot of the index as the protocol carries it.
@@ -820,6 +947,10 @@ pub struct SyncSummary {
     /// The values of `<storeUserId>` for Steam games (both forms of each account
     /// with a `userdata` folder; `Debug` hides them).
     pub store_user_ids: Vec<StoreUserId>,
+    /// What the scan said of the store's art of each playable Steam copy written, with the
+    /// kinds its `librarycache` has (`steam_art.rs`). Kept in memory only: the database does
+    /// not hold it.
+    pub steam_art: ArtScan,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -838,6 +969,10 @@ impl SyncError {
         }
     }
 }
+
+/// How often a running store media pass builds the view again for what it kept so far
+/// ([`Library::fetch_store_media`]); the first picture of a pass is shown at once.
+pub const PASS_PROGRESS_EVERY: Duration = Duration::from_secs(2);
 
 /// Scans Steam and writes what it found into the store ([`sync_store`]).
 pub fn sync_steam(
@@ -940,7 +1075,19 @@ pub fn sync_store(
                     crate::trust::with_sane_remote_assets(copy),
                 );
                 match w.put_copy(&key, &provider, copy, now) {
-                    Ok(_) => summary.games += 1,
+                    Ok(_) => {
+                        summary.games += 1;
+                        if provider.0 == STEAM_PROVIDER_ID {
+                            let local: Vec<AssetKind> =
+                                copy.local_assets.iter().map(|a| a.kind).collect();
+                            summary.steam_art.saw(
+                                key.as_str(),
+                                &copy.external_id.0,
+                                copy.store_art.as_ref(),
+                                &local,
+                            );
+                        }
+                    }
                     Err(e) if skippable(&e) => summary.skipped += 1,
                     Err(e) => return Err(e),
                 }
@@ -967,6 +1114,8 @@ pub fn sync_store(
                     summary.uninstalled = w.mark_unseen_copies_not_installed(&provider, now)?;
                 }
             }
+            // The same for the art: a game a whole scan did not see lets go of what was held.
+            summary.steam_art.whole = !report.incomplete;
             for record in playtime.iter().flat_map(|p| &p.records) {
                 match w.put_playtime_import(&provider, record, now) {
                     Ok(()) => summary.playtimes += 1,
@@ -1042,6 +1191,8 @@ fn build_games(
             continue;
         }
         // What gone and hidden accounts played is not added in (`accounts.rs`).
+        // The listing never asks a store page (that is the game page's, `Library::details`).
+        let picture = |kind| game_picture(kind, game.key.as_str(), &live, host, media, &|| None);
         let playtime = r.playtime_counting(&game.key, |provider, account| {
             !game_accounts
                 .uncounted
@@ -1057,10 +1208,7 @@ fn build_games(
             installed,
             playtime_s: playtime.shown_seconds(),
             last_played: playtime.last_played_at,
-            cover: live
-                .iter()
-                .find_map(|c| cover_of(&c.record.local_assets, host))
-                .or_else(|| remote_picture(media, &live, AssetKind::Cover)),
+            cover: picture(AssetKind::Cover),
             seed_color: seeds.get(game.key.as_str()).cloned(),
             // Not checked against the files yet: a snapshot is the best
             // sign there is; without one, the save layers say whether the
@@ -1078,12 +1226,8 @@ fn build_games(
             },
             trailer: None,
             accounts: game_accounts.accounts,
-            icon: live
-                .iter()
-                .find_map(|c| picture_of(&c.record.local_assets, AssetKind::Icon, host)),
-            header: live
-                .iter()
-                .find_map(|c| picture_of(&c.record.local_assets, AssetKind::Header, host)),
+            icon: picture(AssetKind::Icon),
+            header: picture(AssetKind::Header),
             // The launcher sets it for the games it follows (`launch::Launcher::mark`).
             state: PlayState::Idle,
             // Out of every listing that does not ask for hidden games (`page`).
@@ -1097,7 +1241,7 @@ fn build_games(
     Ok(out)
 }
 
-/// Why the window offers no Download for a game that is not installed (protocol 1.14), by its
+/// Why the window offers no Download for a game that is not installed (protocol 1.15), by its
 /// first live copy, `copy`, or (none left, a card kept for its saves) by its store, `provider`:
 /// only Steam's download is opened today (`install.rs`), so an Epic game has none. While Epic
 /// is not served this run (`inactive`), one whose files the store said were there waits for
@@ -1106,7 +1250,7 @@ fn build_games(
 /// game) for Asobia's own Epic downloads. Never a link that would start a download of a game
 /// whose files are there. Other stores keep the window's Download as before.
 ///
-/// Protocol 1.15: a copy that is not installed (`not_installed`, also while Epic's
+/// Protocol 1.16: a copy that is not installed (`not_installed`, also while Epic's
 /// launcher is not served) of a provider an install engine of Asobia serves (`engines`)
 /// gets Download: Asobia downloads it itself (`install/`, `docs/spec/install.md`). A card
 /// with no copy left, a folder that cannot be reached and an unfinished download keep
@@ -1145,7 +1289,7 @@ fn install_block(
 }
 
 /// The providers install engines of Asobia serve now, and those they would serve once an
-/// account of theirs is signed in (1.16).
+/// account of theirs is signed in (1.17).
 #[derive(Debug, Clone, Default)]
 pub struct EngineProviders {
     pub serve: std::collections::HashSet<String>,
@@ -1161,19 +1305,12 @@ fn sort_title(title: &str) -> String {
     }
 }
 
-/// The cover the window shows: a portrait picture Steam keeps on disk, the
-/// default language before a localized one, the normal size before the
-/// double one (the card decodes it small anyway). Only a path the host
-/// passes now as a plain file (local, no link or junction on the way, a
-/// disk file): the window opens it as a `file:` URL, and a link there
-/// could lead it to a network share.
-fn cover_of(assets: &[LocalAsset], host: &dyn HostApi) -> Option<String> {
-    picture_of(assets, AssetKind::Cover, host)
-}
-
-/// A picture of one kind (the cover, the hero, the logo) under the cover's
-/// rules: see [`cover_of`]. The normal size first for the hero too: it is
-/// already as wide as a large window (Steam's is 1920 px).
+/// A copy's picture of one kind that a store keeps on disk (the cover, the hero, the
+/// logo): the default language before a localized one, the normal size before the double
+/// one (the card decodes a cover small anyway, and Steam's normal hero is already 1920 px
+/// wide). Only a path the host passes now as a plain file (local, no link or junction on
+/// the way, a disk file): the window opens it as a `file:` URL, and a link there could
+/// lead it to a network share.
 fn picture_of(assets: &[LocalAsset], kind: AssetKind, host: &dyn HostApi) -> Option<String> {
     let mut pictures: Vec<&LocalAsset> = assets
         .iter()
@@ -1184,6 +1321,29 @@ fn picture_of(assets: &[LocalAsset], kind: AssetKind, host: &dyn HostApi) -> Opt
         .into_iter()
         .find(|a| host.stat(&a.path).is_ok_and(|s| s.kind == EntryKind::File))
         .map(|a| a.path.as_str().to_owned())
+}
+
+/// A game's picture of `kind`: from the first source of its row in the media plan
+/// (`media_plan.rs`) that has one now, over the game's live copies in the order the card
+/// shows them, then what a daemon owner holds for the game's key. `epic_logo` answers for
+/// the Epic store page's logo.
+fn game_picture(
+    kind: AssetKind,
+    game: &str,
+    live: &[&StoredCopy],
+    host: &dyn HostApi,
+    media: Option<&StoreMedia>,
+    epic_logo: &dyn Fn() -> Option<String>,
+) -> Option<String> {
+    media_plan::choose(kind, |source| match source {
+        Source::CopyFile => live
+            .iter()
+            .find_map(|c| picture_of(&c.record.local_assets, kind, host)),
+        Source::CopyDownload => remote_picture(media, live, kind),
+        Source::EpicStorePage if kind == AssetKind::Logo => epic_logo(),
+        Source::EpicStorePage => None,
+        Source::DaemonDownload => media.and_then(|m| m.queued_picture(game, kind)),
+    })
 }
 
 /// The picture of `kind` a store publishes at an address, when the daemon has already
@@ -1214,6 +1374,10 @@ mod tests {
     use super::*;
     use asobia_api::fake_host::FakeHost;
     use asobia_api::{HostOs, HostPath, ProviderId};
+
+    fn cover_of(assets: &[LocalAsset], host: &dyn HostApi) -> Option<String> {
+        picture_of(assets, AssetKind::Cover, host)
+    }
 
     fn asset(language: Option<&str>, high_res: bool, path: &str) -> LocalAsset {
         LocalAsset {
@@ -1656,6 +1820,7 @@ mod tests {
                 local_assets: Vec::new(),
                 remote_assets: Vec::new(),
                 store_page: None,
+                store_art: None,
                 cloud: Default::default(),
                 flags: Default::default(),
             },
@@ -1714,7 +1879,7 @@ mod tests {
         let steam = copy("steam", InstallState::NotInstalled);
         assert_eq!(install_block(Some(&steam), "steam", &served, &none), None);
 
-        // 1.15: with an install engine for Epic, a game that is not installed gets
+        // 1.16: with an install engine for Epic, a game that is not installed gets
         // Download, also while Epic's launcher is not served; files that may be there and
         // a card with no copy keep their block.
         let engines = EngineProviders {
@@ -1743,7 +1908,7 @@ mod tests {
             Some(InstallBlock::Later)
         );
 
-        // 1.16: an engine that waits for a signed-in account: "sign in" instead of Download,
+        // 1.17: an engine that waits for a signed-in account: "sign in" instead of Download,
         // only for a game without files.
         let waiting = EngineProviders {
             sign_in: ["epic".to_owned()].into_iter().collect(),
@@ -1800,6 +1965,7 @@ mod tests {
                     local_assets: Vec::new(),
                     remote_assets: Vec::new(),
                     store_page: None,
+                    store_art: None,
                     cloud: CloudInfo::default(),
                     flags: asobia_api::CopyFlags::default(),
                 };

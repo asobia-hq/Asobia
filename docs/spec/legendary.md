@@ -8,7 +8,7 @@ engine may take legendary's place without a change to the window's protocol.
 
 Code: `crates/asobia-legendary` (no OS, no protocol), the daemon's
 `crates/asobia-daemon/src/epic/`, the platform's tool process
-(`crates/asobia-platform/src/processes/tool.rs`). Protocol: `ipc.md`, 1.16,
+(`crates/asobia-platform/src/processes/tool.rs`). Protocol: `ipc.md`, 1.17,
 feature `epic_accounts`.
 
 ```text

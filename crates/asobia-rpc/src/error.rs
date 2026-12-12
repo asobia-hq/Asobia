@@ -135,7 +135,7 @@ pub mod codes {
     /// `library.add`, 1.6 `game.remove`: the games file could not be read or
     /// written just now.
     pub const ADD_NOT_SAVED: Code = code(1510, "add.not_saved", true);
-    // ----- 16xx: Asobia's own downloads (protocol 1.15) -------------------------
+    // ----- 16xx: Asobia's own downloads (protocol 1.16) -------------------------
     /// `game.update`, `game.repair`, `game.uninstall`: no engine of Asobia installed the
     /// game (its store's own launcher did, or another engine): Asobia does not touch it.
     pub const INSTALL_NOT_OURS: Code = code(1601, "install.not_ours", false);
@@ -155,19 +155,19 @@ pub mod codes {
     /// The queue's file of an earlier run could be neither read nor put aside (or a newer
     /// Asobia wrote it): no new job this run, since its owner could not be kept.
     pub const INSTALL_QUEUE_UNAVAILABLE: Code = code(1608, "install.queue_unavailable", false);
-    /// (1.16) A job failed: the store account the engine needs is signed out, or its
+    /// (1.17) A job failed: the store account the engine needs is signed out, or its
     /// sign-in no longer works (sign in again in the settings).
     pub const INSTALL_SIGNED_OUT: Code = code(1609, "install.signed_out", false);
-    /// (1.16) A job failed: no signed-in account owns the game.
+    /// (1.17) A job failed: no signed-in account owns the game.
     pub const INSTALL_NOT_OWNED: Code = code(1610, "install.not_owned", false);
-    /// (1.16) A job failed: the network switch is off (it may go on once it is on).
+    /// (1.17) A job failed: the network switch is off (it may go on once it is on).
     pub const INSTALL_NETWORK_OFF: Code = code(1611, "install.network_off", true);
-    /// (1.16) An uninstall could not delete all of the game's files: what stays is to be
+    /// (1.17) An uninstall could not delete all of the game's files: what stays is to be
     /// deleted by hand (its engine forgot the game all the same, so it is not installed).
     pub const INSTALL_FILES_LEFT: Code = code(1612, "install.files_left", false);
     pub const INSTALL_NOT_INSTALLED: Code = code(1613, "install.not_installed", false);
     pub const INSTALL_FILES_UNFINISHED: Code = code(1614, "install.files_unfinished", false);
-    // ----- 17xx: Epic accounts (protocol 1.16) ----------------------------------
+    // ----- 17xx: Epic accounts (protocol 1.17) ----------------------------------
     /// No legendary is pinned for this system: Epic games are not downloaded here yet.
     pub const EPIC_UNSUPPORTED: Code = code(1701, "epic.unsupported", false);
     /// legendary is not downloaded: the window asks the user, then calls again with
