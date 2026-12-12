@@ -1,7 +1,8 @@
-//! Epic accounts (protocol 1.17, feature `epic_accounts`) against a daemon over the real
-//! channel, with the fake legendary run inside the test (`asobia_legendary::fake`): it
-//! never goes online and starts no program. The downloads of the queue go through the
-//! legendary engine and the same fake.
+//! Epic accounts (protocol 1.17, feature `epic_accounts`; 1.18, `epic_sign_in_ways`)
+//! against a daemon over the real channel, with the fake legendary and the fake sign-in
+//! window run inside the test (`asobia_legendary::fake`, `asobia_signin::fake`): they never
+//! go online, open no window and start no program. The downloads of the queue go through
+//! the legendary engine and the same fake.
 //!
 //! Every test uses a channel of its own and a data folder in a temporary folder, a tiny
 //! fake Steam folder (no game), and "Fake Epic" (`Sugar`) in the database, owned and not
@@ -16,20 +17,21 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use asobia_api::{AppKind, CopyRecord, ExternalId, InstallState, ProviderId};
-use asobia_daemon::epic::Tooling;
+use asobia_daemon::epic::{SignInWindow, Tooling};
 use asobia_daemon::{
     Config, EpicRuns, LaunchWorld, NoQuiet, Outcome, Outside, SteamRuns, run_with_parts,
 };
-use asobia_legendary::Tool;
 use asobia_legendary::fake::FakeSpawner;
 use asobia_legendary::pin::Pin;
 use asobia_legendary::tool::sha256_of;
+use asobia_legendary::{Call, Child, Spawned, Spawner, Tool};
 use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_platform::channel::{ChannelName, Stream};
 use asobia_platform::opener::{Opener, StoreLink};
 use asobia_rpc::methods::epic::{
-    EpicAccountRef, EpicAccounts, EpicSignIn, EpicSignInParams, EpicSignInPhase, EpicSignOut,
-    EpicState, EpicToolState,
+    EpicAccountRef, EpicAccounts, EpicSignIn, EpicSignInCancel, EpicSignInCode,
+    EpicSignInCodeParams, EpicSignInParams, EpicSignInPhase, EpicSignInWay, EpicSignOut, EpicState,
+    EpicToolState,
 };
 use asobia_rpc::methods::installs::{InstallJob, InstallPhase, InstallsList};
 use asobia_rpc::methods::library::{
@@ -38,6 +40,7 @@ use asobia_rpc::methods::library::{
 use asobia_rpc::methods::settings::{SettingsSet, SettingsSetParams};
 use asobia_rpc::methods::{GameId, GameRef};
 use asobia_rpc::{CallError, Client, EventStream, Limits, NoParams, StreamTransport};
+use asobia_signin::fake::{DATA_FILE, FAKE_CODE};
 use asobia_store::{Game, Store};
 use jiff::Timestamp;
 
@@ -89,6 +92,92 @@ fn unique_channel(tag: &str) -> ChannelName {
     .unwrap()
 }
 
+/// The fake sign-in window, run inside the test as if it were a program
+/// (`asobia_signin::fake::main_with`): its standard output is a pipe, a kill ends its next
+/// sleep. The word says what it does (`code`, `closed`, `unavailable`, `hang`, ...).
+struct FakeWindow {
+    word: Mutex<String>,
+    calls: Mutex<Vec<Call>>,
+    kills: AtomicU32,
+}
+
+impl FakeWindow {
+    fn new() -> Self {
+        Self {
+            word: Mutex::new("code".into()),
+            calls: Mutex::new(Vec::new()),
+            kills: AtomicU32::new(0),
+        }
+    }
+
+    fn steer(&self, word: &str) {
+        *self.word.lock().unwrap() = word.to_owned();
+    }
+}
+
+struct FakeWindowChild {
+    killed: Arc<AtomicBool>,
+    exit: std::sync::mpsc::Receiver<i32>,
+    code: Option<i32>,
+    owner: Arc<FakeWindow>,
+}
+
+impl Child for FakeWindowChild {
+    fn wait_timeout(&mut self, within: Duration) -> Option<i32> {
+        if self.code.is_none() {
+            self.code = self.exit.recv_timeout(within).ok();
+        }
+        self.code
+    }
+
+    fn kill(&mut self) {
+        if self.code.is_none() {
+            self.owner.kills.fetch_add(1, Ordering::AcqRel);
+        }
+        self.killed.store(true, Ordering::Release);
+    }
+}
+
+/// Starts [`FakeWindow`]s: the spawner the daemon gets for its sign-in window.
+struct FakeWindowSpawner(Arc<FakeWindow>);
+
+impl Spawner for FakeWindowSpawner {
+    fn spawn(&self, call: &Call) -> std::io::Result<Spawned> {
+        let window = Arc::clone(&self.0);
+        window.calls.lock().unwrap().push(call.clone());
+        let word = window.word.lock().unwrap().clone();
+        let args = call.args.clone();
+        let (out_read, mut out_write) = std::io::pipe()?;
+        let (err_read, err_write) = std::io::pipe()?;
+        let killed = Arc::new(AtomicBool::new(false));
+        let (exit_tx, exit) = std::sync::mpsc::channel();
+        let flag = Arc::clone(&killed);
+        thread::Builder::new()
+            .name("fake sign-in window".into())
+            .spawn(move || {
+                let sleep = |d: Duration| {
+                    thread::sleep(d);
+                    !flag.load(Ordering::Acquire)
+                };
+                let code =
+                    asobia_signin::fake::main_with(args, Some(&word), &mut out_write, &sleep);
+                drop(out_write);
+                drop(err_write);
+                let _ = exit_tx.send(code);
+            })?;
+        Ok(Spawned {
+            child: Box::new(FakeWindowChild {
+                killed,
+                exit,
+                code: None,
+                owner: window,
+            }),
+            stdout: Box::new(out_read),
+            stderr: Box::new(err_read),
+        })
+    }
+}
+
 struct Setup {
     _root: tempfile::TempDir,
     data: PathBuf,
@@ -96,6 +185,9 @@ struct Setup {
     game: String,
     net: Arc<Net>,
     spawner: Arc<FakeSpawner>,
+    window: Arc<FakeWindow>,
+    /// The sign-in window's program is there (a file; the fake runs inside the test).
+    window_there: bool,
 }
 
 fn setup(tag: &str) -> Setup {
@@ -127,6 +219,8 @@ fn setup(tag: &str) -> Setup {
         game,
         net: Arc::new(Net::default()),
         spawner: Arc::new(FakeSpawner::new()),
+        window: Arc::new(FakeWindow::new()),
+        window_there: true,
     }
 }
 
@@ -197,9 +291,18 @@ fn start(s: &Setup, tool: Tool) -> Daemon {
         fetch: Arc::clone(&s.net) as Arc<dyn Fetch>,
         quiet: Arc::new(NoQuiet),
     };
+    let program = s.data.join("fake-signin.exe");
+    if s.window_there {
+        write(&program, b"pretend this is the sign-in window");
+    }
     let tooling = Tooling::Given {
         tool,
         spawner: Arc::clone(&s.spawner) as Arc<dyn asobia_legendary::Spawner>,
+        window: SignInWindow::given(
+            &s.data,
+            Some(program),
+            Arc::new(FakeWindowSpawner(Arc::clone(&s.window))),
+        ),
     };
     let handle = thread::spawn(move || {
         run_with_parts(
@@ -235,7 +338,8 @@ fn connect(s: &Setup) -> (Client, EventStream) {
         Client::new(StreamTransport::new(reader, writer, Limits::default())).unwrap();
     let hello = client.hello("asobia-test", "0").unwrap();
     assert!(hello.features.iter().any(|f| f == "epic_accounts"));
-    assert!(hello.protocol.minor >= 17);
+    assert!(hello.features.iter().any(|f| f == "epic_sign_in_ways"));
+    assert!(hello.protocol.minor >= 18);
     (client, events)
 }
 
@@ -398,7 +502,8 @@ fn a_signed_in_account_gives_epic_games_their_download_through_legendary() {
     let log = std::fs::read_to_string(s.data.join("logs/daemon.log")).unwrap();
     assert!(log.contains("legendary: sign-in ended 0"), "{log}");
     assert!(log.contains("legendary: install ended 0"), "{log}");
-    for never in ["Fake Player", key.as_str(), "eg1~"] {
+    assert!(log.contains("epic: the sign-in window opened"), "{log}");
+    for never in ["Fake Player", key.as_str(), "eg1~", FAKE_CODE] {
         assert!(!log.contains(never), "{never} in the log");
     }
 }
@@ -488,8 +593,8 @@ fn the_network_switch_and_a_sign_in_on_its_way_refuse_another() {
     stop(daemon);
 }
 
-/// The network switch turned off while legendary's sign-in window is open: the sign-in
-/// ends (`epic.network_off`), it does not wait for its ten minutes.
+/// The network switch turned off while legendary signs in with the code: the sign-in ends
+/// (`epic.network_off`), it does not wait for its time.
 #[test]
 fn the_network_switch_turned_off_ends_a_sign_in() {
     let s = setup("switch");
@@ -736,4 +841,292 @@ fn rt3_an_uninstall_after_legendary_forgot_the_game_names_the_folder_left() {
     );
     assert_eq!(by, None, "the owner went");
     assert!(folder.join("Saved/slot1.sav").is_file(), "nothing deleted");
+}
+
+// ----- the two ways to the code (1.18) ---------------------------------------------------
+
+/// Waits for an `epic.changed` whose sign-in is in `want`; that state. A sign-in that ends
+/// in another phase fails the test.
+fn sign_in_phase(events: &EventStream, want: EpicSignInPhase) -> EpicState {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "the sign-in never came to {want:?}"
+        );
+        let Ok(event) = events.recv_timeout(Duration::from_millis(50)) else {
+            continue;
+        };
+        if event.method != "epic.changed" {
+            continue;
+        }
+        let state: EpicState =
+            serde_json::from_value(serde_json::Value::Object(event.params)).unwrap();
+        let phase = state.sign_in.as_ref().map(|s| s.state);
+        if phase == Some(want) {
+            return state;
+        }
+        assert!(
+            !phase.is_some_and(EpicSignInPhase::is_final),
+            "the sign-in ended in {phase:?} before {want:?}"
+        );
+    }
+}
+
+fn browser_way() -> EpicSignInParams {
+    EpicSignInParams {
+        way: Some(EpicSignInWay::Browser),
+        ..EpicSignInParams::default()
+    }
+}
+
+fn paste(client: &Client, text: &str) -> Result<asobia_rpc::method::NoResult, CallError> {
+    client.call::<EpicSignInCode>(&EpicSignInCodeParams { text: text.into() })
+}
+
+/// legendary's `auth` runs, as their arguments.
+fn auth_runs(s: &Setup) -> Vec<Vec<String>> {
+    s.spawner
+        .calls()
+        .iter()
+        .map(|c| {
+            c.args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        })
+        .filter(|args| args.first().is_some_and(|a| a == "auth"))
+        .collect()
+}
+
+/// The sign-in windows' folders still on the disk.
+fn window_folders_left(s: &Setup) -> usize {
+    std::fs::read_dir(s.data.join("tools").join("signin"))
+        .map(|d| d.flatten().filter(|e| e.path().is_dir()).count())
+        .unwrap_or(0)
+}
+
+/// Epic's JSON page, as the player copies it from the browser.
+fn json_page(code: &str) -> String {
+    format!(
+        "Pretty-print\n{{\"warning\":\"Do not share this code with any 3rd party service.\",\"redirectUrl\":\"https://localhost/launcher/authorized?code={code}\",\"authorizationCode\":\"{code}\",\"exchangeCode\":null,\"sid\":null}}"
+    )
+}
+
+#[test]
+fn the_window_way_signs_in_with_the_code_the_window_caught() {
+    let s = setup("window");
+    let daemon = start(&s, tool_there(&s));
+    let (client, events) = connect(&s);
+    client
+        .call::<EpicSignIn>(&EpicSignInParams::default())
+        .unwrap();
+    let end = sign_in_end(&events);
+    assert_eq!(end.sign_in.unwrap().state, EpicSignInPhase::Done);
+    assert_eq!(end.accounts.len(), 1);
+    // One window, for Epic's recipe, in a folder of its own under tools/signin, which went.
+    let calls = s.window.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    let args = asobia_signin::Args::parse(calls[0].args.clone()).unwrap();
+    assert_eq!(args.recipe.id, "epic");
+    assert!(args.data.starts_with(s.data.join("tools").join("signin")));
+    assert!(!args.data.join(DATA_FILE).exists());
+    assert_eq!(window_folders_left(&s), 0);
+    // Nothing of someone else's WebView2 settings reaches it.
+    assert!(
+        calls[0]
+            .env
+            .iter()
+            .any(|(k, v)| k == "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" && v.is_none())
+    );
+    // legendary got the code once, as its argument.
+    assert_eq!(auth_runs(&s), [vec!["auth", "--code", FAKE_CODE]]);
+    client.close();
+    stop(daemon);
+    let log = std::fs::read_to_string(s.data.join("logs/daemon.log")).unwrap();
+    assert!(
+        log.contains("epic: the sign-in window caught a code"),
+        "{log}"
+    );
+    assert!(!log.contains(FAKE_CODE), "the code in the log");
+}
+
+#[test]
+fn a_closed_window_cancels_an_unavailable_one_says_so_and_no_code_fails() {
+    let s = setup("closed");
+    let daemon = start(&s, tool_there(&s));
+    let (client, events) = connect(&s);
+    for (word, phase, error) in [
+        ("closed", EpicSignInPhase::Cancelled, None),
+        (
+            "unavailable",
+            EpicSignInPhase::Failed,
+            Some("epic.window_unavailable"),
+        ),
+        (
+            "garbage",
+            EpicSignInPhase::Failed,
+            Some("epic.sign_in_failed"),
+        ),
+    ] {
+        s.window.steer(word);
+        client
+            .call::<EpicSignIn>(&EpicSignInParams::default())
+            .unwrap();
+        let end = sign_in_end(&events);
+        let state = end.sign_in.unwrap();
+        assert_eq!(state.state, phase, "{word}");
+        assert_eq!(state.error.map(|e| e.kind).as_deref(), error, "{word}");
+        assert!(end.accounts.is_empty(), "{word}");
+    }
+    assert!(
+        auth_runs(&s).is_empty(),
+        "legendary never ran without a code"
+    );
+    assert_eq!(window_folders_left(&s), 0);
+    client.close();
+    stop(daemon);
+}
+
+#[test]
+fn without_the_windows_program_the_window_way_is_refused_at_once() {
+    let mut s = setup("noprogram");
+    s.window_there = false;
+    let daemon = start(&s, tool_there(&s));
+    let (client, events) = connect(&s);
+    assert_eq!(
+        error_kind(client.call::<EpicSignIn>(&EpicSignInParams::default())),
+        "epic.window_unavailable"
+    );
+    assert!(s.window.calls.lock().unwrap().is_empty());
+    // The browser way still works.
+    client.call::<EpicSignIn>(&browser_way()).unwrap();
+    sign_in_phase(&events, EpicSignInPhase::WaitingCode);
+    client.call::<EpicSignInCancel>(&NoParams {}).unwrap();
+    assert_eq!(
+        sign_in_end(&events).sign_in.unwrap().state,
+        EpicSignInPhase::Cancelled
+    );
+    client.close();
+    stop(daemon);
+}
+
+#[test]
+fn a_cancel_while_the_window_is_open_ends_it() {
+    let s = setup("cancelwindow");
+    s.window.steer("hang");
+    let daemon = start(&s, tool_there(&s));
+    let (client, events) = connect(&s);
+    client
+        .call::<EpicSignIn>(&EpicSignInParams::default())
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while s.window.calls.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the window never opened");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        accounts(&client).sign_in.unwrap().state,
+        EpicSignInPhase::Waiting
+    );
+    thread::sleep(Duration::from_millis(100));
+    client.call::<EpicSignInCancel>(&NoParams {}).unwrap();
+    let end = sign_in_end(&events);
+    assert_eq!(end.sign_in.unwrap().state, EpicSignInPhase::Cancelled);
+    assert!(
+        s.window.kills.load(Ordering::Acquire) >= 1,
+        "the window was ended"
+    );
+    assert_eq!(window_folders_left(&s), 0);
+    assert!(auth_runs(&s).is_empty());
+    client.close();
+    stop(daemon);
+}
+
+#[test]
+fn the_browser_way_waits_for_a_paste_and_a_paste_without_a_code_is_refused() {
+    let s = setup("browser");
+    let daemon = start(&s, tool_there(&s));
+    let (client, events) = connect(&s);
+    client.call::<EpicSignIn>(&browser_way()).unwrap();
+    let waiting = sign_in_phase(&events, EpicSignInPhase::WaitingCode);
+    assert_eq!(
+        waiting.sign_in.unwrap().browser_url.as_deref(),
+        Some(asobia_signin::EPIC.browser_url)
+    );
+    // Words without a code, and a text too long: refused at once, still waiting.
+    assert_eq!(
+        error_kind(paste(&client, "my secret pasted words")),
+        "epic.code_bad"
+    );
+    let too_long = format!("{}{}", json_page(FAKE_CODE), " ".repeat(5000));
+    assert_eq!(error_kind(paste(&client, &too_long)), "epic.code_bad");
+    let still = accounts(&client).sign_in.unwrap();
+    assert_eq!(still.state, EpicSignInPhase::WaitingCode);
+    // The whole page: its code goes to legendary.
+    paste(&client, &json_page(FAKE_CODE)).unwrap();
+    // Once: a second paste finds no sign-in waiting.
+    assert_eq!(error_kind(paste(&client, FAKE_CODE)), "epic.not_waiting");
+    let end = sign_in_end(&events);
+    assert_eq!(end.sign_in.unwrap().state, EpicSignInPhase::Done);
+    assert_eq!(end.accounts.len(), 1);
+    assert!(
+        s.window.calls.lock().unwrap().is_empty(),
+        "no window opened"
+    );
+    assert_eq!(auth_runs(&s), [vec!["auth", "--code", FAKE_CODE]]);
+    client.close();
+    stop(daemon);
+    let log = std::fs::read_to_string(s.data.join("logs/daemon.log")).unwrap();
+    assert!(log.contains("epic: a pasted text held no code"), "{log}");
+    for never in [FAKE_CODE, "secret pasted words", "Pretty-print"] {
+        assert!(!log.contains(never), "{never} in the log");
+    }
+}
+
+#[test]
+fn a_code_with_no_sign_in_waiting_for_a_paste_is_refused() {
+    let s = setup("notwaiting");
+    s.window.steer("hang");
+    let daemon = start(&s, tool_there(&s));
+    let (client, events) = connect(&s);
+    // No sign-in at all.
+    assert_eq!(error_kind(paste(&client, FAKE_CODE)), "epic.not_waiting");
+    // A sign-in that goes the window way does not take pastes.
+    client
+        .call::<EpicSignIn>(&EpicSignInParams::default())
+        .unwrap();
+    sign_in_phase(&events, EpicSignInPhase::Waiting);
+    assert_eq!(error_kind(paste(&client, FAKE_CODE)), "epic.not_waiting");
+    client.call::<EpicSignInCancel>(&NoParams {}).unwrap();
+    assert_eq!(
+        sign_in_end(&events).sign_in.unwrap().state,
+        EpicSignInPhase::Cancelled
+    );
+    assert!(auth_runs(&s).is_empty());
+    client.close();
+    stop(daemon);
+}
+
+#[test]
+fn the_network_switch_turned_off_ends_a_wait_for_a_paste() {
+    let s = setup("browseroff");
+    let daemon = start(&s, tool_there(&s));
+    let (client, events) = connect(&s);
+    client.call::<EpicSignIn>(&browser_way()).unwrap();
+    sign_in_phase(&events, EpicSignInPhase::WaitingCode);
+    client
+        .call::<SettingsSet>(&SettingsSetParams {
+            key: "trailers.download".into(),
+            value: serde_json::json!(false),
+        })
+        .unwrap();
+    let end = sign_in_end(&events);
+    let failed = end.sign_in.unwrap();
+    assert_eq!(failed.state, EpicSignInPhase::Failed);
+    assert_eq!(failed.error.unwrap().kind, "epic.network_off");
+    assert_eq!(error_kind(paste(&client, FAKE_CODE)), "epic.not_waiting");
+    assert!(auth_runs(&s).is_empty());
+    client.close();
+    stop(daemon);
 }

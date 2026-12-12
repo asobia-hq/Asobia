@@ -10,7 +10,7 @@ use asobia_install::{Control, InstallEngine, RunEnd, Stop, Target, Verb, Work, k
 
 use crate::fake::{FakeSpawner, steer};
 use crate::pin::Pin;
-use crate::session::SignInStep;
+use crate::session::{CodeError, SignInStep};
 use crate::tool::sha256_of;
 use crate::*;
 
@@ -59,9 +59,15 @@ fn world() -> World {
     }
 }
 
+/// The code Asobia's sign-in window would catch: the fake window's, which the fake
+/// legendary takes.
+fn fake_code(_stop: &dyn Fn() -> bool) -> Result<Code, CodeError> {
+    Ok(asobia_signin::fake::fake_code())
+}
+
 fn sign_in(w: &World) -> SignedIn {
     w.core
-        .sign_in(None, &|_| {}, &|| false)
+        .sign_in(None, &fake_code, &|_| {}, &|| false)
         .unwrap_or_else(|e| panic!("{e:?}"))
 }
 
@@ -107,13 +113,14 @@ fn work(app: &str, verb: Verb) -> Work {
 const MIB: u64 = 1024 * 1024;
 
 #[test]
-fn a_sign_in_runs_legendarys_window_then_reads_the_name_and_the_games() {
+fn a_sign_in_gets_the_code_then_signs_in_with_it_and_reads_the_name_and_the_games() {
     let w = world();
     let steps = Mutex::new(Vec::new());
     let signed = w
         .core
         .sign_in(
             None,
+            &fake_code,
             &|s| steps.lock().unwrap_or_else(|p| p.into_inner()).push(s),
             &|| false,
         )
@@ -127,7 +134,7 @@ fn a_sign_in_runs_legendarys_window_then_reads_the_name_and_the_games() {
     assert!(!signed.already);
     assert!(w.core.accounts().signed_in(&signed.key));
     assert_eq!(w.core.accounts().list().len(), 1);
-    // auth, then status offline, then list.
+    // auth --code, then status offline, then list.
     let calls = w.spawner.calls();
     let args: Vec<Vec<String>> = calls
         .iter()
@@ -141,7 +148,7 @@ fn a_sign_in_runs_legendarys_window_then_reads_the_name_and_the_games() {
     assert_eq!(
         args,
         [
-            vec!["auth"],
+            vec!["auth", "--code", asobia_signin::fake::FAKE_CODE],
             vec!["status", "--offline", "--json"],
             vec!["list", "--json"]
         ]
@@ -169,10 +176,111 @@ fn a_sign_in_runs_legendarys_window_then_reads_the_name_and_the_games() {
     for never in [
         fake::DEFAULT_NAME,
         "eg1~",
-        "fake-authorization-code",
+        asobia_signin::fake::FAKE_CODE,
         "0123456789abcdef",
     ] {
         assert!(!log.contains(never), "{log}");
+    }
+}
+
+#[test]
+fn the_lines_legendary_prints_while_it_signs_in_never_show_the_code() {
+    let w = world();
+    let lines = Mutex::new(Vec::new());
+    let mut seen = |line: &str| {
+        lines
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(line.to_owned())
+    };
+    let key = AccountKey::random();
+    w.core
+        .accounts()
+        .prepare_new(&key)
+        .unwrap_or_else(|e| panic!("{e}"));
+    w.core
+        .accounts()
+        .put(crate::accounts::Account {
+            key: key.clone(),
+            name: None,
+            games: None,
+            added: 0,
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+    let ran = w
+        .core
+        .run(
+            Some(&key),
+            &crate::command::Command::SignInCode {
+                code: asobia_signin::fake::fake_code(),
+            },
+            &mut seen,
+            &|| false,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let lines = lines.lock().unwrap_or_else(|p| p.into_inner()).join(
+        "
+",
+    );
+    // The fake prints the code it got; the scrubber hid it before anyone saw the line.
+    assert!(lines.contains("authorization code"), "{lines}");
+    assert!(!lines.contains(asobia_signin::fake::FAKE_CODE), "{lines}");
+    assert!(
+        !ran.tail
+            .join(
+                "
+"
+            )
+            .contains(asobia_signin::fake::FAKE_CODE)
+    );
+}
+
+#[test]
+fn a_code_legendary_refuses_signs_nobody_in() {
+    let w = world();
+    let refused = |_: &dyn Fn() -> bool| {
+        Code::new(asobia_signin::EPIC.code, "0123456789abcdef0123456789abcdef")
+            .ok_or(CodeError::Failed)
+    };
+    assert_eq!(
+        w.core.sign_in(None, &refused, &|_| {}, &|| false).err(),
+        Some(SignInError::Failed)
+    );
+    assert!(w.core.accounts().list().is_empty());
+}
+
+#[test]
+fn no_code_means_no_run_of_legendary() {
+    for (error, want) in [
+        (CodeError::Cancelled, SignInError::Cancelled),
+        (CodeError::Unavailable, SignInError::CodeUnavailable),
+        (CodeError::TimedOut, SignInError::TimedOut),
+        (CodeError::Failed, SignInError::Failed),
+    ] {
+        let w = world();
+        let steps = Mutex::new(Vec::new());
+        let none = |_: &dyn Fn() -> bool| Err(error);
+        assert_eq!(
+            w.core
+                .sign_in(
+                    None,
+                    &none,
+                    &|s| steps.lock().unwrap_or_else(|p| p.into_inner()).push(s),
+                    &|| false
+                )
+                .err(),
+            Some(want)
+        );
+        assert_eq!(
+            *steps.lock().unwrap_or_else(|p| p.into_inner()),
+            [SignInStep::Waiting]
+        );
+        assert!(w.spawner.calls().is_empty(), "{error:?}");
+        assert!(w.core.accounts().list().is_empty());
+        let folders = std::fs::read_dir(w.data.join("epic"))
+            .map(|d| d.flatten().filter(|e| e.path().is_dir()).count())
+            .unwrap_or(0);
+        assert_eq!(folders, 0, "no folder of a sign-in without a code stays");
     }
 }
 
@@ -185,7 +293,7 @@ fn a_sign_in_that_fails_or_is_cancelled_leaves_nothing() {
         let w = world();
         w.spawner.steer_all(&[scenario]);
         assert_eq!(
-            w.core.sign_in(None, &|_| {}, &|| false).err(),
+            w.core.sign_in(None, &fake_code, &|_| {}, &|| false).err(),
             Some(want),
             "{scenario}"
         );
@@ -201,7 +309,7 @@ fn a_sign_in_that_fails_or_is_cancelled_leaves_nothing() {
     let result = std::thread::scope(|s| {
         let run = s.spawn(|| {
             w.core
-                .sign_in(None, &|_| {}, &|| stop.load(Ordering::Acquire))
+                .sign_in(None, &fake_code, &|_| {}, &|| stop.load(Ordering::Acquire))
         });
         std::thread::sleep(Duration::from_millis(150));
         stop.store(true, Ordering::Release);
@@ -520,7 +628,7 @@ fn a_program_that_is_not_the_pinned_one_never_runs() {
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(w.core.tool().state(), ToolState::Bad);
     assert_eq!(
-        w.core.sign_in(None, &|_| {}, &|| false).err(),
+        w.core.sign_in(None, &fake_code, &|_| {}, &|| false).err(),
         Some(SignInError::Tool(ToolError::Bad))
     );
     assert!(w.spawner.calls().is_empty());
@@ -696,8 +804,9 @@ fn a_held_account_runs_nothing_else() {
     let stop = AtomicBool::new(false);
     std::thread::scope(|s| {
         let signing = s.spawn(|| {
-            w.core
-                .sign_in(Some(&kept.key), &|_| {}, &|| stop.load(Ordering::Acquire))
+            w.core.sign_in(Some(&kept.key), &fake_code, &|_| {}, &|| {
+                stop.load(Ordering::Acquire)
+            })
         });
         std::thread::sleep(Duration::from_millis(200));
         assert!(w.core.is_busy(&kept.key));
@@ -764,7 +873,9 @@ fn a_sign_in_again_as_another_account_is_refused() {
     steer(&w.core.accounts().folder(&kept.key), &["name=Someone Else"])
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(
-        w.core.sign_in(Some(&kept.key), &|_| {}, &|| false).err(),
+        w.core
+            .sign_in(Some(&kept.key), &fake_code, &|_| {}, &|| false)
+            .err(),
         Some(SignInError::OtherAccount)
     );
     assert!(!w.core.accounts().signed_in(&kept.key));
@@ -781,7 +892,7 @@ fn a_sign_in_again_as_another_account_is_refused() {
     .unwrap_or_else(|e| panic!("{e}"));
     let back = w
         .core
-        .sign_in(Some(&kept.key), &|_| {}, &|| false)
+        .sign_in(Some(&kept.key), &fake_code, &|_| {}, &|| false)
         .unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(back.key, kept.key);
     assert!(w.core.accounts().signed_in(&kept.key));
@@ -811,15 +922,16 @@ fn a_new_sign_in_of_a_signed_out_account_returns_to_its_row() {
     assert_eq!(folders, 1, "the new folder went");
 }
 
-/// Cancelled while the name and the games are read: cancelled, nothing kept. And the user
-/// closing legendary's window (it says "Login aborted by user") is a cancel too, not a
-/// failure.
+/// Cancelled once the code came (legendary signs in, then the name and the games are
+/// read): cancelled, nothing kept. And the player closing Asobia's sign-in window is a
+/// cancel too, not a failure.
 #[test]
 fn a_cancel_while_reading_and_a_closed_window_are_cancels() {
     let w = world();
     let reading = AtomicBool::new(false);
     let result = w.core.sign_in(
         None,
+        &fake_code,
         &|step| {
             if step == SignInStep::Reading {
                 reading.store(true, Ordering::Release);
@@ -831,9 +943,9 @@ fn a_cancel_while_reading_and_a_closed_window_are_cancels() {
     assert!(w.core.accounts().list().is_empty());
 
     let w = world();
-    w.spawner.steer_all(&["auth=aborted"]);
+    let closed = |_: &dyn Fn() -> bool| Err(CodeError::Cancelled);
     assert_eq!(
-        w.core.sign_in(None, &|_| {}, &|| false).err(),
+        w.core.sign_in(None, &closed, &|_| {}, &|| false).err(),
         Some(SignInError::Cancelled)
     );
     assert!(w.core.accounts().list().is_empty());
@@ -854,7 +966,11 @@ fn rt_other_account_refused_but_its_tokens_stay_in_a_signed_in_row() {
     assert!(w.core.accounts().signed_in(&kept.key));
     steer(&w.core.accounts().folder(&kept.key), &["name=Someone Else"])
         .unwrap_or_else(|e| panic!("{e}"));
-    assert!(w.core.sign_in(Some(&kept.key), &|_| {}, &|| false).is_err());
+    assert!(
+        w.core
+            .sign_in(Some(&kept.key), &fake_code, &|_| {}, &|| false)
+            .is_err()
+    );
     let ran = w
         .core
         .run(
@@ -902,7 +1018,7 @@ fn rt_other_account_is_taken_when_status_gives_no_name() {
         Box::new(|_| {}),
     );
     let kept = good
-        .sign_in(None, &|_| {}, &|| false)
+        .sign_in(None, &fake_code, &|_| {}, &|| false)
         .unwrap_or_else(|e| panic!("{e:?}"));
     let folder = good.accounts().folder(&kept.key);
     std::fs::write(folder.join("installed.json"), br#"{"Sugar": {}}"#)
@@ -917,7 +1033,7 @@ fn rt_other_account_is_taken_when_status_gives_no_name() {
         Arc::new(NoStatus(Arc::clone(&fake))),
         Box::new(|_| {}),
     );
-    let result = core.sign_in(Some(&kept.key), &|_| {}, &|| false);
+    let result = core.sign_in(Some(&kept.key), &fake_code, &|_| {}, &|| false);
     // The fake's own file in a temporary folder, never a real one.
     let text = std::fs::read_to_string(folder.join("user.json")).unwrap_or_default();
     assert!(result.is_err() || !text.contains("Someone Else"));
@@ -940,7 +1056,9 @@ fn rt_a_renamed_account_cannot_sign_in_again() {
         &["name=Fake Player 2", "owns=Sugar"],
     )
     .unwrap_or_else(|e| panic!("{e}"));
-    let back = w.core.sign_in(Some(&kept.key), &|_| {}, &|| false);
+    let back = w
+        .core
+        .sign_in(Some(&kept.key), &fake_code, &|_| {}, &|| false);
     assert!(back.is_ok(), "{back:?}");
     assert_eq!(
         w.core
@@ -1076,7 +1194,7 @@ fn a_new_sign_in_without_a_name_is_not_kept() {
         Box::new(|_| {}),
     );
     assert_eq!(
-        core.sign_in(None, &|_| {}, &|| false).err(),
+        core.sign_in(None, &fake_code, &|_| {}, &|| false).err(),
         Some(SignInError::Failed)
     );
     assert!(core.accounts().list().is_empty());

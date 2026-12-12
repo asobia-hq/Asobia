@@ -7,7 +7,7 @@
 //! | [`Command::Version`] | `-V` | no | the program answers at all |
 //! | [`Command::Status`] | `status --offline --json` | no | the account's name; without `--offline` it always asks legendary's own server |
 //! | [`Command::List`] | `list --json` | yes | the games the account owns |
-//! | [`Command::SignIn`] | `auth` | yes | legendary's own sign-in window (Epic's page in it); code and tokens never pass through Asobia. It also asks legendary's server once: accepted, said in the window |
+//! | [`Command::SignInCode`] | `auth --code <code>` | yes | the code Asobia's sign-in window caught, or the player pasted (`asobia-signin`), checked as 32 hex digits ([`Code`]); legendary turns it into tokens it keeps itself. It also asks legendary's server once: accepted, said in the window |
 //! | [`Command::SignOut`] | `auth --delete` | no | forgets the account's tokens |
 //! | [`Command::Install`] | `-y install <app> --base-path=<folder> --skip-dlcs --disable-sdl` | yes | `-y` is how legendary 0.21.1 skips the Windows components a game lists (it has no flag of its own for that; they are read from its output for later); `--disable-sdl`, not `--skip-sdl`, which still asks legendary's server |
 //! | [`Command::Update`] | `-y install <app> --update-only --skip-dlcs --disable-sdl` | yes | as install |
@@ -16,21 +16,31 @@
 //! | [`Command::LaunchPlan`] | `launch <app> --json [--offline]` | without `--offline` | what legendary would start, so Asobia starts it itself (`LaunchSpec`), not legendary (which starts a game through `cmd.exe`) |
 //!
 //! Never: `-v` (its debug output holds tokens), `launch` without `--json`, `auth --import`
-//! (it signs the user out of Epic's own launcher), `egl-sync`, `--code`/`--token` (a code
-//! would pass through Asobia).
+//! (it signs the user out of Epic's own launcher), `egl-sync`, `--token`/`--sid`, plain
+//! `auth` (legendary's own window, which the pinned 0.21.1 cannot open: it falls back to the
+//! browser and waits for the code on an input Asobia never gives).
+//!
+//! **The code** passes through Asobia's memory and legendary's argument list only: the
+//! argument list can be read by the same user's processes while `auth --code` runs (about
+//! a second), like the tokens legendary keeps in `user.json` (accepted risk #13). Never a
+//! log, a file or the window's state: [`Command::name`] says only `sign-in`, and the
+//! command's `Debug` hides the code. Tokens never pass through Asobia at all.
 
 use std::ffi::OsString;
 use std::time::Duration;
 
+use asobia_signin::Code;
+
 use crate::ids::{AppName, BasePath};
 
-/// One thing Asobia asks legendary. See the module docs.
+/// One thing Asobia asks legendary. See the module docs. Its `Debug` never shows a code
+/// ([`Code`] prints as hidden).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Version,
     Status,
     List,
-    SignIn,
+    SignInCode { code: Code },
     SignOut,
     Install { app: AppName, base: BasePath },
     Update { app: AppName },
@@ -48,8 +58,7 @@ pub struct Profile {
     /// The longest legendary may stay silent (no line on either output) while it runs.
     pub stall: Option<Duration>,
     /// Processes at once (Windows job): legendary is a PyInstaller program (a starter and
-    /// the program), downloads add worker processes, and its sign-in window brings the
-    /// browser engine's processes.
+    /// the program), and downloads add worker processes.
     pub processes: u32,
     /// Memory of all of them together (Windows job), in bytes.
     pub memory: usize,
@@ -92,7 +101,7 @@ impl Command {
             Self::Version => "version",
             Self::Status => "status",
             Self::List => "list",
-            Self::SignIn => "sign-in",
+            Self::SignInCode { .. } => "sign-in",
             Self::SignOut => "sign-out",
             Self::Install { .. } => "install",
             Self::Update { .. } => "update",
@@ -115,7 +124,7 @@ impl Command {
             Self::Version => words(&["-V"]),
             Self::Status => words(&["status", "--offline", "--json"]),
             Self::List => words(&["list", "--json"]),
-            Self::SignIn => words(&["auth"]),
+            Self::SignInCode { code } => words(&["auth", "--code", code.as_str()]),
             Self::SignOut => words(&["auth", "--delete"]),
             Self::Install { app, base } => {
                 let mut folder = OsString::from("--base-path=");
@@ -154,10 +163,10 @@ impl Command {
                 online: !offline,
                 ..SHORT
             },
-            Self::SignIn => Profile {
-                timeout: Some(Duration::from_secs(600)),
-                processes: 48,
-                memory: 3 * GIB,
+            // One request to Epic with the code: no window of legendary's any more, so the
+            // limits of a short command, online, two minutes.
+            Self::SignInCode { .. } => Profile {
+                timeout: Some(Duration::from_secs(120)),
                 online: true,
                 stdout_cap: None,
                 ..SHORT
@@ -190,6 +199,12 @@ mod tests {
 
     use super::*;
 
+    const CODE: &str = "0123456789abcdef0123456789abcdef";
+
+    fn code() -> Code {
+        Code::new(asobia_signin::EPIC.code, CODE).unwrap_or_else(|| panic!("a code"))
+    }
+
     fn app() -> AppName {
         AppName::new("Sugar").unwrap_or_else(|| panic!("a plain name"))
     }
@@ -214,7 +229,10 @@ mod tests {
                 vec!["status".into(), "--offline".into(), "--json".into()],
             ),
             (Command::List, vec!["list".into(), "--json".into()]),
-            (Command::SignIn, vec!["auth".into()]),
+            (
+                Command::SignInCode { code: code() },
+                vec!["auth".into(), "--code".into(), CODE.into()],
+            ),
             (Command::SignOut, vec!["auth".into(), "--delete".into()]),
             (
                 Command::Install { app: app(), base },
@@ -272,14 +290,14 @@ mod tests {
     }
 
     #[test]
-    fn no_command_asks_for_debug_output_an_import_or_a_code() {
+    fn no_command_asks_for_debug_output_or_an_import_and_only_the_sign_in_has_a_code() {
         let base = BasePath::new(Path::new(&std::env::temp_dir().join("G")))
             .unwrap_or_else(|| panic!("a plain folder"));
         let all = [
             Command::Version,
             Command::Status,
             Command::List,
-            Command::SignIn,
+            Command::SignInCode { code: code() },
             Command::SignOut,
             Command::Install { app: app(), base },
             Command::Update { app: app() },
@@ -291,12 +309,22 @@ mod tests {
             },
         ];
         for command in &all {
-            for arg in strings(command) {
+            let args = strings(command);
+            // `--code` only in the sign-in, and always followed by the code.
+            match command {
+                Command::SignInCode { .. } => assert_eq!(args, ["auth", "--code", CODE]),
+                _ => {
+                    assert!(!args.iter().any(|a| a == "--code"), "{}", command.name());
+                    assert!(!args.iter().any(|a| a == CODE), "{}", command.name());
+                }
+            }
+            // Plain `auth` (legendary's own window) is gone.
+            assert_ne!(args, ["auth"], "{}", command.name());
+            for arg in args {
                 for never in [
                     "-v",
                     "--debug",
                     "--import",
-                    "--code",
                     "--token",
                     "--sid",
                     "egl-sync",
@@ -311,10 +339,25 @@ mod tests {
     }
 
     #[test]
+    fn the_code_never_prints() {
+        let command = Command::SignInCode { code: code() };
+        let shown = format!("{command:?} {}", command.name());
+        assert!(!shown.contains(CODE), "{shown}");
+        assert_eq!(command.name(), "sign-in");
+    }
+
+    #[test]
     fn each_command_has_its_limits() {
         assert!(!Command::Status.profile().online);
         assert!(!Command::SignOut.profile().online);
-        assert!(Command::SignIn.profile().online);
+        let sign_in = Command::SignInCode { code: code() }.profile();
+        assert!(sign_in.online);
+        assert!(
+            sign_in
+                .timeout
+                .is_some_and(|t| t <= Duration::from_secs(120))
+        );
+        assert_eq!(sign_in.processes, Command::Status.profile().processes);
         assert!(Command::List.profile().online);
         let install = Command::Update { app: app() }.profile();
         assert!(install.timeout.is_none() && install.stall.is_some() && install.online);

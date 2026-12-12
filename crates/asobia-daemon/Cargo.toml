@@ -28,6 +28,8 @@ asobia-provider-manual.workspace = true
 asobia-provider-steam.workspace = true
 asobia-rpc.workspace = true
 asobia-saves.workspace = true
+# The sign-in window's library (recipes, the code); its program is started, never linked.
+asobia-signin.workspace = true
 asobia-store.workspace = true
 blake3.workspace = true
 jiff.workspace = true

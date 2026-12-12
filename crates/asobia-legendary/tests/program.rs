@@ -15,6 +15,14 @@ use asobia_legendary::{
 };
 use asobia_platform::processes::{ToolLimits, ToolProcess, ToolSpec};
 
+/// The code Asobia's sign-in window would catch: the fake window's, which the fake
+/// legendary takes.
+fn fake_code(
+    _stop: &dyn Fn() -> bool,
+) -> Result<asobia_legendary::Code, asobia_legendary::CodeError> {
+    Ok(asobia_signin::fake::fake_code())
+}
+
 /// The daemon's way to start legendary, as it is in `asobia-daemon` (`epic/spawn.rs`).
 struct ProcessSpawner;
 
@@ -104,7 +112,7 @@ fn the_program_signs_in_installs_and_uninstalls() {
     let core = core(dir.path());
     assert_eq!(core.tool().state(), ToolState::Ready);
     let signed = core
-        .sign_in(None, &|_| {}, &|| false)
+        .sign_in(None, &fake_code, &|_| {}, &|| false)
         .unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(signed.name.as_deref(), Some("Fake Player"));
     assert_eq!(signed.games, Some(3));
@@ -128,7 +136,7 @@ fn a_stopped_download_ends_the_program_at_once() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let core = core(dir.path());
     let signed = core
-        .sign_in(None, &|_| {}, &|| false)
+        .sign_in(None, &fake_code, &|_| {}, &|| false)
         .unwrap_or_else(|e| panic!("{e:?}"));
     steer(&core.accounts().folder(&signed.key), &["install=silent"])
         .unwrap_or_else(|e| panic!("{e}"));

@@ -353,7 +353,7 @@ pub fn run_with_parts(
     let playing = Arc::clone(&launcher);
     quiet.start(move || playing.running_games());
     // legendary, the engine of Epic games behind the network switch, and Epic's accounts.
-    let legendary = crate::epic::legendary(tooling, &config.data_dir, &log);
+    let tools = crate::epic::legendary(tooling, &config.data_dir, &log);
     let online: Arc<dyn Fn() -> bool + Send + Sync> = {
         let switch = Arc::clone(&trailers);
         Arc::new(move || switch.downloads_on())
@@ -364,7 +364,7 @@ pub fn run_with_parts(
         let switch = settings.games_switch();
         Arc::new(move || switch.load(std::sync::atomic::Ordering::Acquire))
     };
-    let epic = legendary.as_ref().map(|legendary| {
+    let epic = tools.map(|tools| {
         let vault = config
             .vault_dir
             .clone()
@@ -375,12 +375,12 @@ pub fn run_with_parts(
             log.line("epic: no folder for new games (none, or inside Asobia's own folders)");
         }
         engines.push(Arc::new(crate::epic::engine(
-            legendary,
+            &tools.legendary,
             games,
             games_online,
         )));
         Epic::new(
-            Arc::clone(legendary),
+            tools,
             trailers.gated_fetch(),
             Arc::clone(&online),
             Arc::clone(&log),
@@ -514,7 +514,7 @@ pub fn run_with_parts(
     }
     // Downloads stop to go on at the next start; an uninstall that copies saves holds the
     // game's lock, so before the launches.
-    // A sign-in on its way: legendary's window closes, the account is not kept.
+    // A sign-in on its way: Asobia's sign-in window closes, the account is not kept.
     if let Some(epic) = &epic {
         epic.shutdown();
     }

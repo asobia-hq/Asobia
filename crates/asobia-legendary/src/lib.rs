@@ -11,7 +11,8 @@
 //! ```text
 //! the daemon: Legendary::new(data, Tool::new(data, pin::for_this_computer()), spawner, log)
 //!   sign-in:  Tool::install (the download, behind the network switch)
-//!             Legendary::sign_in -> auth (legendary's own window) -> status -> list
+//!             Legendary::sign_in -> the code (the daemon's way: Asobia's sign-in window,
+//!             asobia-signin, or the player's paste) -> auth --code -> status -> list
 //!   sign-out: Legendary::sign_out -> auth --delete, the token file deleted
 //!   engine:   LegendaryEngine (asobia_install::InstallEngine) -> install / update / repair /
 //!             uninstall, progress from what it prints (output::read, output::Tally)
@@ -49,10 +50,11 @@ pub mod scrub;
 pub mod session;
 pub mod tool;
 
+pub use asobia_signin::Code;
 pub use engine::{ENGINE_ID, LegendaryEngine, PROVIDER};
 pub use ids::{AccountKey, AppName, BasePath};
 pub use runner::{Call, Child, Spawned, Spawner};
-pub use session::{Legendary, SignInError, SignInStep, SignOutError, SignedIn};
+pub use session::{CodeError, GetCode, Legendary, SignInError, SignInStep, SignOutError, SignedIn};
 pub use tool::{Tool, ToolError, ToolState};
 
 #[cfg(test)]

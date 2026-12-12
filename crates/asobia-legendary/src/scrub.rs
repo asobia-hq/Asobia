@@ -531,6 +531,21 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_in_code_is_hidden_however_it_is_written() {
+        let code = "f00dfeedF00DFEEDf00dfeedf00dfeed";
+        for line in [
+            format!("[Core] INFO: Logging in with authorization code {code}"),
+            format!("auth --code {code}"),
+            format!("{{\"authorizationCode\": \"{code}\"}}"),
+            format!("https://localhost/launcher/authorized?code={code}"),
+        ] {
+            let out = scrub(&line);
+            assert!(!out.contains(code), "{out}");
+            assert!(out.contains(HIDDEN), "{out}");
+        }
+    }
+
+    #[test]
     fn plain_lines_pass_unchanged() {
         for line in [
             "[cli] INFO: Install size: 1234.56 MiB",

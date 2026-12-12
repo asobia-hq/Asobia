@@ -9,7 +9,7 @@
 //!
 //! | Line | Effect |
 //! |---|---|
-//! | `auth=fail` / `auth=hang` / `auth=offline` / `auth=aborted` | the sign-in fails / never ends / finds no network / its window is closed without a sign-in |
+//! | `auth=fail` / `auth=hang` / `auth=offline` | `auth --code` fails / never ends / finds no network |
 //! | `name=<text>` | the display name the sign-in gives (default `Fake Player`) |
 //! | `games=<n>` | how many games `list` names (default 3) |
 //! | `owns=<app>,<app>` | app names `list` names besides those (the same account renamed still owns its games) |
@@ -20,6 +20,10 @@
 //! | `uninstall=files_left` | an uninstall cannot delete the game's files, forgets the game and ends well, as 0.21.1 does |
 //! | `tokens=yes` | also prints lines that hold tokens (the scrubber's test) |
 //! | `tick=<ms>` | the pause between two progress lines (default 10) |
+//!
+//! `auth --code <code>` takes only the fake window's code (`asobia_signin::fake::FAKE_CODE`);
+//! any other is refused as Epic refuses a stale code. It prints the code it got on its
+//! error output (the real program does not, but a test sees the scrubber hide it).
 //!
 //! It also checks its environment as Asobia must set it: no `XDG_CONFIG_HOME`,
 //! `PYTHONIOENCODING=utf-8`, a configuration folder; anything else ends it with code 90.
@@ -84,7 +88,7 @@ pub fn main_with(args: &[String], world: &mut World<'_>) -> i32 {
             let _ = writeln!(world.out, "legendary version \"0.21.1\", codename \"fake\"");
             0
         }
-        ["auth"] => sign_in(&folder, &scenario, world),
+        ["auth", "--code", code] => sign_in(&folder, code, &scenario, world),
         ["auth", "--delete"] => {
             let _ = std::fs::remove_file(folder.join("user.json"));
             say(world, "[cli] INFO: User data deleted.");
@@ -214,7 +218,12 @@ fn write_installed(folder: &Path, games: &BTreeMap<String, serde_json::Value>) {
     );
 }
 
-fn sign_in(folder: &Path, scenario: &BTreeMap<String, String>, world: &mut World<'_>) -> i32 {
+fn sign_in(
+    folder: &Path,
+    code: &str,
+    scenario: &BTreeMap<String, String>,
+    world: &mut World<'_>,
+) -> i32 {
     let say = |world: &mut World<'_>, line: &str| {
         let _ = writeln!(world.err, "{line}");
     };
@@ -241,25 +250,29 @@ fn sign_in(folder: &Path, scenario: &BTreeMap<String, String>, world: &mut World
             while (world.sleep)(Duration::from_millis(50)) {}
             return 137;
         }
-        // The window closed without a sign-in: legendary 0.21.1's words, and its exit code.
-        Some("aborted") => {
-            say(world, "[WebViewLogin] ERROR: Login aborted by user.");
-            say(
-                world,
-                "[cli] ERROR: WebView login attempt failed, please see log for details.",
-            );
-            return 0;
-        }
         _ => {}
+    }
+    say(
+        world,
+        &format!("[Core] INFO: Logging in with authorization code {code}"),
+    );
+    if code != asobia_signin::fake::FAKE_CODE {
+        // legendary 0.21.1's words for a code Epic refused (`auth_code`, then `auth`), and
+        // its exit code: 0 all the same.
+        say(
+            world,
+            "[Core] ERROR: Logging in failed with HTTPError('400 Client Error: Bad Request'), please try again.",
+        );
+        say(
+            world,
+            "[cli] ERROR: Login attempt failed, please see log for details.",
+        );
+        return 0;
     }
     let name = scenario
         .get("name")
         .cloned()
         .unwrap_or_else(|| DEFAULT_NAME.to_owned());
-    say(
-        world,
-        "[Core] INFO: Logging in with authorization code eg1~fake-authorization-code",
-    );
     let user = serde_json::json!({
         "displayName": name,
         "account_id": "0123456789abcdef0123456789abcdef",
@@ -269,7 +282,7 @@ fn sign_in(folder: &Path, scenario: &BTreeMap<String, String>, world: &mut World
     let _ = std::fs::write(folder.join("user.json"), user.to_string());
     say(
         world,
-        &format!("[cli] INFO: Successfully logged in as \"{name}\" via WebView"),
+        &format!("[cli] INFO: Successfully logged in as \"{name}\""),
     );
     0
 }

@@ -345,8 +345,7 @@ fn check_os_cfg(krate: &Crate) -> Result<Vec<Violation>, String> {
 /// Finds OS-specific `cfg` uses in one file. Pure, unit-tested below.
 pub fn find_os_cfg(krate: &str, file: &str, text: &str) -> Vec<Violation> {
     let mut out = Vec::new();
-    if OS_CFG_TEST_FILES.contains(&(krate, file)) || OS_CFG_PROGRAM_FILES.contains(&(krate, file))
-    {
+    if OS_CFG_TEST_FILES.contains(&(krate, file)) || OS_CFG_PROGRAM_FILES.contains(&(krate, file)) {
         return out;
     }
     for (i, line) in text.lines().enumerate() {

@@ -20,6 +20,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use asobia_signin::Code;
 use serde::{Deserialize, Serialize};
 
 use crate::accounts::{Account, Accounts};
@@ -42,11 +43,32 @@ pub enum RunFailed {
 /// Where a sign-in is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignInStep {
-    /// legendary's sign-in window is open: the user signs in on Epic's page there.
+    /// Asobia waits for the code: its sign-in window is open, or the player signs in in
+    /// the browser and pastes the code (the caller's way to get it, [`GetCode`]).
     Waiting,
-    /// Signed in; Asobia reads the account's name and games.
+    /// The code came: legendary signs in with it, then Asobia reads the account's name and
+    /// games.
     Reading,
 }
+
+/// Why the caller's way to get a code gave none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeError {
+    /// The player closed Asobia's sign-in window, or the caller's `stop` said so.
+    Cancelled,
+    /// The way cannot work here (Asobia's sign-in window cannot open: no WebView2, the
+    /// program missing).
+    Unavailable,
+    /// No code within the time a sign-in has.
+    TimedOut,
+    /// Another reason (the window program ended without a code).
+    Failed,
+}
+
+/// The caller's way to get a sign-in code: Asobia's sign-in window, or the player's paste
+/// (the daemon's). It is asked once, with the sign-in's `stop`, and gives the code or why
+/// not.
+pub type GetCode<'a> = &'a dyn Fn(&dyn Fn() -> bool) -> Result<Code, CodeError>;
 
 /// A sign-in that worked.
 #[derive(Clone, PartialEq, Eq)]
@@ -77,8 +99,11 @@ impl std::fmt::Debug for SignedIn {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignInError {
     Tool(ToolError),
-    /// The user closed legendary's window, or Asobia was asked to stop.
+    /// The player closed Asobia's sign-in window, or Asobia was asked to stop.
     Cancelled,
+    /// The way to get the code cannot work here ([`CodeError::Unavailable`]: Asobia's
+    /// sign-in window cannot open); the browser way still can.
+    CodeUnavailable,
     /// Nobody signed in within the time a sign-in has.
     TimedOut,
     /// A sign-in again of a row that is signed in: sign it out first. legendary's `auth`
@@ -282,13 +307,13 @@ impl Legendary {
         result.map_err(RunFailed::Run)
     }
 
-    /// Signs an account in through legendary's own window: a new one, or `again` (an
-    /// account whose sign-in went). `step` hears where it is; `stop` cancels it, until
-    /// the account is kept.
+    /// Signs an account in with a code `code` gets (Asobia's sign-in window, or the
+    /// player's paste): a new one, or `again` (an account whose sign-in went). `step` hears
+    /// where it is; `stop` cancels it, until the account is kept.
     ///
     /// ```text
-    /// hold the account (nothing else of it runs) -> auth (legendary's window)
-    ///   -> status (the name) -> again: another Epic account than this one? refused
+    /// hold the account (nothing else of it runs) -> the code (the caller's way)
+    ///   -> auth --code <code> (legendary makes and keeps the tokens) -> status (the name) -> again: another Epic account than this one? refused
     ///   -> a new one that is here already? signed in: the new folder goes; signed out:
     ///      the new sign-in moves to it -> list (the games) -> kept
     /// cancelled at any step before it is kept: as if it never began
@@ -296,6 +321,7 @@ impl Legendary {
     pub fn sign_in(
         &self,
         again: Option<&AccountKey>,
+        code: GetCode<'_>,
         step: &dyn Fn(SignInStep),
         stop: &dyn Fn() -> bool,
     ) -> Result<SignedIn, SignInError> {
@@ -333,17 +359,26 @@ impl Legendary {
             Err(e)
         };
         step(SignInStep::Waiting);
-        let mut first = None;
+        let code = match code(stop) {
+            Ok(code) => code,
+            Err(CodeError::Cancelled) => return undo(SignInError::Cancelled),
+            Err(CodeError::Unavailable) => return undo(SignInError::CodeUnavailable),
+            Err(CodeError::TimedOut) => return undo(SignInError::TimedOut),
+            Err(CodeError::Failed) => return undo(SignInError::Failed),
+        };
+        if stop() {
+            return undo(SignInError::Cancelled);
+        }
+        step(SignInStep::Reading);
         let mut telling = None;
         let result = self.run_held(
             Some(&key),
-            &Command::SignIn,
+            &Command::SignInCode { code },
             &mut |line| {
-                if let Line::Failure(f) = output::read(line, false) {
-                    first.get_or_insert(f);
-                    if matches!(telling, None | Some(Failure::Other)) {
-                        telling = Some(f);
-                    }
+                if let Line::Failure(f) = output::read(line, false)
+                    && matches!(telling, None | Some(Failure::Other))
+                {
+                    telling = Some(f);
                 }
             },
             stop,
@@ -353,17 +388,16 @@ impl Legendary {
             Err(RunFailed::Run(RunError::Stopped)) => return undo(SignInError::Cancelled),
             Err(RunFailed::Run(RunError::TimedOut)) => return undo(SignInError::TimedOut),
             Err(_) => return undo(SignInError::Failed),
+            // legendary 0.21.1 ends `auth` with 0 when the code was refused too (it logs
+            // "Login attempt failed"): only its token file says it signed in.
             Ok(ran) if ran.code != 0 || !self.accounts.signed_in(&key) => {
-                return undo(match (first, telling) {
-                    // legendary's window closed without a sign-in: it says so first.
-                    (Some(Failure::Aborted), _) => SignInError::Cancelled,
-                    (_, Some(Failure::Unreachable)) => SignInError::Unreachable,
+                return undo(match telling {
+                    Some(Failure::Unreachable) => SignInError::Unreachable,
                     _ => SignInError::Failed,
                 });
             }
             Ok(_) => {}
         }
-        step(SignInStep::Reading);
         let name = self
             .run_held(Some(&key), &Command::Status, &mut |_| {}, stop)
             .ok()

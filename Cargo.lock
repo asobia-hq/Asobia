@@ -93,6 +93,7 @@ dependencies = [
  "asobia-provider-steam",
  "asobia-rpc",
  "asobia-saves",
+ "asobia-signin",
  "asobia-store",
  "base64",
  "blake3",
@@ -134,6 +135,7 @@ version = "0.1.0"
 dependencies = [
  "asobia-install",
  "asobia-platform",
+ "asobia-signin",
  "serde",
  "serde_json",
  "sha2",

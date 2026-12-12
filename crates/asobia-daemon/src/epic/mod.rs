@@ -1,17 +1,24 @@
-//! Epic accounts (protocol 1.17, feature `epic_accounts`): `epic.accounts`,
-//! `epic.sign_in`, `epic.sign_in_cancel`, `epic.sign_out` and the `epic.changed` event,
-//! over legendary (`asobia-legendary`, `docs/spec/legendary.md`).
+//! Epic accounts (protocol 1.17, feature `epic_accounts`; 1.18, feature
+//! `epic_sign_in_ways`): `epic.accounts`, `epic.sign_in`, `epic.sign_in_code`,
+//! `epic.sign_in_cancel`, `epic.sign_out` and the `epic.changed` event, over legendary
+//! (`asobia-legendary`, `docs/spec/legendary.md`) and Asobia's sign-in window
+//! (`asobia-signin`, `docs/spec/sign-in-window.md`).
 //!
 //! ```text
-//! epic.sign_in {get_tool?, account?} -> checks at once (pinned, network on, not busy, the
-//!     account not busy, room, legendary there or get_tool), then a thread:
+//! epic.sign_in {get_tool?, account?, way?} -> checks at once (pinned, network on, not
+//!     busy, the account not busy, room, the window's program there for the window way,
+//!     legendary there or get_tool), then a thread:
 //!     legendary missing or not the pinned one -> downloading (GitHub, one pinned redirect,
-//!         behind the network switch; size and SHA-256 checked) -> waiting (legendary's own
-//!         sign-in window) -> reading (status, list) -> done | failed | cancelled
+//!         behind the network switch; size and SHA-256 checked)
+//!     -> the code, one of two ways:
+//!        window:  waiting (Asobia's sign-in window is open: window.rs) -> its line
+//!        browser: waiting_code (browser_url) -> epic.sign_in_code {text}: no code in the
+//!                 text -> epic.code_bad at once, still waiting; a code -> {}
+//!     -> reading (auth --code, status, list) -> done | failed | cancelled
 //!     each step: epic.changed (the whole state); done: the stores' Download worked out
 //!     again (Installs::providers_changed) and library.changed
-//!     the network switch turned off on the way: legendary's window closes, failed
-//!     (epic.network_off)
+//!     the network switch turned off on the way: the window closes (or the wait for a
+//!     paste ends), failed (epic.network_off)
 //! a run of the engine changed an account (legendary signed it out, a game came or went):
 //!     epic.changed; its sign-in went: the stores' Download worked out again
 //! epic.sign_out {account} -> auth --delete, the token file deleted; epic.changed
@@ -19,9 +26,10 @@
 //!
 //! The daemon's log gets the command's name, exit code and time of each legendary run
 //! (`asobia-legendary`), and here the step a sign-in ended in. Never an account's name,
-//! key or anything legendary printed.
+//! key, anything legendary printed, a code or a pasted text.
 
 mod spawn;
+mod window;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,54 +39,76 @@ use std::time::{Duration, Instant, SystemTime};
 
 use asobia_legendary::pin::{self, DOWNLOAD_HOST, REDIRECT_HOST};
 use asobia_legendary::{
-    AccountKey, BasePath, Legendary, LegendaryEngine, SignInError, SignInStep, Spawner, Tool,
-    ToolError, ToolState,
+    AccountKey, BasePath, Code, CodeError, Legendary, LegendaryEngine, SignInError, SignInStep,
+    Spawner, Tool, ToolError, ToolState,
 };
 use asobia_net::{Fetch, HttpsUrl};
 use asobia_rpc::error::codes;
 use asobia_rpc::methods::epic::{
-    EpicAccount, EpicChangedEvent, EpicSignInParams, EpicSignInPhase, EpicSignInState, EpicState,
-    EpicTool, EpicToolState,
+    EPIC_CODE_TEXT_MAX_BYTES, EpicAccount, EpicChangedEvent, EpicSignInParams, EpicSignInPhase,
+    EpicSignInState, EpicSignInWay, EpicState, EpicTool, EpicToolState,
 };
 use asobia_rpc::{EventBus, RpcError};
+use asobia_signin::recipe::EPIC;
 
 pub use spawn::PlatformSpawner;
+pub use window::{CODE_WAIT, SignInWindow};
 
 use crate::install::Installs;
 use crate::log::Log;
 
 /// How the daemon gets legendary this run.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "made once per daemon run and taken apart at once: its size never matters"
+)]
 pub enum Tooling {
     /// None: no Epic accounts, no legendary engine (`EpicRuns::Off`, most tests).
     Off,
     /// The pinned program for this computer, started as a process.
     System,
-    /// A given program and a given way to start it (tests: the fake legendary).
+    /// A given program and a given way to start it (tests: the fake legendary), and a
+    /// given sign-in window (tests: the fake window, [`SignInWindow::given`]).
     Given {
         tool: Tool,
         spawner: Arc<dyn Spawner>,
+        window: SignInWindow,
     },
 }
 
-/// legendary for this run, if any: the program, its accounts, the log.
-pub fn legendary(tooling: Tooling, data_dir: &Path, log: &Arc<Log>) -> Option<Arc<Legendary>> {
-    let (tool, spawner): (Tool, Arc<dyn Spawner>) = match tooling {
+/// What Epic's accounts need this run: legendary (the program, its accounts, the log) and
+/// Asobia's sign-in window.
+pub struct EpicTools {
+    pub legendary: Arc<Legendary>,
+    pub window: SignInWindow,
+}
+
+/// legendary and the sign-in window for this run, if any.
+pub fn legendary(tooling: Tooling, data_dir: &Path, log: &Arc<Log>) -> Option<EpicTools> {
+    let (tool, spawner, window): (Tool, Arc<dyn Spawner>, SignInWindow) = match tooling {
         Tooling::Off => return None,
         Tooling::System => (
             Tool::new(data_dir, pin::for_this_computer()),
             Arc::new(PlatformSpawner),
+            SignInWindow::next_to_daemon(data_dir),
         ),
-        Tooling::Given { tool, spawner } => (tool, spawner),
+        Tooling::Given {
+            tool,
+            spawner,
+            window,
+        } => (tool, spawner, window),
     };
-    // No run is on its way yet: what earlier runs unpacked goes.
+    // No run and no sign-in is on its way yet: what earlier ones left goes.
     tool.clean_temp();
+    window::clean(data_dir);
     let sink = Arc::clone(log);
-    Some(Arc::new(Legendary::new(
+    let legendary = Arc::new(Legendary::new(
         data_dir,
         tool,
         spawner,
         Box::new(move |line| sink.line(line)),
-    )))
+    ));
+    Some(EpicTools { legendary, window })
 }
 
 /// The folder Epic games go to: the configured one, else `Games` in the user's home.
@@ -138,6 +168,11 @@ struct Slot {
     running: bool,
     downloading: bool,
     cancel: Arc<AtomicBool>,
+    /// The browser way waits for a paste (`waiting_code`): `epic.sign_in_code` may hand a
+    /// code now, once.
+    accepting: bool,
+    /// The code a paste gave, for the sign-in's thread to take.
+    pasted: Option<Code>,
 }
 
 /// The tool's state as last checked, with what the file was like then: checked again
@@ -151,6 +186,7 @@ struct Checked {
 /// The Epic accounts of this run; see the module docs.
 pub struct Epic {
     legendary: Arc<Legendary>,
+    window: SignInWindow,
     /// Behind the network switch.
     fetch: Arc<dyn Fetch>,
     online: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -164,13 +200,15 @@ pub struct Epic {
 
 impl Epic {
     pub fn new(
-        legendary: Arc<Legendary>,
+        tools: EpicTools,
         fetch: Arc<dyn Fetch>,
         online: Arc<dyn Fn() -> bool + Send + Sync>,
         log: Arc<Log>,
     ) -> Arc<Self> {
+        let EpicTools { legendary, window } = tools;
         let epic = Arc::new(Self {
             legendary,
+            window,
             fetch,
             online,
             log,
@@ -276,6 +314,13 @@ impl Epic {
         if !(self.online)() {
             return Err(RpcError::new(codes::EPIC_NETWORK_OFF));
         }
+        // The window way without the window's program: the window offers the browser way.
+        let way = params.way();
+        if way == EpicSignInWay::Window && !self.window.available() {
+            self.log
+                .line("epic: a sign-in was refused: the sign-in window's program is not there");
+            return Err(RpcError::new(codes::EPIC_WINDOW_UNAVAILABLE));
+        }
         let needs_tool = self.tool_state() != ToolState::Ready;
         if needs_tool && !params.get_tool {
             return Err(RpcError::new(codes::EPIC_TOOL_MISSING));
@@ -288,11 +333,13 @@ impl Epic {
             slot.running = true;
             slot.downloading = needs_tool;
             slot.cancel = Arc::new(AtomicBool::new(false));
-            slot.view = Some(phase(if needs_tool {
-                EpicSignInPhase::Downloading
+            slot.pasted = None;
+            slot.accepting = false;
+            if needs_tool {
+                slot.view = Some(phase(EpicSignInPhase::Downloading));
             } else {
-                EpicSignInPhase::Waiting
-            }));
+                slot.wait_for_code(way);
+            }
             Arc::clone(&slot.cancel)
         };
         self.emit();
@@ -302,7 +349,7 @@ impl Epic {
             .spawn(move || {
                 // Whatever happens on the way (even a panic), the slot is freed at the end.
                 let _free = Ending(&me);
-                me.run_sign_in(again, needs_tool, &cancel);
+                me.run_sign_in(again, needs_tool, way, &cancel);
             });
         match spawned {
             Ok(handle) => {
@@ -320,9 +367,33 @@ impl Epic {
         }
     }
 
-    /// `epic.sign_in_cancel`: legendary's window closes, the sign-in ends `cancelled`.
+    /// `epic.sign_in_cancel`: Asobia's sign-in window closes (or the wait for a paste
+    /// ends), the sign-in ends `cancelled`.
     pub fn cancel(&self) {
         self.slot().cancel.store(true, Ordering::Release);
+    }
+
+    /// `epic.sign_in_code`: the code in what the player pasted, handed to the sign-in that
+    /// waits for one (the browser way). The text is read here and dropped: it never reaches
+    /// a log, a file, an error or the window's state.
+    pub fn sign_in_code(&self, text: &str) -> Result<(), RpcError> {
+        let mut slot = self.slot();
+        if !slot.accepting {
+            return Err(RpcError::new(codes::EPIC_NOT_WAITING));
+        }
+        let code = (text.len() <= EPIC_CODE_TEXT_MAX_BYTES)
+            .then(|| asobia_signin::code_from_paste(&EPIC, text))
+            .flatten();
+        let Some(code) = code else {
+            drop(slot);
+            self.log.line("epic: a pasted text held no code");
+            return Err(RpcError::new(codes::EPIC_CODE_BAD));
+        };
+        slot.pasted = Some(code);
+        slot.accepting = false;
+        drop(slot);
+        self.log.line("epic: a pasted code went to the sign-in");
+        Ok(())
     }
 
     /// `epic.sign_out`.
@@ -379,25 +450,40 @@ impl Epic {
 
     // ----- inside -----------------------------------------------------------------
 
-    fn run_sign_in(&self, again: Option<AccountKey>, needs_tool: bool, cancel: &AtomicBool) {
+    fn run_sign_in(
+        &self,
+        again: Option<AccountKey>,
+        needs_tool: bool,
+        way: EpicSignInWay,
+        cancel: &AtomicBool,
+    ) {
         if needs_tool {
             if let Err(error) = self.download_tool(cancel) {
                 self.end(*error);
                 return;
             }
-            self.slot().downloading = false;
-            self.set_phase(EpicSignInPhase::Waiting);
+            let mut slot = self.slot();
+            slot.downloading = false;
+            slot.wait_for_code(way);
+            drop(slot);
+            self.emit();
         }
-        // The network switch turned off ends the sign-in too: legendary's window and its
-        // listing go online (`docs/spec/legendary.md`).
+        // The network switch turned off ends the sign-in too: the store's sign-in page,
+        // `auth --code` and the listing go online (`docs/spec/legendary.md`).
         let switched_off = || !(self.online)();
+        let get_code = |stop: &dyn Fn() -> bool| match way {
+            EpicSignInWay::Window => self.window.code(&self.log, stop),
+            EpicSignInWay::Browser => self.wait_for_paste(stop),
+        };
         let result = self.legendary.sign_in(
             again.as_ref(),
-            &|step| {
-                self.set_phase(match step {
-                    SignInStep::Waiting => EpicSignInPhase::Waiting,
-                    SignInStep::Reading => EpicSignInPhase::Reading,
-                });
+            &get_code,
+            &|step| match step {
+                SignInStep::Waiting => {
+                    self.slot().wait_for_code(way);
+                    self.emit();
+                }
+                SignInStep::Reading => self.set_phase(EpicSignInPhase::Reading),
             },
             &|| cancel.load(Ordering::Acquire) || switched_off(),
         );
@@ -428,6 +514,10 @@ impl Epic {
                         (failed(&codes::EPIC_OTHER_ACCOUNT), "another account")
                     }
                     SignInError::Unreachable => (failed(&codes::EPIC_UNREACHABLE), "unreachable"),
+                    SignInError::CodeUnavailable => (
+                        failed(&codes::EPIC_WINDOW_UNAVAILABLE),
+                        "window unavailable",
+                    ),
                     SignInError::TooMany => (failed(&codes::EPIC_TOO_MANY), "too many"),
                     SignInError::Tool(ToolError::Bad) => {
                         (failed(&codes::EPIC_TOOL_BAD), "tool bad")
@@ -501,6 +591,27 @@ impl Epic {
         }
     }
 
+    /// The browser way: waits for `epic.sign_in_code` to hand a code, up to [`CODE_WAIT`].
+    fn wait_for_paste(&self, stop: &dyn Fn() -> bool) -> Result<Code, CodeError> {
+        let started = Instant::now();
+        let outcome = loop {
+            if let Some(code) = self.slot().pasted.take() {
+                break Ok(code);
+            }
+            if stop() {
+                break Err(CodeError::Cancelled);
+            }
+            if started.elapsed() > CODE_WAIT {
+                break Err(CodeError::TimedOut);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let mut slot = self.slot();
+        slot.accepting = false;
+        slot.pasted = None;
+        outcome
+    }
+
     fn tool_state(&self) -> ToolState {
         let tool = self.legendary.tool();
         let Some(program) = tool.program() else {
@@ -524,7 +635,10 @@ impl Epic {
     }
 
     fn set_phase(&self, state: EpicSignInPhase) {
-        self.slot().view = Some(phase(state));
+        let mut slot = self.slot();
+        slot.view = Some(phase(state));
+        slot.accepting = false;
+        drop(slot);
         self.emit();
     }
 
@@ -542,6 +656,8 @@ impl Epic {
             slot.view = Some(view);
             slot.running = false;
             slot.downloading = false;
+            slot.accepting = false;
+            slot.pasted = None;
         }
         self.emit();
     }
@@ -564,6 +680,25 @@ impl Epic {
 
     fn thread(&self) -> MutexGuard<'_, Option<JoinHandle<()>>> {
         self.thread.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+impl Slot {
+    /// The sign-in waits for its code: Asobia's window is open (`waiting`), or the browser
+    /// way waits for a paste (`waiting_code`, with the page to open, and pastes taken).
+    fn wait_for_code(&mut self, way: EpicSignInWay) {
+        match way {
+            EpicSignInWay::Window => self.view = Some(phase(EpicSignInPhase::Waiting)),
+            EpicSignInWay::Browser => {
+                self.view = Some(EpicSignInState {
+                    browser_url: Some(EPIC.browser_url.to_owned()),
+                    ..phase(EpicSignInPhase::WaitingCode)
+                });
+                // Once: a code already handed over (a paste that came early) is not
+                // replaced by another.
+                self.accepting = self.pasted.is_none();
+            }
+        }
     }
 }
 

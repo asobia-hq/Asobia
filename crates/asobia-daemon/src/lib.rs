@@ -43,7 +43,7 @@
 //! | `ludusavi_index` | the manifest's compact index on disk: the daemon asks it for a game at a time instead of keeping the whole manifest in memory |
 //! | `save_sources` | where saves are when nobody gave rules: Steam Cloud of the last scan, the ludusavi manifest |
 //! | `methods` | the protocol methods: `library.list` with paging, `game.install`, `game.trailer`, `settings.*`, `trailers.cache.*`, `game.sessions`, `game.about`, the `installs` methods |
-//! | `epic` | (1.17) Epic's accounts through legendary (`asobia-legendary`): sign-in in legendary's own window, sign-out, the download of legendary itself; its install engine for Epic games |
+//! | `epic` | (1.17, 1.18) Epic's accounts through legendary (`asobia-legendary`): sign-in with a code from Asobia's sign-in window (`asobia-signin`, `epic/window.rs`) or a paste on the browser way, sign-out, the download of legendary itself; its install engine for Epic games |
 //! | `install` | `game.install`: Steam's own dialog for a Steam game, else Asobia's own queue (1.16: `game.update`, `game.repair`, `game.uninstall`, `installs.*`, `install.changed`; `docs/spec/install.md`) |
 //! | `launch` | `game.launch`, `jobs.cancel`: the launch pipeline on a thread per game, the providers that launch, where the saves are |
 //! | `trailers` | `game.trailer`: Steam store movies, rate-limited, cached on disk; the trailer cache's size and clearing; `game.about`: the store's text (`trailers/store/about.rs`) |

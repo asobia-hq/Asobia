@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 asobia-install.workspace = true
+# The checked sign-in code (the library only, without the window).
+asobia-signin.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

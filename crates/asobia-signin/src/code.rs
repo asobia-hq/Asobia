@@ -36,8 +36,8 @@ impl CodeFormat {
     }
 }
 
-/// A checked sign-in code; see the module docs.
-#[derive(PartialEq, Eq)]
+/// A checked sign-in code; see the module docs. A clone is wiped when it goes too.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Code(pub(crate) String);
 
 impl Code {

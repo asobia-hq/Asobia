@@ -111,6 +111,9 @@ pub const FEATURES: &[&str] = &[
     // `epic.sign_in_cancel`, `epic.sign_out`, `epic.changed`; `install_block: sign_in`;
     // the jobs' `install.signed_out`, `install.not_owned`, `install.network_off` (epic/).
     "epic_accounts",
+    // 1.18: two ways to the sign-in code: `epic.sign_in`'s `way`, `waiting_code` with
+    // `browser_url`, `epic.sign_in_code`; Asobia's own sign-in window (epic/window.rs).
+    "epic_sign_in_ways",
 ];
 
 /// What the methods reach outside the library: the system's handler of
@@ -142,13 +145,16 @@ pub fn router(library: Arc<Library>, services: Services) -> Router {
     base_router(router, library, services)
 }
 
-/// The `epic_accounts` methods (protocol 1.17): Epic's accounts through legendary
-/// (`epic/`). Without Epic this run, the state says `unsupported` and the rest refuse.
+/// The `epic_accounts` methods (protocol 1.17) and `epic.sign_in_code` (1.18): Epic's
+/// accounts through legendary (`epic/`). Without Epic this run, the state says
+/// `unsupported` and the rest refuse.
 fn epic_methods(router: Router, services: &Services) -> Router {
     use asobia_rpc::methods::epic::{
-        EpicAccountRef, EpicAccounts, EpicSignIn, EpicSignInCancel, EpicSignInParams, EpicSignOut,
+        EpicAccountRef, EpicAccounts, EpicSignIn, EpicSignInCancel, EpicSignInCode,
+        EpicSignInCodeParams, EpicSignInParams, EpicSignOut,
     };
-    let (getter, signer, canceller, leaver) = (
+    let (getter, signer, canceller, leaver, paster) = (
+        services.epic.clone(),
         services.epic.clone(),
         services.epic.clone(),
         services.epic.clone(),
@@ -174,6 +180,11 @@ fn epic_methods(router: Router, services: &Services) -> Router {
         .method::<EpicSignOut, _>(move |params: EpicAccountRef, _| {
             let epic = leaver.as_ref().ok_or_else(unsupported)?;
             epic.sign_out(&params.account).map(|()| NoResult {})
+        })
+        // The pasted text is a secret: it goes to the sign-in only, never to a log.
+        .method::<EpicSignInCode, _>(move |params: EpicSignInCodeParams, _| {
+            let epic = paster.as_ref().ok_or_else(unsupported)?;
+            epic.sign_in_code(&params.text).map(|()| NoResult {})
         })
 }
 
