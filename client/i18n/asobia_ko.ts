@@ -744,10 +744,6 @@
             <source>Pictures and trailers from stores</source>
             <translation>스토어의 이미지와 트레일러</translation>
         </message>
-        <message id="settings.trailers.download.body">
-            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer, and I download Epic games. Off: I download nothing from the stores, and Epic downloads stop.</source>
-            <translation>스토어(Steam, Epic)에서 커버, 이미지, 트레일러를 받아서 이 컴퓨터에 보관하고, Epic 게임도 내려받아요. 끄면 스토어에서 아무것도 내려받지 않고, Epic 다운로드도 멈춰요.</translation>
-        </message>
         <message id="settings.trailers.quality">
             <source>Trailer quality</source>
             <translation>트레일러 화질</translation>
@@ -1972,10 +1968,6 @@
             <source>There isn't enough room on the disk for “%1”.</source>
             <translation>디스크에 “%1”을(를) 넣을 공간이 부족해요.</translation>
         </message>
-        <message id="install.error.cannot_write">
-            <source>I can't write to the game's folder.</source>
-            <translation>게임 폴더에 쓸 수 없어요.</translation>
-        </message>
         <message id="install.error.unreachable">
             <source>The store doesn't answer. Try again a bit later.</source>
             <translation>스토어가 응답하지 않아요. 잠시 후 다시 해 보세요.</translation>
@@ -2148,10 +2140,6 @@
             <source>None of your Epic accounts has “%1”.</source>
             <translation>어떤 Epic 계정에도 “%1”이(가) 없어요.</translation>
         </message>
-        <message id="install.error.network_off">
-            <source>Downloads from stores are off in the settings (“Pictures and trailers from stores”). Turn them on and try again.</source>
-            <translation>설정에서 스토어 다운로드가 꺼져 있어요(“스토어의 이미지와 트레일러”). 켜고 다시 해 보세요.</translation>
-        </message>
         <message id="install.error.files_left">
             <source>Some of the files of “%1” stayed on the disk. Delete them from its folder by hand.</source>
             <translation>“%1”의 파일 일부가 디스크에 남았어요. 폴더에서 직접 지워 주세요.</translation>
@@ -2211,10 +2199,6 @@
         <message id="epic.error.other_account">
             <source>That's another Epic account. Sign in with this row's account, or add the other one with Add.</source>
             <translation>다른 Epic 계정이에요. 이 줄의 계정으로 로그인하거나, 다른 계정은 “추가”로 넣어 주세요.</translation>
-        </message>
-        <message id="epic.ask.title">
-            <source>Download legendary?</source>
-            <translation>legendary를 다운로드할까요?</translation>
         </message>
         <message id="epic.progress.downloading">
             <source>Downloading legendary</source>
@@ -2286,10 +2270,6 @@
             <source>I'll forget the sign-in of this account. Games already installed stay on the disk.</source>
             <translation>이 계정의 로그인 정보를 지울게요. 이미 설치된 게임은 디스크에 남아요.</translation>
         </message>
-        <message id="epic.ask.not_now">
-            <source>Not now</source>
-            <translation>나중에</translation>
-        </message>
         <message id="epic.failed.close">
             <source>Close</source>
             <translation>닫기</translation>
@@ -2297,10 +2277,6 @@
         <message id="epic.cancel">
             <source>Cancel</source>
             <translation>취소</translation>
-        </message>
-        <message id="epic.ask.download">
-            <source>Download</source>
-            <translation>다운로드</translation>
         </message>
         <message id="epic.connected.done">
             <source>Done</source>
@@ -2355,6 +2331,192 @@
         <message id="game.menu.wait_for_job">
             <source>Wait until I&apos;m done with this game first</source>
             <translation>이 게임 작업이 끝날 때까지 기다려 주세요</translation>
+        </message>
+        <message id="install.state.downloads_off">
+            <source>Waiting: game downloads are off</source>
+            <translation>기다리는 중: 게임 다운로드가 꺼져 있어요</translation>
+        </message>
+        <message id="install.state.store_quiet">
+            <source>The store is quiet</source>
+            <translation>스토어가 응답하지 않아요</translation>
+        </message>
+        <message id="install.state.disk_full">
+            <source>Paused: the disk is full</source>
+            <translation>일시 정지: 디스크가 가득 찼어요</translation>
+        </message>
+        <message id="install.fix.turn_on">
+            <source>Turn on</source>
+            <translation>켜기</translation>
+        </message>
+        <message id="install.fix.pick_folder">
+            <source>Pick a folder</source>
+            <translation>폴더 고르기</translation>
+        </message>
+        <message id="install.fix.sign_in">
+            <source>Sign in again</source>
+            <translation>다시 로그인</translation>
+        </message>
+        <message id="install.fix.try_now">
+            <source>Try now</source>
+            <translation>지금 다시 해 보기</translation>
+        </message>
+        <message id="install.size">
+            <source>I&apos;ll download %1, it takes %2 on disk</source>
+            <translation>%1을 내려받아요. 디스크에서는 %2를 차지해요</translation>
+        </message>
+        <message id="install.size_same">
+            <source>Takes %1</source>
+            <translation>%1를 차지해요</translation>
+        </message>
+        <message id="install.size_download">
+            <source>I&apos;ll download %1</source>
+            <translation>%1을 내려받아요</translation>
+        </message>
+        <message id="install.refused.system">
+            <source>it&apos;s a folder of Windows</source>
+            <translation>Windows 폴더예요</translation>
+        </message>
+        <message id="install.refused.store">
+            <source>another store keeps its games here</source>
+            <translation>다른 스토어가 여기에 게임을 두고 있어요</translation>
+        </message>
+        <message id="install.refused.asobia">
+            <source>my own data lives here</source>
+            <translation>여기에는 제 데이터가 있어요</translation>
+        </message>
+        <message id="install.refused.not_writable">
+            <source>nothing can be written here</source>
+            <translation>여기에는 아무것도 쓸 수 없어요</translation>
+        </message>
+        <message id="install.refused.other">
+            <source>this folder doesn&apos;t suit a game</source>
+            <translation>이 폴더는 게임에 맞지 않아요</translation>
+        </message>
+        <message id="install.refused">
+            <source>I can&apos;t put games here: %1. Pick another folder.</source>
+            <translation>여기에는 게임을 둘 수 없어요: %1. 다른 폴더를 골라 줘.</translation>
+        </message>
+        <message id="install.error.cannot_write_folder">
+            <source>I can&apos;t write to this folder. Pick another.</source>
+            <translation>이 폴더에 쓸 수 없어요. 다른 폴더를 골라 줘.</translation>
+        </message>
+        <message id="epic.card.title">
+            <source>Epic games without the Epic launcher</source>
+            <translation>Epic 런처 없이 Epic 게임을</translation>
+        </message>
+        <message id="epic.card.body">
+            <source>I download and start Epic games myself, without Epic&apos;s launcher. Sign in to your Epic account once.</source>
+            <translation>Epic 런처 없이 제가 Epic 게임을 내려받고 실행해요. Epic 계정에 한 번만 로그인해 줘.</translation>
+        </message>
+        <message id="settings.other_programs">
+            <source>Other people&apos;s programs</source>
+            <translation>다른 사람의 프로그램</translation>
+        </message>
+        <message id="settings.trailers.download.pictures">
+            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer. Off: I fetch none of them.</source>
+            <translation>스토어(Steam, Epic)에서 커버, 사진, 트레일러를 받아 이 컴퓨터에 보관해요. 끄면: 아무것도 받지 않아요.</translation>
+        </message>
+        <message id="settings.installs.download">
+            <source>Download games</source>
+            <translation>게임 내려받기</translation>
+        </message>
+        <message id="settings.installs.download.body">
+            <source>I download Epic games myself, without their launcher. Off: I download no game, and the downloads wait until you turn it back on.</source>
+            <translation>Epic 게임을 그 런처 없이 제가 내려받아요. 끄면: 어떤 게임도 내려받지 않고, 다시 켤 때까지 기다려요.</translation>
+        </message>
+        <message id="epic.consent.body">
+            <source>I&apos;ll open Epic&apos;s sign-in page in a window of its own. You sign in there, I never see the password. I keep only the sign-in.</source>
+            <translation>Epic 로그인 페이지를 별도 창으로 열어요. 거기서 로그인하면 돼요. 비밀번호는 저한테 보이지 않아요. 로그인 상태만 보관해요.</translation>
+        </message>
+        <message id="epic.consent.how">
+            <source>How it works</source>
+            <translation>작동 방식</translation>
+        </message>
+        <message id="epic.consent.open">
+            <source>Open Epic sign-in</source>
+            <translation>Epic 로그인 열기</translation>
+        </message>
+        <message id="epic.card.waiting">
+            <source>Waiting for you to sign in to Epic in its window</source>
+            <translation>Epic 창에서 로그인하기를 기다리고 있어요</translation>
+        </message>
+        <message id="epic.consent.title">
+            <source>Connect Epic?</source>
+            <translation>Epic을 연결할까요?</translation>
+        </message>
+        <message id="install.drive_free">
+            <source>%1 free</source>
+            <translation>여유 공간 %1</translation>
+        </message>
+        <message id="epic.card.failed">
+            <source>Couldn&apos;t sign in</source>
+            <translation>로그인하지 못했어요</translation>
+        </message>
+        <message id="epic.card.tool">
+            <source>Getting ready for the Epic sign-in</source>
+            <translation>Epic 로그인을 준비하고 있어요</translation>
+        </message>
+        <message id="epic.card.expired">
+            <source>Epic sign-in expired</source>
+            <translation>Epic 로그인이 만료됐어요</translation>
+        </message>
+        <message id="epic.card.sign_in_again">
+            <source>Sign in again</source>
+            <translation>다시 로그인</translation>
+        </message>
+        <message id="install.dialog.pick_drive">
+            <source>Pick a drive for the game.</source>
+            <translation>게임을 둘 드라이브를 골라 줘.</translation>
+        </message>
+        <message id="install.dialog.no_drive">
+            <source>None of the drives has room for this game. Free some space and try again.</source>
+            <translation>이 게임을 둘 공간이 있는 드라이브가 없어요. 공간을 조금 비우고 다시 해 봐.</translation>
+        </message>
+        <message id="install.dialog.title">
+            <source>Download “%1”?</source>
+            <translation>“%1”을(를) 내려받을까요?</translation>
+        </message>
+        <message id="install.dialog.folder">
+            <source>Folder: %1</source>
+            <translation>폴더: %1</translation>
+        </message>
+        <message id="install.dialog.change">
+            <source>Change</source>
+            <translation>바꾸기</translation>
+        </message>
+        <message id="install.dialog.account">
+            <source>From account: %1</source>
+            <translation>계정: %1</translation>
+        </message>
+        <message id="install.dialog.saves_known">
+            <source>I&apos;ll copy your saves before every launch</source>
+            <translation>실행할 때마다 세이브를 복사해 둘게요</translation>
+        </message>
+        <message id="install.dialog.saves_later">
+            <source>I&apos;ll find where the saves live after installing</source>
+            <translation>세이브 위치는 설치한 뒤에 찾을게요</translation>
+        </message>
+        <message id="install.dialog.windows_parts">
+            <source>I&apos;ll also add the Windows parts it needs. Windows may ask for permission, that&apos;s fine.</source>
+            <translation>필요한 Windows 구성 요소도 함께 설치할게요. Windows가 허락을 물을 수 있는데, 괜찮아요.</translation>
+        </message>
+        <message id="install.dialog.found">
+            <source>Already on your disk? Find the game&apos;s folder</source>
+            <translation>이미 디스크에 있어? 게임 폴더 찾기</translation>
+        </message>
+        <message id="install.dialog.next">
+            <source>Download next</source>
+            <translation>다음에 내려받기</translation>
+        </message>
+        <message id="install.dialog.checking">
+            <source>Checking the room on the drive</source>
+            <translation>드라이브 공간을 확인하고 있어요</translation>
+        </message>
+        <message id="epic.card.games" numerus="yes">
+            <source>I see %n game(s)</source>
+            <translation>
+                <numerusform>게임 %n개가 보여요</numerusform>
+            </translation>
         </message>
     </context>
 </TS>

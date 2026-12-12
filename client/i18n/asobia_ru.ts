@@ -759,10 +759,6 @@
             <source>Pictures and trailers from stores</source>
             <translation>Картинки и трейлеры из магазинов</translation>
         </message>
-        <message id="settings.trailers.download.body">
-            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer, and I download Epic games. Off: I download nothing from the stores, and Epic downloads stop.</source>
-            <translation>Я беру обложки, картинки и трейлеры в магазинах (Steam, Epic), храню их на этом компьютере и скачиваю игры Epic. Если выключить, я ничего не качаю из магазинов, а скачивание игр Epic остановится.</translation>
-        </message>
         <message id="settings.trailers.quality">
             <source>Trailer quality</source>
             <translation>Качество трейлеров</translation>
@@ -2011,10 +2007,6 @@
             <source>There isn't enough room on the disk for “%1”.</source>
             <translation>Для «%1» не хватает места на диске.</translation>
         </message>
-        <message id="install.error.cannot_write">
-            <source>I can't write to the game's folder.</source>
-            <translation>Не могу записывать в папку игры.</translation>
-        </message>
         <message id="install.error.unreachable">
             <source>The store doesn't answer. Try again a bit later.</source>
             <translation>Магазин не отвечает. Попробуй чуть позже.</translation>
@@ -2187,10 +2179,6 @@
             <source>None of your Epic accounts has “%1”.</source>
             <translation>Ни в одном твоём аккаунте Epic нет «%1».</translation>
         </message>
-        <message id="install.error.network_off">
-            <source>Downloads from stores are off in the settings (“Pictures and trailers from stores”). Turn them on and try again.</source>
-            <translation>Скачивание из магазинов выключено в настройках («Картинки и трейлеры из магазинов»). Включи его и попробуй ещё раз.</translation>
-        </message>
         <message id="install.error.files_left">
             <source>Some of the files of “%1” stayed on the disk. Delete them from its folder by hand.</source>
             <translation>Часть файлов «%1» осталась на диске. Удали их из папки игры вручную.</translation>
@@ -2254,10 +2242,6 @@
         <message id="epic.error.other_account">
             <source>That's another Epic account. Sign in with this row's account, or add the other one with Add.</source>
             <translation>Это другой аккаунт Epic. Войди в аккаунт этой строки или добавь другой кнопкой «Добавить».</translation>
-        </message>
-        <message id="epic.ask.title">
-            <source>Download legendary?</source>
-            <translation>Скачать legendary?</translation>
         </message>
         <message id="epic.progress.downloading">
             <source>Downloading legendary</source>
@@ -2331,10 +2315,6 @@
             <source>I'll forget the sign-in of this account. Games already installed stay on the disk.</source>
             <translation>Я забуду вход в этот аккаунт. Скачанные игры останутся на диске.</translation>
         </message>
-        <message id="epic.ask.not_now">
-            <source>Not now</source>
-            <translation>Не сейчас</translation>
-        </message>
         <message id="epic.failed.close">
             <source>Close</source>
             <translation>Закрыть</translation>
@@ -2342,10 +2322,6 @@
         <message id="epic.cancel">
             <source>Cancel</source>
             <translation>Отмена</translation>
-        </message>
-        <message id="epic.ask.download">
-            <source>Download</source>
-            <translation>Скачать</translation>
         </message>
         <message id="epic.connected.done">
             <source>Done</source>
@@ -2402,6 +2378,194 @@
         <message id="game.menu.wait_for_job">
             <source>Wait until I&apos;m done with this game first</source>
             <translation>Сначала дождись, пока я закончу с этой игрой</translation>
+        </message>
+        <message id="install.state.downloads_off">
+            <source>Waiting: game downloads are off</source>
+            <translation>Жду: скачивание игр выключено</translation>
+        </message>
+        <message id="install.state.store_quiet">
+            <source>The store is quiet</source>
+            <translation>Магазин молчит</translation>
+        </message>
+        <message id="install.state.disk_full">
+            <source>Paused: the disk is full</source>
+            <translation>На паузе: место на диске кончилось</translation>
+        </message>
+        <message id="install.fix.turn_on">
+            <source>Turn on</source>
+            <translation>Включить</translation>
+        </message>
+        <message id="install.fix.pick_folder">
+            <source>Pick a folder</source>
+            <translation>Выбрать папку</translation>
+        </message>
+        <message id="install.fix.sign_in">
+            <source>Sign in again</source>
+            <translation>Войти снова</translation>
+        </message>
+        <message id="install.fix.try_now">
+            <source>Try now</source>
+            <translation>Попробовать сейчас</translation>
+        </message>
+        <message id="install.size">
+            <source>I&apos;ll download %1, it takes %2 on disk</source>
+            <translation>Скачаю %1, на диске займёт %2</translation>
+        </message>
+        <message id="install.size_same">
+            <source>Takes %1</source>
+            <translation>Займёт %1</translation>
+        </message>
+        <message id="install.size_download">
+            <source>I&apos;ll download %1</source>
+            <translation>Скачаю %1</translation>
+        </message>
+        <message id="install.refused.system">
+            <source>it&apos;s a folder of Windows</source>
+            <translation>это папка Windows</translation>
+        </message>
+        <message id="install.refused.store">
+            <source>another store keeps its games here</source>
+            <translation>тут хранит игры другой магазин</translation>
+        </message>
+        <message id="install.refused.asobia">
+            <source>my own data lives here</source>
+            <translation>тут лежат мои данные</translation>
+        </message>
+        <message id="install.refused.not_writable">
+            <source>nothing can be written here</source>
+            <translation>сюда ничего нельзя записать</translation>
+        </message>
+        <message id="install.refused.other">
+            <source>this folder doesn&apos;t suit a game</source>
+            <translation>эта папка не подходит для игры</translation>
+        </message>
+        <message id="install.refused">
+            <source>I can&apos;t put games here: %1. Pick another folder.</source>
+            <translation>Сюда я не ставлю игры: %1. Выбери другую папку.</translation>
+        </message>
+        <message id="install.error.cannot_write_folder">
+            <source>I can&apos;t write to this folder. Pick another.</source>
+            <translation>Не могу писать в эту папку. Выбери другую.</translation>
+        </message>
+        <message id="epic.card.title">
+            <source>Epic games without the Epic launcher</source>
+            <translation>Игры Epic без лаунчера Epic</translation>
+        </message>
+        <message id="epic.card.body">
+            <source>I download and start Epic games myself, without Epic&apos;s launcher. Sign in to your Epic account once.</source>
+            <translation>Скачиваю и запускаю игры Epic без лаунчера Epic. Нужно один раз войти в аккаунт Epic.</translation>
+        </message>
+        <message id="settings.other_programs">
+            <source>Other people&apos;s programs</source>
+            <translation>Чужие программы</translation>
+        </message>
+        <message id="settings.trailers.download.pictures">
+            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer. Off: I fetch none of them.</source>
+            <translation>Беру у магазинов (Steam, Epic) обложки, картинки и трейлеры и храню их на этом компьютере. Выключено: ничего из этого не беру.</translation>
+        </message>
+        <message id="settings.installs.download">
+            <source>Download games</source>
+            <translation>Скачивать игры</translation>
+        </message>
+        <message id="settings.installs.download.body">
+            <source>I download Epic games myself, without their launcher. Off: I download no game, and the downloads wait until you turn it back on.</source>
+            <translation>Скачиваю игры Epic без их лаунчера. Выключено: не скачиваю ни одной игры, а загрузки ждут, пока не включишь снова.</translation>
+        </message>
+        <message id="epic.consent.body">
+            <source>I&apos;ll open Epic&apos;s sign-in page in a window of its own. You sign in there, I never see the password. I keep only the sign-in.</source>
+            <translation>Открою страницу входа Epic в отдельном окне. Ты войдёшь там, пароль я не вижу. Себе оставлю только вход.</translation>
+        </message>
+        <message id="epic.consent.how">
+            <source>How it works</source>
+            <translation>Как это устроено</translation>
+        </message>
+        <message id="epic.consent.open">
+            <source>Open Epic sign-in</source>
+            <translation>Открыть вход Epic</translation>
+        </message>
+        <message id="epic.card.waiting">
+            <source>Waiting for you to sign in to Epic in its window</source>
+            <translation>Жду, пока ты войдёшь в Epic в его окне</translation>
+        </message>
+        <message id="epic.consent.title">
+            <source>Connect Epic?</source>
+            <translation>Подключить Epic?</translation>
+        </message>
+        <message id="install.drive_free">
+            <source>%1 free</source>
+            <translation>Свободно %1</translation>
+        </message>
+        <message id="epic.card.failed">
+            <source>Couldn&apos;t sign in</source>
+            <translation>Не получилось войти</translation>
+        </message>
+        <message id="epic.card.tool">
+            <source>Getting ready for the Epic sign-in</source>
+            <translation>Готовлю вход в Epic</translation>
+        </message>
+        <message id="epic.card.expired">
+            <source>Epic sign-in expired</source>
+            <translation>Вход в Epic устарел</translation>
+        </message>
+        <message id="epic.card.sign_in_again">
+            <source>Sign in again</source>
+            <translation>Войти снова</translation>
+        </message>
+        <message id="install.dialog.pick_drive">
+            <source>Pick a drive for the game.</source>
+            <translation>Выбери диск для игры.</translation>
+        </message>
+        <message id="install.dialog.no_drive">
+            <source>None of the drives has room for this game. Free some space and try again.</source>
+            <translation>Ни на одном диске нет места для этой игры. Освободи немного и попробуй ещё раз.</translation>
+        </message>
+        <message id="install.dialog.title">
+            <source>Download “%1”?</source>
+            <translation>Скачать «%1»?</translation>
+        </message>
+        <message id="install.dialog.folder">
+            <source>Folder: %1</source>
+            <translation>Папка: %1</translation>
+        </message>
+        <message id="install.dialog.change">
+            <source>Change</source>
+            <translation>Изменить</translation>
+        </message>
+        <message id="install.dialog.account">
+            <source>From account: %1</source>
+            <translation>С аккаунта: %1</translation>
+        </message>
+        <message id="install.dialog.saves_known">
+            <source>I&apos;ll copy your saves before every launch</source>
+            <translation>Перед каждым запуском сделаю копию сохранений</translation>
+        </message>
+        <message id="install.dialog.saves_later">
+            <source>I&apos;ll find where the saves live after installing</source>
+            <translation>Где сохранения, узнаю после установки</translation>
+        </message>
+        <message id="install.dialog.windows_parts">
+            <source>I&apos;ll also add the Windows parts it needs. Windows may ask for permission, that&apos;s fine.</source>
+            <translation>Ещё поставлю нужные части Windows. Windows может спросить разрешение, это нормально.</translation>
+        </message>
+        <message id="install.dialog.found">
+            <source>Already on your disk? Find the game&apos;s folder</source>
+            <translation>Уже есть на диске? Найти папку с игрой</translation>
+        </message>
+        <message id="install.dialog.next">
+            <source>Download next</source>
+            <translation>Скачать следом</translation>
+        </message>
+        <message id="install.dialog.checking">
+            <source>Checking the room on the drive</source>
+            <translation>Проверяю место на диске</translation>
+        </message>
+        <message id="epic.card.games" numerus="yes">
+            <source>I see %n game(s)</source>
+            <translation>
+                <numerusform>Вижу %n игру</numerusform>
+                <numerusform>Вижу %n игры</numerusform>
+                <numerusform>Вижу %n игр</numerusform>
+            </translation>
         </message>
     </context>
 </TS>

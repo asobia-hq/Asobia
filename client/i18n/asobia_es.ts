@@ -750,10 +750,6 @@
             <source>Pictures and trailers from stores</source>
             <translation>Imágenes y tráileres de las tiendas</translation>
         </message>
-        <message id="settings.trailers.download.body">
-            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer, and I download Epic games. Off: I download nothing from the stores, and Epic downloads stop.</source>
-            <translation>Pido a las tiendas (Steam, Epic) las portadas, las imágenes y los tráileres y los guardo en este equipo, y descargo los juegos de Epic. Desactivado: no descargo nada de las tiendas y las descargas de Epic se detienen.</translation>
-        </message>
         <message id="settings.trailers.quality">
             <source>Trailer quality</source>
             <translation>Calidad de los tráileres</translation>
@@ -1990,10 +1986,6 @@
             <source>There isn't enough room on the disk for “%1”.</source>
             <translation>No hay sitio suficiente en el disco para “%1”.</translation>
         </message>
-        <message id="install.error.cannot_write">
-            <source>I can't write to the game's folder.</source>
-            <translation>No puedo escribir en la carpeta del juego.</translation>
-        </message>
         <message id="install.error.unreachable">
             <source>The store doesn't answer. Try again a bit later.</source>
             <translation>La tienda no responde. Vuelve a intentarlo un poco más tarde.</translation>
@@ -2166,10 +2158,6 @@
             <source>None of your Epic accounts has “%1”.</source>
             <translation>Ninguna de tus cuentas de Epic tiene «%1».</translation>
         </message>
-        <message id="install.error.network_off">
-            <source>Downloads from stores are off in the settings (“Pictures and trailers from stores”). Turn them on and try again.</source>
-            <translation>Las descargas de las tiendas están desactivadas en los ajustes («Imágenes y tráileres de las tiendas»). Actívalas y vuelve a intentarlo.</translation>
-        </message>
         <message id="install.error.files_left">
             <source>Some of the files of “%1” stayed on the disk. Delete them from its folder by hand.</source>
             <translation>Algunos archivos de «%1» se quedaron en el disco. Bórralos a mano de su carpeta.</translation>
@@ -2231,10 +2219,6 @@
         <message id="epic.error.other_account">
             <source>That's another Epic account. Sign in with this row's account, or add the other one with Add.</source>
             <translation>Esa es otra cuenta de Epic. Inicia sesión con la cuenta de esta fila o añade la otra con «Añadir».</translation>
-        </message>
-        <message id="epic.ask.title">
-            <source>Download legendary?</source>
-            <translation>¿Descargar legendary?</translation>
         </message>
         <message id="epic.progress.downloading">
             <source>Downloading legendary</source>
@@ -2307,10 +2291,6 @@
             <source>I'll forget the sign-in of this account. Games already installed stay on the disk.</source>
             <translation>Olvidaré el inicio de sesión de esta cuenta. Los juegos ya instalados se quedan en el disco.</translation>
         </message>
-        <message id="epic.ask.not_now">
-            <source>Not now</source>
-            <translation>Ahora no</translation>
-        </message>
         <message id="epic.failed.close">
             <source>Close</source>
             <translation>Cerrar</translation>
@@ -2318,10 +2298,6 @@
         <message id="epic.cancel">
             <source>Cancel</source>
             <translation>Cancelar</translation>
-        </message>
-        <message id="epic.ask.download">
-            <source>Download</source>
-            <translation>Descargar</translation>
         </message>
         <message id="epic.connected.done">
             <source>Done</source>
@@ -2377,6 +2353,193 @@
         <message id="game.menu.wait_for_job">
             <source>Wait until I&apos;m done with this game first</source>
             <translation>Espera a que termine con este juego</translation>
+        </message>
+        <message id="install.state.downloads_off">
+            <source>Waiting: game downloads are off</source>
+            <translation>Esperando: las descargas de juegos están desactivadas</translation>
+        </message>
+        <message id="install.state.store_quiet">
+            <source>The store is quiet</source>
+            <translation>La tienda no responde</translation>
+        </message>
+        <message id="install.state.disk_full">
+            <source>Paused: the disk is full</source>
+            <translation>En pausa: el disco está lleno</translation>
+        </message>
+        <message id="install.fix.turn_on">
+            <source>Turn on</source>
+            <translation>Activar</translation>
+        </message>
+        <message id="install.fix.pick_folder">
+            <source>Pick a folder</source>
+            <translation>Elegir una carpeta</translation>
+        </message>
+        <message id="install.fix.sign_in">
+            <source>Sign in again</source>
+            <translation>Volver a iniciar sesión</translation>
+        </message>
+        <message id="install.fix.try_now">
+            <source>Try now</source>
+            <translation>Probar ahora</translation>
+        </message>
+        <message id="install.size">
+            <source>I&apos;ll download %1, it takes %2 on disk</source>
+            <translation>Descargaré %1; en el disco ocupará %2</translation>
+        </message>
+        <message id="install.size_same">
+            <source>Takes %1</source>
+            <translation>Ocupa %1</translation>
+        </message>
+        <message id="install.size_download">
+            <source>I&apos;ll download %1</source>
+            <translation>Descargaré %1</translation>
+        </message>
+        <message id="install.refused.system">
+            <source>it&apos;s a folder of Windows</source>
+            <translation>es una carpeta de Windows</translation>
+        </message>
+        <message id="install.refused.store">
+            <source>another store keeps its games here</source>
+            <translation>otra tienda guarda aquí sus juegos</translation>
+        </message>
+        <message id="install.refused.asobia">
+            <source>my own data lives here</source>
+            <translation>aquí están mis propios datos</translation>
+        </message>
+        <message id="install.refused.not_writable">
+            <source>nothing can be written here</source>
+            <translation>aquí no se puede escribir nada</translation>
+        </message>
+        <message id="install.refused.other">
+            <source>this folder doesn&apos;t suit a game</source>
+            <translation>esta carpeta no sirve para un juego</translation>
+        </message>
+        <message id="install.refused">
+            <source>I can&apos;t put games here: %1. Pick another folder.</source>
+            <translation>Aquí no puedo poner juegos: %1. Elige otra carpeta.</translation>
+        </message>
+        <message id="install.error.cannot_write_folder">
+            <source>I can&apos;t write to this folder. Pick another.</source>
+            <translation>No puedo escribir en esta carpeta. Elige otra.</translation>
+        </message>
+        <message id="epic.card.title">
+            <source>Epic games without the Epic launcher</source>
+            <translation>Juegos de Epic sin el launcher de Epic</translation>
+        </message>
+        <message id="epic.card.body">
+            <source>I download and start Epic games myself, without Epic&apos;s launcher. Sign in to your Epic account once.</source>
+            <translation>Descargo e inicio los juegos de Epic sin el launcher de Epic. Inicia sesión en tu cuenta de Epic una vez.</translation>
+        </message>
+        <message id="settings.other_programs">
+            <source>Other people&apos;s programs</source>
+            <translation>Programas de otras personas</translation>
+        </message>
+        <message id="settings.trailers.download.pictures">
+            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer. Off: I fetch none of them.</source>
+            <translation>Pido a las tiendas (Steam, Epic) portadas, imágenes y tráileres y los guardo en este equipo. Desactivado: no traigo nada de eso.</translation>
+        </message>
+        <message id="settings.installs.download">
+            <source>Download games</source>
+            <translation>Descargar juegos</translation>
+        </message>
+        <message id="settings.installs.download.body">
+            <source>I download Epic games myself, without their launcher. Off: I download no game, and the downloads wait until you turn it back on.</source>
+            <translation>Descargo los juegos de Epic sin su launcher. Desactivado: no descargo ningún juego y las descargas esperan hasta que lo vuelvas a activar.</translation>
+        </message>
+        <message id="epic.consent.body">
+            <source>I&apos;ll open Epic&apos;s sign-in page in a window of its own. You sign in there, I never see the password. I keep only the sign-in.</source>
+            <translation>Abriré la página de inicio de sesión de Epic en una ventana aparte. Inicias sesión ahí; yo nunca veo la contraseña. Solo guardo el inicio de sesión.</translation>
+        </message>
+        <message id="epic.consent.how">
+            <source>How it works</source>
+            <translation>Cómo funciona</translation>
+        </message>
+        <message id="epic.consent.open">
+            <source>Open Epic sign-in</source>
+            <translation>Abrir el inicio de sesión de Epic</translation>
+        </message>
+        <message id="epic.card.waiting">
+            <source>Waiting for you to sign in to Epic in its window</source>
+            <translation>Esperando a que inicies sesión en Epic en su ventana</translation>
+        </message>
+        <message id="epic.consent.title">
+            <source>Connect Epic?</source>
+            <translation>¿Conectar Epic?</translation>
+        </message>
+        <message id="install.drive_free">
+            <source>%1 free</source>
+            <translation>%1 libres</translation>
+        </message>
+        <message id="epic.card.failed">
+            <source>Couldn&apos;t sign in</source>
+            <translation>No se pudo iniciar sesión</translation>
+        </message>
+        <message id="epic.card.tool">
+            <source>Getting ready for the Epic sign-in</source>
+            <translation>Preparando el inicio de sesión de Epic</translation>
+        </message>
+        <message id="epic.card.expired">
+            <source>Epic sign-in expired</source>
+            <translation>El inicio de sesión de Epic caducó</translation>
+        </message>
+        <message id="epic.card.sign_in_again">
+            <source>Sign in again</source>
+            <translation>Volver a iniciar sesión</translation>
+        </message>
+        <message id="install.dialog.pick_drive">
+            <source>Pick a drive for the game.</source>
+            <translation>Elige un disco para el juego.</translation>
+        </message>
+        <message id="install.dialog.no_drive">
+            <source>None of the drives has room for this game. Free some space and try again.</source>
+            <translation>Ningún disco tiene espacio para este juego. Libera algo de espacio y vuelve a intentarlo.</translation>
+        </message>
+        <message id="install.dialog.title">
+            <source>Download “%1”?</source>
+            <translation>¿Descargar «%1»?</translation>
+        </message>
+        <message id="install.dialog.folder">
+            <source>Folder: %1</source>
+            <translation>Carpeta: %1</translation>
+        </message>
+        <message id="install.dialog.change">
+            <source>Change</source>
+            <translation>Cambiar</translation>
+        </message>
+        <message id="install.dialog.account">
+            <source>From account: %1</source>
+            <translation>Desde la cuenta: %1</translation>
+        </message>
+        <message id="install.dialog.saves_known">
+            <source>I&apos;ll copy your saves before every launch</source>
+            <translation>Copiaré tus partidas guardadas antes de cada inicio</translation>
+        </message>
+        <message id="install.dialog.saves_later">
+            <source>I&apos;ll find where the saves live after installing</source>
+            <translation>Averiguaré dónde están las partidas guardadas después de instalarlo</translation>
+        </message>
+        <message id="install.dialog.windows_parts">
+            <source>I&apos;ll also add the Windows parts it needs. Windows may ask for permission, that&apos;s fine.</source>
+            <translation>También añadiré las partes de Windows que necesita. Windows puede pedir permiso; es normal.</translation>
+        </message>
+        <message id="install.dialog.found">
+            <source>Already on your disk? Find the game&apos;s folder</source>
+            <translation>¿Ya está en tu disco? Busca la carpeta del juego</translation>
+        </message>
+        <message id="install.dialog.next">
+            <source>Download next</source>
+            <translation>Descargar a continuación</translation>
+        </message>
+        <message id="install.dialog.checking">
+            <source>Checking the room on the drive</source>
+            <translation>Comprobando el espacio del disco</translation>
+        </message>
+        <message id="epic.card.games" numerus="yes">
+            <source>I see %n game(s)</source>
+            <translation>
+                <numerusform>Veo %n juego</numerusform>
+                <numerusform>Veo %n juegos</numerusform>
+            </translation>
         </message>
     </context>
 </TS>

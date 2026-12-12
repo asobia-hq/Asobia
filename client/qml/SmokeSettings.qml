@@ -17,8 +17,8 @@ import Asobia.App
 // search filters, Down reaches the list, Enter picks, Esc closes, the focus returns to the
 // row) and switches the words live and back; the keyboard: the list of sections moves with
 // the arrows and scrolls the page, Tab reaches a switch and Space toggles it; the trailer
-// cache: its size, Clear asks first, Esc keeps it, Delete clears it; the Epic accounts: Add,
-// legendary's question, the sign-in's steps, "Epic connected", Sign out, Cancel; the narrow layout (one
+// cache: its size, Clear asks first, Esc keeps it, Delete clears it; Epic: the card's Connect,
+// the consent, the card's wait and greeting, Sign out, Cancel and Esc; the narrow layout (one
 // column); Esc and the rail leave the page (the sheet over the screen: SmokeOverlay.qml);
 // twenty openings leave memory flat and the open page renders nothing while it rests.
 //
@@ -96,6 +96,21 @@ Item {
     }
     function entryOf(key) {
         return entries().find(e => e.row.key === key) || null
+    }
+    // The settings' Epic card (parts/EpicCard.qml), or null.
+    function epicCard() {
+        const walk = item => {
+            for (let i = 0; i < item.children.length; i++) {
+                const c = item.children[i]
+                if (c.connectButton !== undefined && c.look !== undefined)
+                    return c
+                const found = walk(c)
+                if (found)
+                    return found
+            }
+            return null
+        }
+        return walk(page.view.contentItem)
     }
     function entryOfKind(kind) {
         return entries().find(e => e.kind === kind) || null
@@ -187,15 +202,19 @@ Item {
                 }
             },
             400,
-            // ---- Epic accounts (protocol 1.16, parts/EpicAccounts.qml; the fake daemon's
-            // legendary, src/fake_epic.rs): Add asks first, "downloads" legendary, waits for the
-            // sign-in, says "Epic connected"; the account's row signs out after a question; a
-            // second Add goes straight to the sign-in, and Cancel ends it.
+            // ---- Epic (protocol 1.16; the card parts/EpicCard.qml, the dialogs
+            // parts/EpicAccounts.qml; the fake daemon's legendary, src/fake_epic.rs): the card's
+            // Connect asks first (the consent, with legendary's version, licence and source
+            // while it is not here), then the card waits in place of a dialog, greets the
+            // account, and the account's row signs out after a question. A connection from
+            // elsewhere (a game's Connect Epic, the Add row) waits in the dialog: a click beside
+            // it leaves the sign-in on, Cancel and Esc end it; the card's Cancel ends its own.
             () => {
-                const add = entryOfKind("epic_add")
-                smoke.check("epic: the Add row stands with its button",
-                            add !== null && add.epicButton.visible && add.epicButton.enabled)
+                const card = epicCard()
                 s.epicBefore = entries().filter(e => e.kind === "epic_account").length
+                smoke.check("epic: the card stands with Connect Epic while no account is there ("
+                            + (card ? card.look : "no card") + ")",
+                            card !== null && (s.epicBefore > 0 || (card.look === "none" && card.connectButton.visible)))
                 if (smoke.fake === "hostile") {
                     const evil = entries().find(e => e.kind === "epic_account")
                     smoke.check("epic: a hostile account name is cut down and shows no control character",
@@ -203,14 +222,18 @@ Item {
                     smoke.check("epic: a hostile account name turns no text around",
                                 evil !== undefined && !/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(evil.title))
                 }
-                if (add)
-                    reveal(add.epicButton)
+                if (card)
+                    reveal(card)
             },
             100,
             () => {
-                const add = entryOfKind("epic_add")
-                if (add)
-                    click(add.epicButton)
+                const card = epicCard()
+                if (!card)
+                    return
+                if (card.connectButton.visible)
+                    click(card.connectButton)
+                else
+                    shell.epicAccounts.add(null, true, false)
             },
             300,
             () => {
@@ -219,52 +242,68 @@ Item {
                 const sourceOk = smoke.fake === "hostile"
                                  ? d.tool.source === ""
                                  : d.tool.source.indexOf("github.com/legendary-gl/legendary/tree/0.21.1") >= 0
-                smoke.check("epic: legendary is not here yet, so the question comes first, with its version, licence and source ("
+                smoke.check("epic: the consent comes first, with legendary's version, licence and source ("
                             + d.mode + ")",
-                            d.open && d.mode === "ask" && d.tool.version === "0.21.1"
-                            && d.tool.license === "GPL-3.0-or-later" && sourceOk)
+                            d.open && d.mode === "ask" && d.toolMissing && d.tool.version === "0.21.1"
+                            && d.tool.license === "GPL-3.0-or-later" && sourceOk && d.howButton.visible)
                 smoke.check("epic: nothing was asked of the daemon before the yes", d.phase === "")
                 smoke.shot("-epic-ask")
                 click(d.mainButton)
             },
             () => waitUntil(() => shell.epicAccounts.phase === "waiting", 6000),
+            300,
             () => {
                 const d = shell.epicAccounts
-                smoke.check("epic: legendary came, then the wait for the sign-in in Epic's window",
-                            d.open && d.mode === "progress" && d.phase === "waiting" && d.tool.state === "ready")
-                const add = entryOfKind("epic_add")
-                smoke.check("epic: Add waits while a sign-in is on its way", add !== null && !add.epicButton.enabled)
+                const card = epicCard()
+                smoke.check("epic: legendary came, the dialog went, the card waits for the sign-in with Cancel",
+                            !d.open && d.phase === "waiting" && d.tool.state === "ready"
+                            && card !== null && card.look === "waiting" && card.cancelButton.visible)
                 smoke.shot("-epic-waiting")
             },
-            () => waitUntil(() => ["connected", "failed"].indexOf(shell.epicAccounts.mode) >= 0, 15000),
+            () => waitUntil(() => {
+                const card = epicCard()
+                return card !== null && ["connected", "failed"].indexOf(card.look) >= 0
+            }, 15000),
             () => {
-                const d = shell.epicAccounts
+                const card = epicCard()
                 if (smoke.fake !== "fail")
                     return
-                smoke.check("epic: a sign-in that did not work says so in words, with Try again",
-                            d.mode === "failed" && d.errorKind === "epic.sign_in_failed" && d.mainButton.visible)
+                smoke.check("epic: a sign-in that did not work says so in the card, with Try again",
+                            card.look === "failed" && card.againButton.visible)
                 smoke.shot("-epic-failed")
-                click(d.mainButton)
-                return waitUntil(() => shell.epicAccounts.mode === "connected", 15000)
+                reveal(card.againButton)
             },
+            200,
             () => {
-                const d = shell.epicAccounts
-                smoke.check("epic: \u201cEpic connected\u201d with the account's name and its games",
-                            d.mode === "connected" && d.signedAccount !== null
-                            && d.signedAccount.name === "Fake Player" && d.signedAccount.games === 12)
+                if (smoke.fake !== "fail")
+                    return
+                click(epicCard().againButton)
+                return waitUntil(() => shell.epicAccounts.open && shell.epicAccounts.mode === "ask", 3000)
+            },
+            300,
+            () => {
+                if (smoke.fake !== "fail")
+                    return
+                smoke.check("epic: Try again asks first again", shell.epicAccounts.open && shell.epicAccounts.mode === "ask")
+                click(shell.epicAccounts.mainButton)
+                return waitUntil(() => epicCard() !== null && epicCard().look === "connected", 15000)
             },
             600,
             () => {
-                smoke.shot("-epic-connected")
-                click(shell.epicAccounts.mainButton)
+                const card = epicCard()
+                smoke.check("epic: the card greets the account with its name and its games",
+                            card !== null && card.look === "connected" && card.shown !== null
+                            && card.signedIn.some(a => a.name === "Fake Player" && a.games === 12))
+                if (card)
+                    reveal(card)
             },
-            400,
+            300,
             () => {
+                smoke.shot("-epic-connected")
                 const rows = entries().filter(e => e.kind === "epic_account")
                 const mine = rows.find(e => e.title === "Fake Player")
-                smoke.check("epic: the dialog closed and the account has its row with its games and Sign out ("
-                            + rows.length + ")",
-                            !shell.epicAccounts.open && rows.length === s.epicBefore + 1 && mine !== undefined
+                smoke.check("epic: the account has its row with its games and Sign out (" + rows.length + ")",
+                            rows.length === s.epicBefore + 1 && mine !== undefined
                             && mine.supporting.indexOf("12") >= 0 && mine.epicButton.visible)
                 if (mine)
                     reveal(mine.epicButton)
@@ -285,21 +324,21 @@ Item {
             () => {
                 smoke.check("epic: signed out, the account's row is gone",
                             entries().filter(e => e.kind === "epic_account").length === s.epicBefore)
-                // legendary is here now: Add goes straight to the sign-in.
-                const add = entryOfKind("epic_add")
-                if (add)
-                    reveal(add.epicButton)
+                // A connection from elsewhere (a game's Connect Epic): the consent, then the
+                // wait in the dialog.
+                shell.epicAccounts.add(null, false, false)
             },
-            100,
+            300,
             () => {
-                const add = entryOfKind("epic_add")
-                if (add)
-                    click(add.epicButton)
+                const d = shell.epicAccounts
+                smoke.check("epic: with legendary here, the consent asks only about the sign-in",
+                            d.open && d.mode === "ask" && !d.toolMissing)
+                click(d.mainButton)
             },
             () => waitUntil(() => shell.epicAccounts.phase === "waiting", 4000),
             () => {
                 const d = shell.epicAccounts
-                smoke.check("epic: with legendary here, Add asks nothing and waits for the sign-in",
+                smoke.check("epic: from elsewhere, the dialog waits for the sign-in",
                             d.open && d.mode === "progress" && d.phase === "waiting" && d.secondButton.visible)
                 // A click beside the dialog, as one that only brings the window forward from
                 // Epic's own window: it lands on the scrim.
@@ -318,16 +357,10 @@ Item {
                 smoke.check("epic: Cancel ends the sign-in and adds no account",
                             !shell.epicAccounts.open && shell.epicAccounts.phase === "cancelled"
                             && entries().filter(e => e.kind === "epic_account").length === s.epicBefore)
-                const add = entryOfKind("epic_add")
-                if (add)
-                    reveal(add.epicButton)
+                shell.epicAccounts.add(null, false, false)
             },
-            100,
-            () => {
-                const add = entryOfKind("epic_add")
-                if (add)
-                    click(add.epicButton)
-            },
+            300,
+            () => click(shell.epicAccounts.mainButton),
             () => waitUntil(() => shell.epicAccounts.open && shell.epicAccounts.phase === "waiting", 4000),
             // The keyboard's way out: Esc, once the dialog took the focus.
             300,
@@ -337,33 +370,25 @@ Item {
                 smoke.check("epic: Esc ends the sign-in too, the page stays",
                             !shell.epicAccounts.open && shell.epicAccounts.phase === "cancelled"
                             && shell.settingsOpen)
-                const add = entryOfKind("epic_add")
-                if (add)
-                    reveal(add.epicButton)
+                // The card's own wait: its Cancel ends it.
+                shell.epicAccounts.add(null, true, false)
             },
-            100,
-            () => {
-                const add = entryOfKind("epic_add")
-                if (add)
-                    click(add.epicButton)
-            },
-            () => waitUntil(() => shell.epicAccounts.open && shell.epicAccounts.phase === "waiting", 4000),
-            () => {
-                // The window came back while the sign-in ran: its dialog is gone.
-                shell.epicAccounts.open = false
-            },
+            300,
+            () => click(shell.epicAccounts.mainButton),
+            () => waitUntil(() => epicCard() !== null && epicCard().look === "waiting", 4000),
             150,
             () => {
-                const add = entryOfKind("epic_add")
-                smoke.check("epic: a sign-in without its dialog gets Stop on the Add row",
-                            add !== null && add.epicButton.stops && add.epicButton.enabled)
-                if (add)
-                    click(add.epicButton)
+                const card = epicCard()
+                if (card) {
+                    reveal(card.cancelButton)
+                    click(card.cancelButton)
+                }
             },
             () => waitUntil(() => shell.epicAccounts.phase === "cancelled", 4000),
             () => {
-                smoke.check("epic: Stop ends it and adds no account",
-                            shell.epicAccounts.phase === "cancelled"
+                const card = epicCard()
+                smoke.check("epic: the card's Cancel ends its sign-in and adds no account",
+                            shell.epicAccounts.phase === "cancelled" && card !== null && card.look !== "waiting"
                             && entries().filter(e => e.kind === "epic_account").length === s.epicBefore)
                 page.view.contentY = 0
             },

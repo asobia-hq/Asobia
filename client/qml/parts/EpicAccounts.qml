@@ -4,11 +4,17 @@ import Asobia.Kit
 import Asobia.App
 
 // The Epic accounts' dialogs (protocol 1.16, docs/spec/legendary.md), hosted by the shell over
-// the whole window and opened from the settings' "Epic accounts" rows (parts/SettingsEntry.qml):
+// the whole window and opened from the settings' Epic card (parts/EpicCard.qml) and its
+// "Epic accounts" rows (parts/SettingsEntry.qml), or from a game's "Connect Epic":
 //
-//   Add, legendary not here yet -> "ask": what legendary is (version, licence, the source of
-//        exactly that version) and that Epic sees it as its own launcher; Download / Not now
-//   Add (or Download)          -> "progress": downloading legendary, then waiting while
+//   Connect or Add             -> "ask", the consent: "Connect Epic?", Epic's own sign-in
+//        window, the password never seen, only the sign-in kept, "How it works" (About,
+//        Other people's programs); with legendary not here yet also what it is (version,
+//        licence, the source of exactly that version) and that Epic sees it as its own
+//        launcher; Open Epic sign-in / Cancel
+//   from the settings' card    -> the card waits and greets itself (`inline`): the dialog
+//        closes once the sign-in started
+//   Open Epic sign-in          -> "progress": downloading legendary, then waiting while
 //        legendary's own sign-in window is open (Epic's page in it), then reading; Cancel or
 //        Esc (a click on the scrim does nothing here: it may only bring this window forward
 //        from Epic's)
@@ -37,6 +43,16 @@ ModalDialog {
     // once it answered (sent before, it would reach a daemon with no sign-in to cancel).
     property bool starting: false
     property bool cancelLater: false
+    // The settings' card shows the waiting and the greeting itself: the dialog closes once
+    // the sign-in started.
+    property bool inline: false
+    // A sign-in this dialog started is on its way (also after an inline close).
+    property bool connecting: false
+    // Opened from a game's "Connect Epic": once connected the dialog closes at once and the
+    // shell asks the game's Download question (`connected`).
+    property bool forGame: false
+    // A sign-in this dialog started ended with an account.
+    signal connected()
 
     readonly property var epic: {
         try {
@@ -57,20 +73,25 @@ ModalDialog {
     readonly property real downloaded: tool.size > 0 && signIn ? Math.min(1, signIn.done / tool.size) : -1
 
     // ---- what the shell calls
-    function add(from) {
+    // A new account: the consent first, always. `from` gets the focus back; `inlineCard` when
+    // the settings' card waits in place of the dialog; `game` when a game's "Connect Epic".
+    function add(from, inlineCard, game) {
         account = ""
         accountName = ""
         returnFocus = from
-        if (tool.state === "missing" || tool.state === "bad")
-            show("ask")
-        else
-            begin(false)
+        inline = inlineCard === true
+        forGame = game === true
+        show("ask")
     }
+    readonly property bool toolMissing: tool.state === "missing" || tool.state === "bad"
+
     function signInAgain(key, name, from) {
         account = key
         accountName = name
         returnFocus = from
-        if (tool.state === "missing" || tool.state === "bad")
+        inline = false
+        forGame = false
+        if (toolMissing)
             show("ask")
         else
             begin(false)
@@ -90,8 +111,26 @@ ModalDialog {
         errorKind = ""
         starting = true
         cancelLater = false
-        show("progress")
+        connecting = true
+        if (inline) {
+            open = false
+            //% "Waiting for you to sign in to Epic in its window"
+            Accessible.announce(qsTrId("epic.card.waiting"))
+        } else {
+            show("progress")
+        }
         backend.epicSignIn(getTool, account)
+    }
+    // "How it works": the settings at About, where the programs Asobia runs are listed.
+    function showHow() {
+        open = false
+        shell.openSettings()
+        Qt.callLater(() => {
+            const page = shell.settingsPage
+            const index = page.sections.findIndex(s => s.id === "about")
+            if (index >= 0)
+                page.goToSection(index)
+        })
     }
     // Closing while a sign-in is on its way cancels it (legendary's window closes too).
     function close() {
@@ -110,6 +149,15 @@ ModalDialog {
 
     // The daemon's steps move the dialog on.
     onPhaseChanged: {
+        if (connecting && ["done", "failed", "cancelled"].indexOf(phase) >= 0) {
+            connecting = false
+            if (phase === "done")
+                connected()
+            if (phase === "done" && forGame) {
+                open = false
+                return
+            }
+        }
         if (!open || mode !== "progress")
             return
         if (phase === "done") {
@@ -170,8 +218,8 @@ ModalDialog {
 
     title: {
         switch (mode) {
-        //% "Download legendary?"
-        case "ask": return qsTrId("epic.ask.title")
+        //% "Connect Epic?"
+        case "ask": return qsTrId("epic.consent.title")
         case "progress":
             //% "Downloading legendary"
             if (phase === "downloading") return qsTrId("epic.progress.downloading")
@@ -191,14 +239,24 @@ ModalDialog {
         return ""
     }
 
-    // ---- "ask"
+    // ---- "ask": the consent, and what legendary is while it is not here yet
     Column {
         width: parent ? parent.width : 0
-        spacing: 12
+        spacing: Theme.space150
         visible: dialog.mode === "ask"
         M3Text {
             width: parent.width
             role: "bodyLarge"
+            wrapMode: Text.Wrap
+            //% "I'll open Epic's sign-in page in a window of its own. You sign in there, I never see the password. I keep only the sign-in."
+            text: qsTrId("epic.consent.body")
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+        }
+        M3Text {
+            width: parent.width
+            visible: dialog.toolMissing
+            role: "bodyMedium"
             wrapMode: Text.Wrap
             //% "To download Epic games, I'll download legendary (%1) from GitHub. It's a separate open program; I run it as it is, without changes. Then Epic's own sign-in window opens."
             text: qsTrId("epic.ask.body").arg(Format.bytes(dialog.tool.size || 0))
@@ -216,6 +274,7 @@ ModalDialog {
             Accessible.name: text
         }
         Surface {
+            visible: dialog.toolMissing
             width: parent.width
             height: facts.height + 24
             role: "surfaceContainerHigh"
@@ -382,6 +441,17 @@ ModalDialog {
     footer: Item {
         width: parent ? parent.width : 0
         height: 40
+        // "How it works" (the consent): what Asobia runs for Epic, in About.
+        Button {
+            id: howButton
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            visible: dialog.mode === "ask"
+            variant: "text"
+            //% "How it works"
+            label: qsTrId("epic.consent.how")
+            onClicked: dialog.showHow()
+        }
         Row {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
@@ -392,8 +462,7 @@ ModalDialog {
                 visible: dialog.mode !== "connected"
                 label: {
                     switch (dialog.mode) {
-                    //% "Not now"
-                    case "ask": return qsTrId("epic.ask.not_now")
+                    case "ask": return qsTrId("epic.cancel")
                     //% "Close"
                     case "failed": return qsTrId("epic.failed.close")
                     }
@@ -406,11 +475,11 @@ ModalDialog {
                 id: mainButton
                 variant: "filled"
                 visible: dialog.mode !== "progress"
-                icon: dialog.mode === "ask" ? "download" : ""
+                icon: ""
                 label: {
                     switch (dialog.mode) {
-                    //% "Download"
-                    case "ask": return qsTrId("epic.ask.download")
+                    //% "Open Epic sign-in"
+                    case "ask": return qsTrId("epic.consent.open")
                     //% "Done"
                     case "connected": return qsTrId("epic.connected.done")
                     //% "Try again"
@@ -422,7 +491,7 @@ ModalDialog {
                 onClicked: {
                     switch (dialog.mode) {
                     case "ask":
-                        dialog.begin(true)
+                        dialog.begin(dialog.toolMissing)
                         break
                     case "failed":
                         dialog.begin(dialog.tool.state === "missing" || dialog.tool.state === "bad")
@@ -441,4 +510,5 @@ ModalDialog {
 
     readonly property alias mainButton: mainButton
     readonly property alias secondButton: secondButton
+    readonly property alias howButton: howButton
 }

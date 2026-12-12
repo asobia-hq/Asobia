@@ -8,6 +8,8 @@
 //!         (`Jobs`: only the newest listing asked for applies); events dropped -> list again
 //! Download -> daemon_link::install: {job} for a job of the queue, {} for Steam's dialog
 //! menu, page -> update / repair / uninstall(policy); pause / resume / cancel(job)
+//! Download dialog (draft, feature `install_plan`) -> plan(game, disk?, pick?) -> its JSON;
+//!         Download in it -> start(game, plan token) -> the job
 //! ```
 //!
 //! Every word it passes on is a short machine word the window translates, never text from
@@ -16,6 +18,9 @@
 use asobia_rpc::Notification;
 use asobia_rpc::error::looks_like_method_name;
 use asobia_rpc::method::NoParams;
+use asobia_rpc::methods::install_plan::{
+    self, InstallPlan, InstallsPlan, InstallsStart, PlanParams, PlanSaves, StartParams,
+};
 use asobia_rpc::methods::installs::{
     GameRepair, GameUninstall, GameUpdate, InstallChangedEvent, InstallJob, InstallPhase,
     InstallStage, InstallVerb, InstallsCancel, InstallsList, InstallsPause, InstallsResume,
@@ -35,6 +40,103 @@ pub const INSTALLS_MINOR: u32 = 15;
 /// Whether the daemon has the queue.
 pub fn can_queue(link: &Link) -> bool {
     supports_since(link, INSTALLS_MINOR, FEATURE_INSTALLS)
+}
+
+/// Whether the daemon answers the Download dialog's questions (`installs.plan`, draft).
+pub fn can_plan(link: &Link) -> bool {
+    can_queue(link) && supports_since(link, INSTALLS_MINOR, install_plan::FEATURE)
+}
+
+/// `installs.plan`: what a download of `game` takes and where it could go, as the JSON the
+/// dialog reads (see [`plan_json`]). `disk` "" for the daemon's choice.
+pub fn plan(link: &Link, game: &str, disk: &str, pick_folder: bool) -> Result<String, LinkError> {
+    let plan = link
+        .client
+        .call::<InstallsPlan>(&PlanParams {
+            game: GameId(game.to_owned()),
+            disk: (!disk.is_empty()).then(|| disk.to_owned()),
+            pick_folder,
+        })
+        .map_err(LinkError::Call)?;
+    Ok(plan_json(&plan))
+}
+
+/// `installs.start`: the download the plan (its token) described. The job's id.
+pub fn start(link: &Link, game: &str, plan: &str) -> Result<String, LinkError> {
+    let started = link
+        .client
+        .call::<InstallsStart>(&StartParams {
+            game: GameId(game.to_owned()),
+            plan: plan.to_owned(),
+        })
+        .map_err(LinkError::Call)?;
+    Ok(started.job.map(|j| j.0).unwrap_or_default())
+}
+
+/// The most disks the dialog lists (a computer has a handful; more is a broken daemon).
+pub const MAX_DISKS: usize = 26;
+
+/// A plan as the dialog reads it: `{plan, download, onDisk, disks: [{id, name, free,
+/// total}], disk, folder, refused, canPick, saves, windowsParts, accounts}`; sizes -1 when
+/// not known. Only plain words pass: a disk without a usable id is left out, a name or a
+/// folder with control characters reads as "", a reason that is not a short word as
+/// `other`.
+pub fn plan_json(plan: &InstallPlan) -> String {
+    let id_ok =
+        |s: &str| (1..=8).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric());
+    let text = |s: &str, max: usize| {
+        if s.chars().count() <= max && s.chars().all(|c| !c.is_control()) {
+            s.to_owned()
+        } else {
+            String::new()
+        }
+    };
+    // Sizes as JSON numbers (the window's are doubles): exact up to 2^53 bytes.
+    let size = |n: Option<u64>| n.map_or(-1.0, |n| n as f64);
+    let disks: Vec<serde_json::Value> = plan
+        .disks
+        .iter()
+        .filter(|d| id_ok(&d.id))
+        .take(MAX_DISKS)
+        .map(|d| {
+            serde_json::json!({
+                "id": d.id, "name": text(&d.name, 64),
+                "free": d.free_bytes as f64, "total": d.total_bytes as f64,
+            })
+        })
+        .collect();
+    let refused = plan.folder_refused.as_deref().map(|w| {
+        if (1..=32).contains(&w.len()) && w.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+            w.to_owned()
+        } else {
+            "other".to_owned()
+        }
+    });
+    let accounts: Vec<String> = plan
+        .accounts
+        .iter()
+        .take(16)
+        .map(|a| text(a, 64))
+        .filter(|a| !a.is_empty())
+        .collect();
+    serde_json::json!({
+        "plan": text(&plan.plan, 200),
+        "download": size(plan.download_bytes),
+        "onDisk": size(plan.disk_bytes),
+        "disks": disks,
+        "disk": if id_ok(&plan.disk) { plan.disk.clone() } else { String::new() },
+        "folder": text(&plan.folder, 260),
+        "refused": refused.unwrap_or_default(),
+        "canPick": plan.can_pick_folder,
+        "saves": match plan.saves {
+            PlanSaves::Known => "known",
+            PlanSaves::Later => "later",
+            PlanSaves::Unknown => "unknown",
+        },
+        "windowsParts": plan.windows_parts,
+        "accounts": accounts,
+    })
+    .to_string()
 }
 
 /// One job as the window shows it. Words are the wire's (`install`, `running`, `saves`),
@@ -394,6 +496,56 @@ mod tests {
         quoted.job = JobId("ok".into());
         quoted.game = GameId(String::new());
         assert!(JobRow::of(&quoted).is_none());
+    }
+
+    #[test]
+    fn a_plan_passes_only_plain_words_to_the_dialog() {
+        use asobia_rpc::methods::install_plan::PlanDisk;
+        let plan = InstallPlan {
+            plan: "p-1".into(),
+            download_bytes: Some(10),
+            disk_bytes: None,
+            disks: vec![
+                PlanDisk {
+                    id: "D".into(),
+                    name: "Games".into(),
+                    free_bytes: 5,
+                    total_bytes: 9,
+                },
+                PlanDisk {
+                    id: "C:\\".into(),
+                    ..PlanDisk::default()
+                },
+                PlanDisk {
+                    id: "E".into(),
+                    name: "a\u{7}b".into(),
+                    ..PlanDisk::default()
+                },
+            ],
+            disk: "D".into(),
+            folder: "Games\\Zinnia Falls".into(),
+            folder_refused: Some("<b>system</b>".into()),
+            can_pick_folder: true,
+            saves: PlanSaves::Known,
+            windows_parts: true,
+            accounts: vec!["Kitsune".into(), "\u{1b}[31m".into()],
+        };
+        let json: serde_json::Value = serde_json::from_str(&plan_json(&plan)).unwrap();
+        assert_eq!(json["download"], 10.0);
+        assert_eq!(json["onDisk"], -1.0);
+        assert_eq!(
+            json["disks"].as_array().unwrap().len(),
+            2,
+            "the bad id is left out"
+        );
+        assert_eq!(
+            json["disks"][1]["name"], "",
+            "control characters read as no name"
+        );
+        assert_eq!(json["folder"], "Games\\Zinnia Falls");
+        assert_eq!(json["refused"], "other");
+        assert_eq!(json["saves"], "known");
+        assert_eq!(json["accounts"], serde_json::json!(["Kitsune"]));
     }
 
     #[test]

@@ -69,6 +69,9 @@ pub mod qobject {
         // The daemon downloads the games of every store but Steam itself (protocol 1.15, feature
         // `installs`): their Download queues a job, and the jobs show (`installJobs`).
         #[qproperty(bool, can_queue, cxx_name = "canQueue")]
+        // The daemon answers the Download dialog's questions (`installs.plan` and
+        // `installs.start`, draft, feature `install_plan`): disks, folder, sizes.
+        #[qproperty(bool, can_plan, cxx_name = "canPlan")]
         // The jobs of Asobia's own downloads as one JSON array, in the order they came
         // (`install_link::to_json`: job, game, verb, state, stage, done, total, rate, eta,
         // error). "[]" without them.
@@ -255,6 +258,17 @@ pub mod qobject {
         /// The answer to `install`: `error_kind` is "" when the store's download was opened
         /// or (protocol 1.15) a job of Asobia's queue took it (`job`, "" for the store's own
         /// dialog), else the machine key the window translates.
+        /// The answer to `installPlan`: the plan as JSON (`install_link::plan_json`), or ""
+        /// with the machine key the window translates.
+        #[qsignal]
+        #[cxx_name = "installPlanned"]
+        fn install_planned(
+            self: Pin<&mut Backend>,
+            id: QString,
+            plan: QString,
+            error_kind: QString,
+        );
+
         #[qsignal]
         #[cxx_name = "installFinished"]
         fn install_finished(
@@ -533,6 +547,19 @@ pub mod qobject {
         /// (`game.install`); ends with `installFinished`. Only on the user's press.
         #[qinvokable]
         fn install(self: Pin<&mut Backend>, id: &QString);
+
+        /// Asks what a download of the game takes and where it could go (`installs.plan`):
+        /// `disk` "" for the daemon's choice, `pick_folder` lets the daemon ask the user for a
+        /// folder first. Ends with `installPlanned`.
+        #[qinvokable]
+        #[cxx_name = "installPlan"]
+        fn install_plan(self: Pin<&mut Backend>, id: &QString, disk: &QString, pick_folder: bool);
+
+        /// Starts the download a plan described (`installs.start`, its token); ends with
+        /// `installFinished`. Only on the user's press.
+        #[qinvokable]
+        #[cxx_name = "installStart"]
+        fn install_start(self: Pin<&mut Backend>, id: &QString, plan: &QString);
 
         /// The install engine of Asobia that installed the game (protocol 1.15), such as
         /// `legendary`; "" for none and for an unknown id. Only then can Asobia remove it.
@@ -1186,6 +1213,7 @@ pub struct BackendRust {
     accounts: QStringList,
     can_install: bool,
     can_queue: bool,
+    can_plan: bool,
     install_jobs: QString,
     can_epic: bool,
     epic_state: QString,
@@ -1289,6 +1317,7 @@ impl Default for BackendRust {
             accounts: QStringList::default(),
             can_install: false,
             can_queue: false,
+            can_plan: false,
             install_jobs: QString::from("[]"),
             can_epic: false,
             epic_state: QString::from("{}"),
@@ -1834,6 +1863,10 @@ impl qobject::Backend {
             .link
             .as_ref()
             .is_some_and(|link| !link.client.is_closed() && install_link::can_queue(link));
+        let can_plan = self
+            .link
+            .as_ref()
+            .is_some_and(|link| !link.client.is_closed() && install_link::can_plan(link));
         let can_epic = self
             .link
             .as_ref()
@@ -1900,6 +1933,7 @@ impl qobject::Backend {
         self.as_mut().set_can_trailer_cache(can_trailer_cache);
         self.as_mut().set_can_launch(can_launch);
         self.as_mut().set_can_queue(can_queue);
+        self.as_mut().set_can_plan(can_plan);
         self.as_mut().set_can_epic(can_epic);
         if let Some(link) = self
             .link
@@ -2496,6 +2530,68 @@ impl qobject::Backend {
             });
         if spawned.is_err() {
             crate::log("install: the thread could not start");
+        }
+    }
+
+    pub fn install_plan(self: Pin<&mut Self>, id: &QString, disk: &QString, pick_folder: bool) {
+        let qid = id.clone();
+        let (id, disk) = (id.to_string(), disk.to_string());
+        let link = self
+            .link
+            .clone()
+            .filter(|link| !link.client.is_closed() && self.can_plan);
+        let Some(link) = link else {
+            self.install_planned(qid, QString::default(), QString::from("link.unsupported"));
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("install plan".into())
+            .spawn(move || {
+                let (plan, kind) = match install_link::plan(&link, &id, &disk, pick_folder) {
+                    Ok(plan) => (plan, String::new()),
+                    Err(e) => (String::new(), e.kind()),
+                };
+                if !kind.is_empty() {
+                    crate::log(&format!("install plan failed: {kind}"));
+                }
+                let _ = qt.queue(move |this| {
+                    this.install_planned(qid, QString::from(&plan), QString::from(&kind));
+                });
+            });
+        if spawned.is_err() {
+            crate::log("install plan: the thread could not start");
+        }
+    }
+
+    pub fn install_start(self: Pin<&mut Self>, id: &QString, plan: &QString) {
+        let qid = id.clone();
+        let (id, plan) = (id.to_string(), plan.to_string());
+        let link = self
+            .link
+            .clone()
+            .filter(|link| !link.client.is_closed() && self.can_plan);
+        let Some(link) = link else {
+            self.install_finished(qid, QString::from("link.unsupported"), QString::default());
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("install start".into())
+            .spawn(move || {
+                let (kind, job) = match install_link::start(&link, &id, &plan) {
+                    Ok(job) => (String::new(), job),
+                    Err(e) => (e.kind(), String::new()),
+                };
+                if !kind.is_empty() {
+                    crate::log(&format!("install start failed: {kind}"));
+                }
+                let _ = qt.queue(move |this| {
+                    this.install_finished(qid, QString::from(&kind), QString::from(&job));
+                });
+            });
+        if spawned.is_err() {
+            crate::log("install start: the thread could not start");
         }
     }
 

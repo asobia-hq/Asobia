@@ -169,6 +169,11 @@ Item {
         id: installKit
         smoke: smoke
     }
+    // ASOBIA_PROBE=installdialog: the Download dialog, the waiting states and the Epic card.
+    SmokeInstallDialog {
+        id: installDialogProbe
+        smoke: smoke
+    }
     // ASOBIA_PROBE=covers: covers at every screen scale, on the GPU.
     SmokeCovers {
         id: coversProbe
@@ -1013,6 +1018,8 @@ Item {
             // ASOBIA_PROBE=jobs: the frames the download parts draw per state (SmokeInstallKit.qml).
             if (smoke.probe === "jobs")
                 installKit.jobsProbe()
+            if (smoke.probe === "installdialog")
+                installDialogProbe.pictures()
             if (smoke.probe === "marquee")
                 marqueeProbe.start()
             if (smoke.probe === "picker")

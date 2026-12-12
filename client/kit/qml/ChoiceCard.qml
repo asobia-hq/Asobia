@@ -14,7 +14,8 @@ import QtQuick
 // - Keyboard: the group is one Tab stop (a radio group): Tab comes to the chosen card (the
 //   first one while none is chosen, or the one the arrows left the focus on) and goes on past
 //   the group. The arrows move the focus to the previous or next card of the group (wrapping),
-//   Space or Enter chooses the focused one. The owner sets `selected` in `chosen`.
+//   Space or Enter chooses the focused one. The owner sets `selected` in `chosen`. Enter on
+//   the card already chosen emits `confirmed` (the owner's main action).
 // - Cards side by side do not even out their heights: the owner gives them the tallest one's.
 Item {
     id: card
@@ -31,6 +32,8 @@ Item {
     readonly property bool pressed: tap.pressed && available
     readonly property alias bodyItem: body
     signal chosen()
+    // Enter on the chosen card: the owner's main action (the Download dialog's Download).
+    signal confirmed()
 
     readonly property real pad: Theme.space200
     // An unavailable card greys its words and body out; its note (the reason) stays clear.
@@ -85,7 +88,11 @@ Item {
     }
 
     Keys.onPressed: event => {
-        if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+        // Enter on the chosen card confirms the whole choice (the dialog's main action).
+        if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && card.selected) {
+            card.confirmed()
+            event.accepted = true
+        } else if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
             card.choose()
             event.accepted = true
         } else if (event.key === Qt.Key_Right || event.key === Qt.Key_Down) {

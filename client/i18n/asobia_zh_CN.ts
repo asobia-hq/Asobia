@@ -744,10 +744,6 @@
             <source>Pictures and trailers from stores</source>
             <translation>商店的图片和预告片</translation>
         </message>
-        <message id="settings.trailers.download.body">
-            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer, and I download Epic games. Off: I download nothing from the stores, and Epic downloads stop.</source>
-            <translation>我会向商店（Steam、Epic）要封面、图片和预告片并存在这台电脑上，也会下载 Epic 游戏。关闭后，我不会从商店下载任何东西，Epic 的下载也会停止。</translation>
-        </message>
         <message id="settings.trailers.quality">
             <source>Trailer quality</source>
             <translation>预告片画质</translation>
@@ -1972,10 +1968,6 @@
             <source>There isn't enough room on the disk for “%1”.</source>
             <translation>磁盘空间不够放下“%1”。</translation>
         </message>
-        <message id="install.error.cannot_write">
-            <source>I can't write to the game's folder.</source>
-            <translation>我没法写入游戏的文件夹。</translation>
-        </message>
         <message id="install.error.unreachable">
             <source>The store doesn't answer. Try again a bit later.</source>
             <translation>商店没有回应，请稍后再试。</translation>
@@ -2148,10 +2140,6 @@
             <source>None of your Epic accounts has “%1”.</source>
             <translation>你的 Epic 账户中都没有“%1”。</translation>
         </message>
-        <message id="install.error.network_off">
-            <source>Downloads from stores are off in the settings (“Pictures and trailers from stores”). Turn them on and try again.</source>
-            <translation>设置中已关闭从商店下载（“商店的图片和预告片”）。打开后再试一次。</translation>
-        </message>
         <message id="install.error.files_left">
             <source>Some of the files of “%1” stayed on the disk. Delete them from its folder by hand.</source>
             <translation>“%1”的部分文件还留在磁盘上。请手动从它的文件夹中删除。</translation>
@@ -2211,10 +2199,6 @@
         <message id="epic.error.other_account">
             <source>That's another Epic account. Sign in with this row's account, or add the other one with Add.</source>
             <translation>这是另一个 Epic 账户。请用这一行的账户登录，或者用“添加”加入另一个。</translation>
-        </message>
-        <message id="epic.ask.title">
-            <source>Download legendary?</source>
-            <translation>下载 legendary？</translation>
         </message>
         <message id="epic.progress.downloading">
             <source>Downloading legendary</source>
@@ -2286,10 +2270,6 @@
             <source>I'll forget the sign-in of this account. Games already installed stay on the disk.</source>
             <translation>我会忘记这个账户的登录。已安装的游戏会留在磁盘上。</translation>
         </message>
-        <message id="epic.ask.not_now">
-            <source>Not now</source>
-            <translation>以后再说</translation>
-        </message>
         <message id="epic.failed.close">
             <source>Close</source>
             <translation>关闭</translation>
@@ -2297,10 +2277,6 @@
         <message id="epic.cancel">
             <source>Cancel</source>
             <translation>取消</translation>
-        </message>
-        <message id="epic.ask.download">
-            <source>Download</source>
-            <translation>下载</translation>
         </message>
         <message id="epic.connected.done">
             <source>Done</source>
@@ -2355,6 +2331,192 @@
         <message id="game.menu.wait_for_job">
             <source>Wait until I&apos;m done with this game first</source>
             <translation>请等我先处理完这个游戏</translation>
+        </message>
+        <message id="install.state.downloads_off">
+            <source>Waiting: game downloads are off</source>
+            <translation>等待中：游戏下载已关闭</translation>
+        </message>
+        <message id="install.state.store_quiet">
+            <source>The store is quiet</source>
+            <translation>商店没有回应</translation>
+        </message>
+        <message id="install.state.disk_full">
+            <source>Paused: the disk is full</source>
+            <translation>已暂停：磁盘已满</translation>
+        </message>
+        <message id="install.fix.turn_on">
+            <source>Turn on</source>
+            <translation>开启</translation>
+        </message>
+        <message id="install.fix.pick_folder">
+            <source>Pick a folder</source>
+            <translation>选择文件夹</translation>
+        </message>
+        <message id="install.fix.sign_in">
+            <source>Sign in again</source>
+            <translation>重新登录</translation>
+        </message>
+        <message id="install.fix.try_now">
+            <source>Try now</source>
+            <translation>现在重试</translation>
+        </message>
+        <message id="install.size">
+            <source>I&apos;ll download %1, it takes %2 on disk</source>
+            <translation>我会下载 %1，在磁盘上占用 %2</translation>
+        </message>
+        <message id="install.size_same">
+            <source>Takes %1</source>
+            <translation>占用 %1</translation>
+        </message>
+        <message id="install.size_download">
+            <source>I&apos;ll download %1</source>
+            <translation>我会下载 %1</translation>
+        </message>
+        <message id="install.refused.system">
+            <source>it&apos;s a folder of Windows</source>
+            <translation>这是 Windows 的文件夹</translation>
+        </message>
+        <message id="install.refused.store">
+            <source>another store keeps its games here</source>
+            <translation>另一个商店把它的游戏放在这里</translation>
+        </message>
+        <message id="install.refused.asobia">
+            <source>my own data lives here</source>
+            <translation>这里放着我自己的数据</translation>
+        </message>
+        <message id="install.refused.not_writable">
+            <source>nothing can be written here</source>
+            <translation>这里无法写入</translation>
+        </message>
+        <message id="install.refused.other">
+            <source>this folder doesn&apos;t suit a game</source>
+            <translation>这个文件夹不适合放游戏</translation>
+        </message>
+        <message id="install.refused">
+            <source>I can&apos;t put games here: %1. Pick another folder.</source>
+            <translation>我不能把游戏放在这里：%1。请选择另一个文件夹。</translation>
+        </message>
+        <message id="install.error.cannot_write_folder">
+            <source>I can&apos;t write to this folder. Pick another.</source>
+            <translation>我无法写入这个文件夹。请选择另一个。</translation>
+        </message>
+        <message id="epic.card.title">
+            <source>Epic games without the Epic launcher</source>
+            <translation>不用 Epic 启动器玩 Epic 游戏</translation>
+        </message>
+        <message id="epic.card.body">
+            <source>I download and start Epic games myself, without Epic&apos;s launcher. Sign in to your Epic account once.</source>
+            <translation>我会自己下载并启动 Epic 游戏，不需要 Epic 启动器。只需登录一次 Epic 账号。</translation>
+        </message>
+        <message id="settings.other_programs">
+            <source>Other people&apos;s programs</source>
+            <translation>他人的程序</translation>
+        </message>
+        <message id="settings.trailers.download.pictures">
+            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer. Off: I fetch none of them.</source>
+            <translation>我会向商店（Steam、Epic）获取封面、图片和预告片，并保存在这台电脑上。关闭后：我一样都不获取。</translation>
+        </message>
+        <message id="settings.installs.download">
+            <source>Download games</source>
+            <translation>下载游戏</translation>
+        </message>
+        <message id="settings.installs.download.body">
+            <source>I download Epic games myself, without their launcher. Off: I download no game, and the downloads wait until you turn it back on.</source>
+            <translation>我会自己下载 Epic 游戏，不需要它们的启动器。关闭后：我不下载任何游戏，下载会等到你重新开启。</translation>
+        </message>
+        <message id="epic.consent.body">
+            <source>I&apos;ll open Epic&apos;s sign-in page in a window of its own. You sign in there, I never see the password. I keep only the sign-in.</source>
+            <translation>我会在单独的窗口里打开 Epic 的登录页面。你在那里登录，我永远看不到密码。我只保留登录状态。</translation>
+        </message>
+        <message id="epic.consent.how">
+            <source>How it works</source>
+            <translation>工作原理</translation>
+        </message>
+        <message id="epic.consent.open">
+            <source>Open Epic sign-in</source>
+            <translation>打开 Epic 登录</translation>
+        </message>
+        <message id="epic.card.waiting">
+            <source>Waiting for you to sign in to Epic in its window</source>
+            <translation>正在等你在 Epic 的窗口里登录</translation>
+        </message>
+        <message id="epic.consent.title">
+            <source>Connect Epic?</source>
+            <translation>连接 Epic？</translation>
+        </message>
+        <message id="install.drive_free">
+            <source>%1 free</source>
+            <translation>可用 %1</translation>
+        </message>
+        <message id="epic.card.failed">
+            <source>Couldn&apos;t sign in</source>
+            <translation>没能登录</translation>
+        </message>
+        <message id="epic.card.tool">
+            <source>Getting ready for the Epic sign-in</source>
+            <translation>正在准备 Epic 登录</translation>
+        </message>
+        <message id="epic.card.expired">
+            <source>Epic sign-in expired</source>
+            <translation>Epic 登录已过期</translation>
+        </message>
+        <message id="epic.card.sign_in_again">
+            <source>Sign in again</source>
+            <translation>重新登录</translation>
+        </message>
+        <message id="install.dialog.pick_drive">
+            <source>Pick a drive for the game.</source>
+            <translation>请为游戏选择一个磁盘。</translation>
+        </message>
+        <message id="install.dialog.no_drive">
+            <source>None of the drives has room for this game. Free some space and try again.</source>
+            <translation>没有哪个磁盘放得下这个游戏。请腾出一些空间后再试。</translation>
+        </message>
+        <message id="install.dialog.title">
+            <source>Download “%1”?</source>
+            <translation>下载“%1”？</translation>
+        </message>
+        <message id="install.dialog.folder">
+            <source>Folder: %1</source>
+            <translation>文件夹：%1</translation>
+        </message>
+        <message id="install.dialog.change">
+            <source>Change</source>
+            <translation>更改</translation>
+        </message>
+        <message id="install.dialog.account">
+            <source>From account: %1</source>
+            <translation>来自账号：%1</translation>
+        </message>
+        <message id="install.dialog.saves_known">
+            <source>I&apos;ll copy your saves before every launch</source>
+            <translation>每次启动前，我都会复制一份你的存档</translation>
+        </message>
+        <message id="install.dialog.saves_later">
+            <source>I&apos;ll find where the saves live after installing</source>
+            <translation>安装后我会找到存档在哪里</translation>
+        </message>
+        <message id="install.dialog.windows_parts">
+            <source>I&apos;ll also add the Windows parts it needs. Windows may ask for permission, that&apos;s fine.</source>
+            <translation>我还会装上它需要的 Windows 组件。Windows 可能会请求许可，这很正常。</translation>
+        </message>
+        <message id="install.dialog.found">
+            <source>Already on your disk? Find the game&apos;s folder</source>
+            <translation>已经在磁盘上了？找到游戏文件夹</translation>
+        </message>
+        <message id="install.dialog.next">
+            <source>Download next</source>
+            <translation>接着下载</translation>
+        </message>
+        <message id="install.dialog.checking">
+            <source>Checking the room on the drive</source>
+            <translation>正在检查磁盘空间</translation>
+        </message>
+        <message id="epic.card.games" numerus="yes">
+            <source>I see %n game(s)</source>
+            <translation>
+                <numerusform>我看到 %n 款游戏</numerusform>
+            </translation>
         </message>
     </context>
 </TS>
