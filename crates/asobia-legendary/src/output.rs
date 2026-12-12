@@ -1,7 +1,9 @@
 //! What legendary prints, read strictly. legendary has no machine-readable progress: it
-//! logs text to its error output, one line per message, as `[<logger>] <LEVEL>: <text>`.
-//! This module knows a few of those lines exactly and nothing else; a line it does not
-//! know is [`Line::Other`] (the job then shows a bar without a percentage, never a guess).
+//! logs text to its error output, one line per message, as `[<logger>] <LEVEL>: <text>`,
+//! and prints a few things on its standard output without that prefix (the progress of a
+//! check of the files, the Windows components a game lists). This module knows a few of
+//! those lines exactly and nothing else; a line it does not know is [`Line::Other`] (the
+//! job then shows a bar without a percentage, never a guess).
 //! The lines it knows were taken from legendary 0.21.1's source (the release Asobia pins)
 //! and written down here in Asobia's own words; they are checked against the fake
 //! legendary only, not yet against the real program.
@@ -35,9 +37,13 @@ pub enum Line {
     Progress(u32),
     /// ` - Downloaded: 123.45 MiB, Written: ...`: bytes downloaded so far.
     Downloaded(u64),
-    /// `This game lists the following prerequisites to be installed:`.
+    /// `Skipping 12 files based on resume data.`: the download goes on from an earlier
+    /// run, and its sizes and share count only what is left.
+    Resumed,
+    /// `This game lists the following prerequisites to be installed:` (printed on the
+    /// standard output, without the log prefix).
     PrerequisitesFollow,
-    /// ` - <name>: <command>` right after [`Line::PrerequisitesFollow`].
+    /// `- <name>: <command>` right after [`Line::PrerequisitesFollow`] (the same).
     Prerequisite {
         name: String,
         command: String,
@@ -65,6 +71,11 @@ pub enum Failure {
     Unreachable,
     /// legendary knows no such installed game.
     NotInstalled,
+    /// The user closed legendary's sign-in window without signing in.
+    Aborted,
+    /// An uninstall could not delete all of the game's files (legendary forgot the game
+    /// all the same, and says to delete them by hand).
+    FilesLeft,
     /// Some other error it named.
     Other,
 }
@@ -92,22 +103,17 @@ pub fn split(line: &str) -> Option<(&str, Level, &str)> {
 }
 
 /// Reads one line; `prerequisites` says whether the lines before announced a list of
-/// Windows components (then ` - <name>: <command>` lines are such components).
+/// Windows components (then `- <name>: <command>` lines are such components).
 pub fn read(line: &str, prerequisites: bool) -> Line {
     let Some((_, level, text)) = split(line) else {
-        return bare(line);
+        return bare(line, prerequisites);
     };
     let text = text.trim();
     if prerequisites
         && level == Level::Info
-        && let Some(item) = text.strip_prefix("- ")
-        && let Some((name, command)) = item.split_once(": ")
-        && !name.is_empty()
+        && let Some(item) = prerequisite(text)
     {
-        return Line::Prerequisite {
-            name: cut(name, 200),
-            command: cut(command, 1000),
-        };
+        return item;
     }
     if level >= Level::Error || (level == Level::Warning && is_network_failure(text)) {
         return Line::Failure(failure_of(text));
@@ -134,8 +140,11 @@ pub fn read(line: &str, prerequisites: bool) -> Line {
             .and_then(|(n, _)| mib(n))
             .map_or(Line::Other, Line::Downloaded);
     }
-    if text == "This game lists the following prerequisites to be installed:" {
+    if text == PREREQUISITES {
         return Line::PrerequisitesFollow;
+    }
+    if text.starts_with("Skipping ") && text.ends_with(" files based on resume data.") {
+        return Line::Resumed;
     }
     if text.starts_with("Finished installation process in ")
         || text == "Game has been uninstalled."
@@ -147,8 +156,29 @@ pub fn read(line: &str, prerequisites: bool) -> Line {
     Line::Other
 }
 
-/// A line without the log prefix: a Python traceback's last line names the error.
-fn bare(line: &str) -> Line {
+/// What legendary prints before the Windows components a game lists.
+const PREREQUISITES: &str = "This game lists the following prerequisites to be installed:";
+
+/// `- <name>: <command>`: one Windows component.
+fn prerequisite(text: &str) -> Option<Line> {
+    let (name, command) = text.strip_prefix("- ")?.split_once(": ")?;
+    (!name.is_empty()).then(|| Line::Prerequisite {
+        name: cut(name, 200),
+        command: cut(command, 1000),
+    })
+}
+
+/// A line without the log prefix: what legendary prints on its standard output (the
+/// Windows components after their announcement), or a Python traceback's last line, which
+/// names the error.
+fn bare(line: &str, prerequisites: bool) -> Line {
+    let text = line.trim();
+    if text == PREREQUISITES {
+        return Line::PrerequisitesFollow;
+    }
+    if prerequisites && let Some(item) = prerequisite(text) {
+        return item;
+    }
     if is_network_failure(line) {
         Line::Failure(Failure::Unreachable)
     } else {
@@ -173,7 +203,12 @@ fn is_network_failure(text: &str) -> bool {
 }
 
 fn failure_of(text: &str) -> Failure {
-    if text.contains("Not enough available disk space") {
+    if text.starts_with("Deleting") && text.contains("please remove") && text.ends_with("manually.")
+    {
+        Failure::FilesLeft
+    } else if text.starts_with("Login aborted by user") {
+        Failure::Aborted
+    } else if text.contains("Not enough available disk space") {
         Failure::NoSpace
     } else if text.contains("No write access")
         || text.contains("make sure all necessary mounts are available")
@@ -191,7 +226,10 @@ fn failure_of(text: &str) -> Failure {
         Failure::NotOwned
     } else if is_network_failure(text) {
         Failure::Unreachable
-    } else if text.contains("is not installed") || text.contains("not installed!") {
+    } else if text.contains("is not installed")
+        || text.contains("not installed!")
+        || text.contains("not installed, cannot uninstall")
+    {
         Failure::NotInstalled
     } else {
         Failure::Other
@@ -297,12 +335,20 @@ pub fn status(stdout: &str) -> Option<Status> {
     })
 }
 
-/// A display name with control characters dropped, at most [`MAX_NAME_CHARS`].
+/// A display name with control characters and the marks that turn the direction of text
+/// dropped, at most [`MAX_NAME_CHARS`].
 fn clean_name(name: &str) -> String {
     name.chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !c.is_control() && !turns_direction(*c))
         .take(MAX_NAME_CHARS)
         .collect()
+}
+
+/// The invisible marks that turn the direction of the text after them (a name holding
+/// one would turn the words around it): U+061C, U+200E, U+200F, U+202A to U+202E, U+2066
+/// to U+2069.
+pub fn turns_direction(c: char) -> bool {
+    matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// How many games `list --json` names; `None` when it is not a list.
@@ -480,6 +526,23 @@ mod tests {
                 "[cli] ERROR: Game \"X\" is not installed",
                 Failure::NotInstalled,
             ),
+            // legendary 0.21.1's own words (`uninstall_game` in its cli).
+            (
+                "[cli] ERROR: Game Sugar not installed, cannot uninstall!",
+                Failure::NotInstalled,
+            ),
+            (
+                "[Core] ERROR: Deleting \"X\" failed, please remove manually.",
+                Failure::FilesLeft,
+            ),
+            (
+                "[Core] ERROR: Deleting failed with PermissionError(13), please remove X manually.",
+                Failure::FilesLeft,
+            ),
+            (
+                "[WebViewLogin] ERROR: Login aborted by user.",
+                Failure::Aborted,
+            ),
             (
                 "[cli] CRITICAL: Installation cannot proceed, exiting.",
                 Failure::Other,
@@ -501,24 +564,41 @@ mod tests {
         );
     }
 
+    /// legendary 0.21.1 prints them with `print()` on its standard output, without the log
+    /// prefix (`_handle_postinstall` in its cli).
     #[test]
     fn components_are_read_only_after_their_announcement() {
         assert_eq!(
             read(
-                "[cli] INFO: This game lists the following prerequisites to be installed:",
+                "This game lists the following prerequisites to be installed:",
                 false
             ),
             Line::PrerequisitesFollow
         );
-        let item = "[cli] INFO: - Visual C++ 2019: Redist/vc_redist.x64.exe /quiet /norestart";
-        assert_eq!(
-            read(item, true),
-            Line::Prerequisite {
-                name: "Visual C++ 2019".into(),
-                command: "Redist/vc_redist.x64.exe /quiet /norestart".into()
-            }
-        );
+        let item = "- Visual C++ 2019: Redist/vc_redist.x64.exe /quiet /norestart";
+        let want = Line::Prerequisite {
+            name: "Visual C++ 2019".into(),
+            command: "Redist/vc_redist.x64.exe /quiet /norestart".into(),
+        };
+        assert_eq!(read(item, true), want);
         assert_eq!(read(item, false), Line::Other);
+        // The same with the log prefix is read too.
+        assert_eq!(read(&format!("[cli] INFO: {item}"), true), want);
+    }
+
+    #[test]
+    fn a_download_that_goes_on_says_so() {
+        assert_eq!(
+            read(
+                "[DLManager] INFO: Skipping 12 files based on resume data.",
+                false
+            ),
+            Line::Resumed
+        );
+        assert_eq!(
+            read("Skipping 12 files based on resume data.", false),
+            Line::Other
+        );
     }
 
     #[test]
@@ -560,6 +640,12 @@ mod tests {
         );
         let name = status(&long).and_then(|s| s.name).unwrap_or_default();
         assert_eq!(name.chars().count(), MAX_NAME_CHARS);
+        // A mark that turns the direction of the text goes too.
+        let turned = r#"{"account": "Evil\u202eyalP", "games_installed": 0}"#;
+        assert_eq!(
+            status(turned).and_then(|s| s.name).as_deref(),
+            Some("EvilyalP")
+        );
     }
 
     #[test]

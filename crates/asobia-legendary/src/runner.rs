@@ -1,11 +1,21 @@
 //! One run of legendary: started through a [`Spawner`] (the daemon's is the platform's
 //! tool process, in a Windows job with the command's limits; tests have an in-process
 //! fake), its error output read line by line and scrubbed ([`crate::scrub`]) before
-//! anything sees it, its standard output kept up to a cap, and the run ended when it
-//! takes too long, stays silent too long, or the caller asks it to stop.
+//! anything sees it, and the run ended when it takes too long, stays silent too long, or
+//! the caller asks it to stop.
 //!
-//! What it returns is the exit code, the standard output, the last lines of the error
-//! output and the time it took. It logs nothing itself: the caller logs the command's
+//! Its standard output is one of two kinds ([`Profile::stdout_cap`]):
+//!
+//! - **kept** (a JSON answer: `status`, `list`, `launch`): up to a cap, more is
+//!   [`RunError::TooMuchOutput`];
+//! - **lines** (a download, a sign-in, a sign-out, an uninstall): read like the error
+//!   output, a line ending at `\n` or `\r` (legendary's check of the files writes one line
+//!   over itself with `\r`, once per file), scrubbed, passed on and never kept, so any
+//!   amount of it is fine. Its lines are signs of life like the error output's: a check of
+//!   a large game's files prints nothing else for a long time.
+//!
+//! What it returns is the exit code, the kept standard output, the last lines it read
+//! and the time it took. It logs nothing itself: the caller logs the command's
 //! name, the exit code and the time, and nothing else (`docs/spec/legendary.md`).
 
 use std::collections::VecDeque;
@@ -78,9 +88,11 @@ pub trait Child: Send {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ran {
     pub code: i32,
-    /// Standard output (scrubbed unless the command's output is a secret it needs).
+    /// Standard output (scrubbed unless the command's output is a secret it needs); empty
+    /// when it was read as lines.
     pub stdout: String,
-    /// The last [`TAIL_LINES`] lines of the error output, scrubbed.
+    /// The last [`TAIL_LINES`] lines read (of the error output, and of the standard output
+    /// when it is read as lines), scrubbed.
     pub tail: Vec<String>,
     pub elapsed: Duration,
 }
@@ -92,7 +104,7 @@ pub enum RunError {
     Spawn,
     /// It took longer than its profile allows.
     TimedOut,
-    /// It printed nothing for longer than its profile allows.
+    /// It printed nothing (on either output) for longer than its profile allows.
     Stalled,
     /// The caller asked it to stop.
     Stopped,
@@ -112,8 +124,9 @@ impl RunError {
     }
 }
 
-/// Runs `call` under `profile`. Every line of the error output, scrubbed, goes to
-/// `on_line` on the caller's thread as it comes; `stop` is asked about every 50 ms.
+/// Runs `call` under `profile`. Every line of the error output (and of the standard output
+/// when it is read as lines), scrubbed, goes to `on_line` on the caller's thread as it
+/// comes; `stop` is asked about every 50 ms.
 pub fn run(
     spawner: &dyn Spawner,
     call: &Call,
@@ -128,17 +141,26 @@ pub fn run(
         stdout,
         stderr,
     } = spawner.spawn(call).map_err(|_| RunError::Spawn)?;
-    let cap = profile.stdout_cap;
+    let (line_tx, line_rx) = mpsc::sync_channel::<String>(1024);
     let (out_tx, out_rx) = mpsc::channel();
+    let out_lines = line_tx.clone();
+    let cap = profile.stdout_cap;
     let out_thread = thread::Builder::new()
         .name("legendary stdout".into())
         .spawn(move || {
-            let _ = out_tx.send(read_capped(stdout, cap));
+            let kept = match cap {
+                Some(cap) => read_capped(stdout, cap),
+                None => {
+                    read_lines(stdout, &out_lines, Ends::NewLineOrReturn);
+                    (Vec::new(), false)
+                }
+            };
+            drop(out_lines);
+            let _ = out_tx.send(kept);
         });
-    let (line_tx, line_rx) = mpsc::sync_channel::<String>(1024);
     let err_thread = thread::Builder::new()
         .name("legendary stderr".into())
-        .spawn(move || read_lines(stderr, &line_tx));
+        .spawn(move || read_lines(stderr, &line_tx, Ends::NewLine));
     if out_thread.is_err() || err_thread.is_err() {
         child.kill();
         return Err(RunError::Spawn);
@@ -227,9 +249,19 @@ fn read_capped(mut r: Box<dyn Read + Send>, cap: usize) -> (Vec<u8>, bool) {
     }
 }
 
+/// Where a line of an output ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    /// At `\n` (a `\r` before it goes): the error output's log lines.
+    NewLine,
+    /// At `\n` or `\r`, empty lines dropped: the standard output read as lines, where a
+    /// progress line is written again and again over itself with `\r`.
+    NewLineOrReturn,
+}
+
 /// Sends each line of `r` (without its line end, at most [`MAX_LINE_BYTES`], decoded
 /// leniently) until it ends or nobody takes lines any more.
-fn read_lines(r: Box<dyn Read + Send>, lines: &mpsc::SyncSender<String>) {
+fn read_lines(r: Box<dyn Read + Send>, lines: &mpsc::SyncSender<String>, ends: Ends) {
     let mut reader = BufReader::new(r);
     let mut buffer = Vec::new();
     loop {
@@ -248,7 +280,8 @@ fn read_lines(r: Box<dyn Read + Send>, lines: &mpsc::SyncSender<String>) {
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => return,
             };
-            let (part, end) = match piece.iter().position(|b| *b == b'\n') {
+            let at_end = |b: &u8| *b == b'\n' || (ends == Ends::NewLineOrReturn && *b == b'\r');
+            let (part, end) = match piece.iter().position(at_end) {
                 Some(i) => (&piece[..i], Some(i + 1)),
                 None => (piece, None),
             };
@@ -265,6 +298,9 @@ fn read_lines(r: Box<dyn Read + Send>, lines: &mpsc::SyncSender<String>) {
         }
         while buffer.last() == Some(&b'\r') {
             buffer.pop();
+        }
+        if ends == Ends::NewLineOrReturn && buffer.is_empty() && !long {
+            continue;
         }
         if lines
             .send(String::from_utf8_lossy(&buffer).into_owned())
@@ -433,7 +469,7 @@ mod tests {
         let big = "x".repeat(100);
         let spawner = script(&big, &"y".repeat(MAX_LINE_BYTES * 2), 0, Duration::ZERO);
         let small = Profile {
-            stdout_cap: 10,
+            stdout_cap: Some(10),
             ..profile()
         };
         assert_eq!(
@@ -450,6 +486,93 @@ mod tests {
             &|| false,
         );
         assert_eq!(longest, MAX_LINE_BYTES);
+    }
+
+    /// An output that gives `chunk` every `every`, `count` times, then ends.
+    struct Drip {
+        chunk: Vec<u8>,
+        every: Duration,
+        count: usize,
+        /// What is left of the chunk being given.
+        left: Vec<u8>,
+    }
+
+    impl Read for Drip {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.left.is_empty() {
+                if self.count == 0 {
+                    return Ok(0);
+                }
+                thread::sleep(self.every);
+                self.count -= 1;
+                self.left = self.chunk.clone();
+            }
+            let n = self.left.len().min(buf.len());
+            buf[..n].copy_from_slice(&self.left[..n]);
+            self.left.drain(..n);
+            Ok(n)
+        }
+    }
+
+    /// A program silent on its error output whose standard output drips `chunk`.
+    struct DripSpawner {
+        chunk: Vec<u8>,
+        every: Duration,
+        count: usize,
+    }
+
+    impl Spawner for DripSpawner {
+        fn spawn(&self, _call: &Call) -> std::io::Result<Spawned> {
+            let lasts = self.every * u32::try_from(self.count).unwrap_or(u32::MAX);
+            Ok(Spawned {
+                child: Box::new(ScriptChild {
+                    code: 0,
+                    until: Instant::now() + lasts,
+                    killed: Arc::new(AtomicBool::new(false)),
+                }),
+                stdout: Box::new(Drip {
+                    chunk: self.chunk.clone(),
+                    every: self.every,
+                    count: self.count,
+                    left: Vec::new(),
+                }),
+                stderr: Box::new(Cursor::new(Vec::new())),
+            })
+        }
+    }
+
+    /// legendary 0.21.1 checks a game's files (a repair) printing only on its standard
+    /// output, one `\r`-ended line per file: that is a sign of life, and any amount of it
+    /// is fine, since nothing keeps it.
+    #[test]
+    fn a_download_s_standard_output_is_lines_that_keep_it_alive() {
+        let line = "Verification progress: 1/2 (50.0%) [1.0 MiB/s]\t\r";
+        let spawner = DripSpawner {
+            // Far more than any cap, in pieces that come more often than the stall.
+            chunk: line.repeat(2000).into_bytes(),
+            every: Duration::from_millis(20),
+            count: 30,
+        };
+        let download = Profile {
+            stall: Some(Duration::from_millis(200)),
+            ..crate::command::DOWNLOAD
+        };
+        let mut seen = 0usize;
+        let ran = run(
+            &spawner,
+            &call(),
+            &download,
+            false,
+            &mut |l| {
+                assert!(l.starts_with("Verification progress: "), "{l:?}");
+                seen += 1;
+            },
+            &|| false,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(ran.code, 0);
+        assert_eq!(seen, 2000 * 30);
+        assert!(ran.stdout.is_empty());
     }
 
     #[test]

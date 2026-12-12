@@ -745,8 +745,8 @@
             <translation>商店的图片和预告片</translation>
         </message>
         <message id="settings.trailers.download.body">
-            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer. Off: I download nothing from the stores.</source>
-            <translation>我会向商店（Steam、Epic）要封面、图片和预告片，并存在这台电脑上。关闭后，我不会从商店下载任何东西。</translation>
+            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer, and I download Epic games. Off: I download nothing from the stores, and Epic downloads stop.</source>
+            <translation>我会向商店（Steam、Epic）要封面、图片和预告片并存在这台电脑上，也会下载 Epic 游戏。关闭后，我不会从商店下载任何东西，Epic 的下载也会停止。</translation>
         </message>
         <message id="settings.trailers.quality">
             <source>Trailer quality</source>
@@ -2124,6 +2124,10 @@
             <source>Add</source>
             <translation>添加</translation>
         </message>
+        <message id="settings.epic.stop">
+            <source>Stop</source>
+            <translation>停止</translation>
+        </message>
         <message id="settings.epic.sign_out">
             <source>Sign out</source>
             <translation>退出登录</translation>
@@ -2145,8 +2149,12 @@
             <translation>你的 Epic 账户中都没有“%1”。</translation>
         </message>
         <message id="install.error.network_off">
-            <source>Downloads from stores are off in the settings. Turn them on, and I'll go on.</source>
-            <translation>设置中已关闭从商店下载。打开后我就继续。</translation>
+            <source>Downloads from stores are off in the settings (“Pictures and trailers from stores”). Turn them on and try again.</source>
+            <translation>设置中已关闭从商店下载（“商店的图片和预告片”）。打开后再试一次。</translation>
+        </message>
+        <message id="install.error.files_left">
+            <source>Some of the files of “%1” stayed on the disk. Delete them from its folder by hand.</source>
+            <translation>“%1”的部分文件还留在磁盘上。请手动从它的文件夹中删除。</translation>
         </message>
         <message id="settings.epic.installed" numerus="yes">
             <source>%n installed</source>
@@ -2200,6 +2208,10 @@
             <source>I'm downloading or updating a game of this account. Sign out when I'm done.</source>
             <translation>我正在下载或更新这个账户的游戏。等我完成后再退出吧。</translation>
         </message>
+        <message id="epic.error.other_account">
+            <source>That's another Epic account. Sign in with this row's account, or add the other one with Add.</source>
+            <translation>这是另一个 Epic 账户。请用这一行的账户登录，或者用“添加”加入另一个。</translation>
+        </message>
         <message id="epic.ask.title">
             <source>Download legendary?</source>
             <translation>下载 legendary？</translation>
@@ -2249,16 +2261,20 @@
             <translation>正在查看你的账户里有哪些游戏。</translation>
         </message>
         <message id="epic.progress.waiting.body">
-            <source>Epic's sign-in window is open. Sign in there, and it closes by itself.</source>
-            <translation>Epic 的登录窗口已打开。在那里登录后，它会自动关闭。</translation>
+            <source>Epic's sign-in window is open. Sign in there, and I'll take it from here.</source>
+            <translation>Epic 的登录窗口已打开。在那里登录，剩下的交给我。</translation>
+        </message>
+        <message id="epic.progress.waiting.as">
+            <source>Sign in to Epic as “%1”</source>
+            <translation>以“%1”登录 Epic</translation>
         </message>
         <message id="epic.connected.already">
             <source>This account was here already.</source>
             <translation>这个账户之前已经添加过了。</translation>
         </message>
         <message id="epic.connected.later">
-            <source>I'll show its games a bit later.</source>
-            <translation>稍后我会显示它的游戏。</translation>
+            <source>I couldn't count its games this time.</source>
+            <translation>这次我没能数出它的游戏。</translation>
         </message>
         <message id="epic.connected.games" numerus="yes">
             <source>I found %n game(s)</source>

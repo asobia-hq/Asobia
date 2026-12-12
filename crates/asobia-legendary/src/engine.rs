@@ -4,9 +4,17 @@
 //! can(epic game, install)  -> a plain app name, an account signed in, a folder for games
 //! can(epic game, other)    -> the account whose legendary folder lists the game (its owner)
 //! run(install)             -> each signed-in account in turn, oldest first, until one owns it
-//!                             ("not in its list" -> the next; none -> install.not_owned)
+//!                             ("not in its list", a sign-in that no longer works, an account
+//!                             held by a sign-in or a sign-out -> the next; none: signed_out
+//!                             if a sign-in went, else not_owned)
 //! run(update/repair/uninstall) -> the owner account only
-//! progress                 -> Download size x Progress share (else bytes downloaded)
+//! progress                 -> Download size x Progress share (else bytes downloaded); going
+//!                             on from an earlier run ("Skipping ... resume data"), plus the
+//!                             bytes that run did (legendary counts only what is left)
+//! uninstall                -> files it could not delete: install.files_left (legendary
+//!                             forgot the game all the same)
+//! after a run              -> an account that changed (signed out by legendary, a game in or
+//!                             out of its list): Legendary::changed
 //! stop (pause, a game, cancel) -> the process tree ends; what it downloaded stays and the
 //!                             next run goes on from legendary's own resume file
 //! network switch off       -> nothing that goes online starts; a run online ends:
@@ -73,40 +81,45 @@ impl LegendaryEngine {
         })
     }
 
-    /// One run for one account.
+    /// One run for one account. `resume_from`: the bytes an earlier run of the job did.
     fn run_once(
         &self,
         key: &AccountKey,
         app: &AppName,
         command: &Command,
+        resume_from: u64,
         control: &dyn Control,
     ) -> Once {
         let online_needed = command.profile().online;
         let mut tally = Tally::default();
+        let mut resumed = false;
         let mut listing = false;
         let mut prerequisites: Vec<Prerequisite> = Vec::new();
         let mut said: Option<Said> = None;
+        let mut files_left = false;
         let mut done = false;
-        if command.profile().online {
-            control.progress(0, None);
+        if online_needed {
+            control.progress(resume_from, None);
         }
+        let before = self.account_now(key);
         let result = self.core.run(
             Some(key),
             command,
             &mut |text| {
                 let line = output::read(text, listing);
-                listing = match &line {
-                    Line::PrerequisitesFollow => true,
-                    Line::Prerequisite { name, command } => {
-                        prerequisites.push(Prerequisite {
-                            name: name.clone(),
-                            command: command.clone(),
-                        });
-                        true
-                    }
-                    _ => false,
-                };
+                // The components follow their announcement on the standard output, one per
+                // line; a line of the log between them (the other output) changes nothing.
+                match &line {
+                    Line::PrerequisitesFollow => listing = true,
+                    Line::Prerequisite { name, command } => prerequisites.push(Prerequisite {
+                        name: name.clone(),
+                        command: command.clone(),
+                    }),
+                    _ if output::split(text).is_none() => listing = false,
+                    _ => {}
+                }
                 match line {
+                    Line::Failure(Said::FilesLeft) => files_left = true,
                     // The first failure that says what went wrong, else the first at all.
                     Line::Failure(f) => {
                         if matches!(said, None | Some(Said::Other)) {
@@ -114,16 +127,28 @@ impl LegendaryEngine {
                         }
                     }
                     Line::Done => done = true,
+                    Line::Resumed => resumed = true,
                     other => {
                         if tally.take(&other) {
                             let (bytes, total) = tally.bytes();
-                            control.progress(bytes, total);
+                            // Going on from an earlier run, legendary counts only what is
+                            // left (its sizes and share start again from nothing).
+                            let offset = if resumed { resume_from } else { 0 };
+                            control.progress(
+                                bytes.saturating_add(offset),
+                                total.map(|t| t.saturating_add(offset)),
+                            );
                         }
                     }
                 }
             },
             &|| control.stop().is_some() || (online_needed && !(self.online)()),
         );
+        if self.account_now(key) != before {
+            let sign_ins = before.0 != self.core.accounts().signed_in(key);
+            self.core.changed(sign_ins);
+        }
+        let uninstall = matches!(command, Command::Uninstall { .. });
         match result {
             Err(RunFailed::Run(RunError::Stopped)) => {
                 if online_needed && !(self.online)() {
@@ -132,10 +157,18 @@ impl LegendaryEngine {
                     Once::Stopped
                 }
             }
+            Err(RunFailed::Unavailable) => Once::Unavailable,
             Err(RunFailed::Tool(_)) => Once::Failed(Failure::new(kinds::FAILED, false)),
             Err(RunFailed::Run(_)) => Once::Failed(Failure::new(kinds::FAILED, true)),
-            Ok(ran) if ran.code == 0 && (said.is_none() || done) => {
-                if !prerequisites.is_empty() || matches!(command, Command::Uninstall { .. }) {
+            // legendary forgets a game whose files it could not all delete, and ends well.
+            Ok(ran) if uninstall && ran.code == 0 && files_left => {
+                self.core.keep_prerequisites(app, &[]);
+                Once::Failed(Failure::new(kinds::FILES_LEFT, false))
+            }
+            // An uninstall that said what went wrong did not go well, whatever it printed
+            // after (legendary 0.21.1 ends `not installed` with 0).
+            Ok(ran) if ran.code == 0 && (said.is_none() || (done && !uninstall)) => {
+                if !prerequisites.is_empty() || uninstall {
                     self.core.keep_prerequisites(app, &prerequisites);
                 }
                 Once::Finished
@@ -144,12 +177,19 @@ impl LegendaryEngine {
                 Said::NotOwned => Once::NotOwned,
                 Said::NoSpace => Once::Failed(Failure::new(kinds::NO_SPACE, false)),
                 Said::CannotWrite => Once::Failed(Failure::new(kinds::CANNOT_WRITE, false)),
-                Said::SignedOut => Once::Failed(Failure::new(kinds::SIGNED_OUT, false)),
+                Said::SignedOut => Once::SignedOut,
                 Said::Unreachable => Once::Failed(Failure::new(kinds::UNREACHABLE, true)),
                 Said::NotInstalled => Once::Failed(Failure::new(kinds::FAILED, false)),
-                Said::Other => Once::Failed(Failure::new(kinds::FAILED, true)),
+                Said::FilesLeft => Once::Failed(Failure::new(kinds::FILES_LEFT, false)),
+                Said::Aborted | Said::Other => Once::Failed(Failure::new(kinds::FAILED, true)),
             },
         }
+    }
+
+    /// What the window shows of an account: signed in, and the games installed for it.
+    fn account_now(&self, key: &AccountKey) -> (bool, Option<Vec<AppName>>) {
+        let accounts = self.core.accounts();
+        (accounts.signed_in(key), accounts.installed(key))
     }
 }
 
@@ -158,6 +198,10 @@ enum Once {
     Stopped,
     /// This account does not own the game: the next one may.
     NotOwned,
+    /// This account's sign-in does not work (any more): the next one may own the game.
+    SignedOut,
+    /// A sign-in or a sign-out holds this account: the next one may.
+    Unavailable,
     Failed(Failure),
 }
 
@@ -214,17 +258,31 @@ impl InstallEngine for LegendaryEngine {
         if accounts.is_empty() {
             return Err(Failure::new(kinds::SIGNED_OUT, false));
         }
+        // An account that does not own the game, whose sign-in no longer works or that a
+        // sign-in or sign-out holds gives way to the next; any other failure (the disk, the
+        // network) would be the same for every account.
+        let mut signed_out = false;
+        let mut unavailable = false;
         for key in &accounts {
             if command.profile().online && !(self.online)() {
                 return Err(Failure::new(kinds::NETWORK_OFF, true));
             }
-            match self.run_once(key, &app, &command, control) {
+            match self.run_once(key, &app, &command, work.resume_from, control) {
                 Once::Finished => return Ok(RunEnd::Finished),
                 Once::Stopped => return Ok(RunEnd::Stopped),
                 Once::Failed(failure) => return Err(failure),
                 Once::NotOwned => {}
+                Once::SignedOut => signed_out = true,
+                Once::Unavailable => unavailable = true,
             }
         }
-        Err(Failure::new(kinds::NOT_OWNED, false))
+        // The account whose sign-in went may be the one that owns it.
+        if signed_out {
+            Err(Failure::new(kinds::SIGNED_OUT, false))
+        } else if unavailable {
+            Err(Failure::new(kinds::FAILED, true))
+        } else {
+            Err(Failure::new(kinds::NOT_OWNED, false))
+        }
     }
 }

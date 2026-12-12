@@ -745,8 +745,8 @@
             <translation>ストアの画像とトレーラー</translation>
         </message>
         <message id="settings.trailers.download.body">
-            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer. Off: I download nothing from the stores.</source>
-            <translation>ストア（Steam、Epic）からカバー画像や画像、トレーラーをもらって、このパソコンに保存します。オフにすると、ストアからは何もダウンロードしません。</translation>
+            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer, and I download Epic games. Off: I download nothing from the stores, and Epic downloads stop.</source>
+            <translation>ストア（Steam、Epic）からカバー画像や画像、トレーラーをもらってこのパソコンに保存し、Epic のゲームもダウンロードします。オフにすると、ストアからは何もダウンロードせず、Epic のダウンロードも止まります。</translation>
         </message>
         <message id="settings.trailers.quality">
             <source>Trailer quality</source>
@@ -2124,6 +2124,10 @@
             <source>Add</source>
             <translation>追加</translation>
         </message>
+        <message id="settings.epic.stop">
+            <source>Stop</source>
+            <translation>中止</translation>
+        </message>
         <message id="settings.epic.sign_out">
             <source>Sign out</source>
             <translation>サインアウト</translation>
@@ -2145,8 +2149,12 @@
             <translation>どの Epic アカウントにも「%1」はありません。</translation>
         </message>
         <message id="install.error.network_off">
-            <source>Downloads from stores are off in the settings. Turn them on, and I'll go on.</source>
-            <translation>設定でストアからのダウンロードがオフになっています。オンにすれば続けます。</translation>
+            <source>Downloads from stores are off in the settings (“Pictures and trailers from stores”). Turn them on and try again.</source>
+            <translation>設定でストアからのダウンロードがオフになっています（「ストアの画像とトレーラー」）。オンにして、もう一度試してください。</translation>
+        </message>
+        <message id="install.error.files_left">
+            <source>Some of the files of “%1” stayed on the disk. Delete them from its folder by hand.</source>
+            <translation>「%1」のファイルの一部がディスクに残りました。フォルダーから手動で削除してください。</translation>
         </message>
         <message id="settings.epic.installed" numerus="yes">
             <source>%n installed</source>
@@ -2200,6 +2208,10 @@
             <source>I'm downloading or updating a game of this account. Sign out when I'm done.</source>
             <translation>このアカウントのゲームをダウンロードまたは更新しています。終わってからサインアウトしてください。</translation>
         </message>
+        <message id="epic.error.other_account">
+            <source>That's another Epic account. Sign in with this row's account, or add the other one with Add.</source>
+            <translation>別の Epic アカウントです。この行のアカウントでサインインするか、もう一方は「追加」で追加してください。</translation>
+        </message>
         <message id="epic.ask.title">
             <source>Download legendary?</source>
             <translation>legendary をダウンロードしますか？</translation>
@@ -2249,16 +2261,20 @@
             <translation>アカウントにどのゲームがあるか確認しています。</translation>
         </message>
         <message id="epic.progress.waiting.body">
-            <source>Epic's sign-in window is open. Sign in there, and it closes by itself.</source>
-            <translation>Epic のサインイン画面が開いています。そこでサインインすれば、自動で閉じます。</translation>
+            <source>Epic's sign-in window is open. Sign in there, and I'll take it from here.</source>
+            <translation>Epic のサインイン画面が開いています。そこでサインインしてください。あとは私が続けます。</translation>
+        </message>
+        <message id="epic.progress.waiting.as">
+            <source>Sign in to Epic as “%1”</source>
+            <translation>「%1」で Epic にサインイン</translation>
         </message>
         <message id="epic.connected.already">
             <source>This account was here already.</source>
             <translation>このアカウントはすでに追加されています。</translation>
         </message>
         <message id="epic.connected.later">
-            <source>I'll show its games a bit later.</source>
-            <translation>ゲームは少し後で表示します。</translation>
+            <source>I couldn't count its games this time.</source>
+            <translation>今回はゲームの数を数えられませんでした。</translation>
         </message>
         <message id="epic.connected.games" numerus="yes">
             <source>I found %n game(s)</source>

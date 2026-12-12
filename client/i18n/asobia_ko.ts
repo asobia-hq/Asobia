@@ -745,8 +745,8 @@
             <translation>스토어의 이미지와 트레일러</translation>
         </message>
         <message id="settings.trailers.download.body">
-            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer. Off: I download nothing from the stores.</source>
-            <translation>스토어(Steam, Epic)에서 커버, 이미지, 트레일러를 받아서 이 컴퓨터에 보관해요. 끄면 스토어에서 아무것도 내려받지 않아요.</translation>
+            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer, and I download Epic games. Off: I download nothing from the stores, and Epic downloads stop.</source>
+            <translation>스토어(Steam, Epic)에서 커버, 이미지, 트레일러를 받아서 이 컴퓨터에 보관하고, Epic 게임도 내려받아요. 끄면 스토어에서 아무것도 내려받지 않고, Epic 다운로드도 멈춰요.</translation>
         </message>
         <message id="settings.trailers.quality">
             <source>Trailer quality</source>
@@ -2124,6 +2124,10 @@
             <source>Add</source>
             <translation>추가</translation>
         </message>
+        <message id="settings.epic.stop">
+            <source>Stop</source>
+            <translation>중지</translation>
+        </message>
         <message id="settings.epic.sign_out">
             <source>Sign out</source>
             <translation>로그아웃</translation>
@@ -2145,8 +2149,12 @@
             <translation>어떤 Epic 계정에도 “%1”이(가) 없어요.</translation>
         </message>
         <message id="install.error.network_off">
-            <source>Downloads from stores are off in the settings. Turn them on, and I'll go on.</source>
-            <translation>설정에서 스토어 다운로드가 꺼져 있어요. 켜면 계속할게요.</translation>
+            <source>Downloads from stores are off in the settings (“Pictures and trailers from stores”). Turn them on and try again.</source>
+            <translation>설정에서 스토어 다운로드가 꺼져 있어요(“스토어의 이미지와 트레일러”). 켜고 다시 해 보세요.</translation>
+        </message>
+        <message id="install.error.files_left">
+            <source>Some of the files of “%1” stayed on the disk. Delete them from its folder by hand.</source>
+            <translation>“%1”의 파일 일부가 디스크에 남았어요. 폴더에서 직접 지워 주세요.</translation>
         </message>
         <message id="settings.epic.installed" numerus="yes">
             <source>%n installed</source>
@@ -2200,6 +2208,10 @@
             <source>I'm downloading or updating a game of this account. Sign out when I'm done.</source>
             <translation>이 계정의 게임을 다운로드하거나 업데이트하고 있어요. 끝나면 로그아웃해 주세요.</translation>
         </message>
+        <message id="epic.error.other_account">
+            <source>That's another Epic account. Sign in with this row's account, or add the other one with Add.</source>
+            <translation>다른 Epic 계정이에요. 이 줄의 계정으로 로그인하거나, 다른 계정은 “추가”로 넣어 주세요.</translation>
+        </message>
         <message id="epic.ask.title">
             <source>Download legendary?</source>
             <translation>legendary를 다운로드할까요?</translation>
@@ -2249,16 +2261,20 @@
             <translation>계정에 어떤 게임이 있는지 확인하고 있어요.</translation>
         </message>
         <message id="epic.progress.waiting.body">
-            <source>Epic's sign-in window is open. Sign in there, and it closes by itself.</source>
-            <translation>Epic 로그인 창이 열려 있어요. 거기서 로그인하면 저절로 닫혀요.</translation>
+            <source>Epic's sign-in window is open. Sign in there, and I'll take it from here.</source>
+            <translation>Epic 로그인 창이 열려 있어요. 거기서 로그인하면 나머지는 제가 할게요.</translation>
+        </message>
+        <message id="epic.progress.waiting.as">
+            <source>Sign in to Epic as “%1”</source>
+            <translation>“%1”(으)로 Epic에 로그인</translation>
         </message>
         <message id="epic.connected.already">
             <source>This account was here already.</source>
             <translation>이 계정은 이미 추가되어 있어요.</translation>
         </message>
         <message id="epic.connected.later">
-            <source>I'll show its games a bit later.</source>
-            <translation>게임은 조금 뒤에 보여 줄게요.</translation>
+            <source>I couldn't count its games this time.</source>
+            <translation>이번에는 게임 수를 세지 못했어요.</translation>
         </message>
         <message id="epic.connected.games" numerus="yes">
             <source>I found %n game(s)</source>

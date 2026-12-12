@@ -10,7 +10,7 @@
 //!   <key>/               legendary's own folder for this account
 //!     config.ini         written by Asobia: no update checks, no update notice
 //!     user.json          legendary's tokens: never read by Asobia, only looked for and
-//!                        deleted on sign-out
+//!                        deleted on sign-out, moved whole to a row that is there already
 //!     installed.json     the games legendary installed for this account (read: names)
 //! ```
 //!
@@ -28,7 +28,7 @@ use crate::ids::{AccountKey, AppName};
 use crate::output::installed_apps;
 
 /// The file of legendary's tokens. Asobia never opens it: it only asks whether it is
-/// there (signed in) and deletes it on sign-out.
+/// there (signed in), deletes it on sign-out and moves it whole to another account's folder.
 pub const CREDENTIALS_FILE: &str = "user.json";
 
 /// legendary's list of installed games in an account's folder.
@@ -157,18 +157,22 @@ impl Accounts {
             .collect()
     }
 
-    /// The games legendary installed for the account.
-    pub fn installed(&self, key: &AccountKey) -> Vec<AppName> {
+    /// The games legendary installed for the account: none when it has no list yet,
+    /// `None` when its list is there but cannot be read (too large, cut short by a crash
+    /// of legendary, which writes it in place): that is not "no games".
+    pub fn installed(&self, key: &AccountKey) -> Option<Vec<AppName>> {
         let path = self.folder(key).join(INSTALLED_FILE);
-        let small =
-            std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= MAX_INSTALLED_BYTES);
-        if !small {
-            return Vec::new();
+        let meta = match std::fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+            Err(_) => return None,
+        };
+        if !meta.is_file() || meta.len() > MAX_INSTALLED_BYTES {
+            return None;
         }
         std::fs::read_to_string(&path)
             .ok()
             .and_then(|text| installed_apps(&text))
-            .unwrap_or_default()
     }
 
     /// The account that installed `app`: the first whose legendary folder lists it.
@@ -176,7 +180,7 @@ impl Accounts {
         self.list()
             .into_iter()
             .map(|a| a.key)
-            .find(|k| self.installed(k).contains(app))
+            .find(|k| self.installed(k).is_some_and(|games| games.contains(app)))
     }
 
     /// Makes the account's folder and its `config.ini` (written again every time).
@@ -214,15 +218,21 @@ impl Accounts {
         }
     }
 
-    /// Drops the account from the list and deletes its folder (tokens, legendary's caches,
-    /// its list of installed games: never a game's own files, which are elsewhere).
+    /// Moves a sign-in (the token file, never opened) from one account's folder to
+    /// another's: a new sign-in of an account that is in the list already, signed out.
+    pub fn move_credentials(&self, from: &AccountKey, to: &AccountKey) -> std::io::Result<()> {
+        let (source, target) = (self.folder(from), self.folder(to));
+        std::fs::rename(source.join(CREDENTIALS_FILE), target.join(CREDENTIALS_FILE))
+    }
+
+    /// Deletes the account's folder (tokens, legendary's caches, its list of installed
+    /// games: never a game's own files, which are elsewhere), then drops it from the list.
+    /// A folder that cannot go keeps the account in the list.
     pub fn remove(&self, key: &AccountKey) -> std::io::Result<()> {
-        {
-            let mut list = self.lock();
-            list.retain(|a| &a.key != key);
-            self.save(&list)?;
-        }
-        self.remove_folder(key)
+        self.remove_folder(key)?;
+        let mut list = self.lock();
+        list.retain(|a| &a.key != key);
+        self.save(&list)
     }
 
     /// Deletes the account's folder only (a sign-in that did not finish).
@@ -337,7 +347,11 @@ mod tests {
         .unwrap_or_else(|e| panic!("{e}"));
         let sugar = AppName::new("Sugar").unwrap_or_else(|| panic!("plain"));
         assert_eq!(accounts.owner_of(&sugar), Some(key(2)));
-        assert_eq!(accounts.installed(&key(1)), Vec::<AppName>::new());
+        assert_eq!(accounts.installed(&key(1)), Some(Vec::<AppName>::new()));
+        // A list cut short (legendary writes it in place) is not "no games".
+        std::fs::write(accounts.folder(&key(1)).join(INSTALLED_FILE), br#"{"Kingl"#)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(accounts.installed(&key(1)), None);
         accounts.remove(&key(2)).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(accounts.owner_of(&sugar), None);
         assert!(!accounts.folder(&key(2)).exists());

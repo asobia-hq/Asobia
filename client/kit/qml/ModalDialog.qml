@@ -10,8 +10,8 @@ import QtQuick.Effects
 //
 // The same contract as ModalSheet, so an owner swaps one for the other: the owner gives the
 // title, the body (the default property: a column that scrolls when it is taller than the
-// room) and `footer` (the actions, always in view). Esc or a click on the scrim emit
-// `dismissed`; the owner then sets `open` to false. While open, Tab and Shift+Tab move only
+// room) and `footer` (the actions, always in view). Esc or a click on the scrim (unless
+// `scrimDismisses` is off) emit `dismissed`; the owner then sets `open` to false. While open, Tab and Shift+Tab move only
 // between the dialog's controls (the window's own Tab shortcut asks `nextFocus`), the first
 // control takes the focus, and on closing the focus goes back to `returnFocus` (or to what
 // had it when the dialog opened).
@@ -24,6 +24,10 @@ FocusScope {
     // own actions close it).
     property string closeTip: ""
     property Item returnFocus: null
+    // Whether a click on the scrim dismisses it (Esc always does). Off while the user works
+    // in another window the dialog waits for: a click that only brings this window forward
+    // lands on the scrim.
+    property bool scrimDismisses: true
     property real maxWidth: 560
     property real minWidth: 280
     // Room kept free around the dialog in a small window.
@@ -177,7 +181,10 @@ FocusScope {
     TapHandler {
         acceptedButtons: Qt.AllButtons
         gesturePolicy: TapHandler.WithinBounds
-        onTapped: dialog.dismissed()
+        onTapped: {
+            if (dialog.scrimDismisses)
+                dialog.dismissed()
+        }
     }
     MouseArea {
         anchors.fill: parent

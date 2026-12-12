@@ -751,8 +751,8 @@
             <translation>Imagens e trailers das lojas</translation>
         </message>
         <message id="settings.trailers.download.body">
-            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer. Off: I download nothing from the stores.</source>
-            <translation>Peço às lojas (Steam, Epic) as capas, as imagens e os trailers e guardo tudo neste computador. Desligado: não baixo nada das lojas.</translation>
+            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer, and I download Epic games. Off: I download nothing from the stores, and Epic downloads stop.</source>
+            <translation>Peço às lojas (Steam, Epic) as capas, as imagens e os trailers e guardo tudo neste computador, e baixo os jogos da Epic. Desligado: não baixo nada das lojas, e os downloads da Epic param.</translation>
         </message>
         <message id="settings.trailers.quality">
             <source>Trailer quality</source>
@@ -2142,6 +2142,10 @@
             <source>Add</source>
             <translation>Adicionar</translation>
         </message>
+        <message id="settings.epic.stop">
+            <source>Stop</source>
+            <translation>Parar</translation>
+        </message>
         <message id="settings.epic.sign_out">
             <source>Sign out</source>
             <translation>Sair</translation>
@@ -2163,8 +2167,12 @@
             <translation>Nenhuma das suas contas da Epic tem “%1”.</translation>
         </message>
         <message id="install.error.network_off">
-            <source>Downloads from stores are off in the settings. Turn them on, and I'll go on.</source>
-            <translation>Os downloads das lojas estão desligados nas configurações. Ligue-os, e eu continuo.</translation>
+            <source>Downloads from stores are off in the settings (“Pictures and trailers from stores”). Turn them on and try again.</source>
+            <translation>Os downloads das lojas estão desligados nas configurações (“Imagens e trailers das lojas”). Ligue-os e tente de novo.</translation>
+        </message>
+        <message id="install.error.files_left">
+            <source>Some of the files of “%1” stayed on the disk. Delete them from its folder by hand.</source>
+            <translation>Alguns arquivos de “%1” ficaram no disco. Apague-os à mão na pasta dele.</translation>
         </message>
         <message id="settings.epic.installed" numerus="yes">
             <source>%n installed</source>
@@ -2220,6 +2228,10 @@
             <source>I'm downloading or updating a game of this account. Sign out when I'm done.</source>
             <translation>Estou baixando ou atualizando um jogo desta conta. Saia quando eu terminar.</translation>
         </message>
+        <message id="epic.error.other_account">
+            <source>That's another Epic account. Sign in with this row's account, or add the other one with Add.</source>
+            <translation>Essa é outra conta da Epic. Entre com a conta desta linha ou adicione a outra em “Adicionar”.</translation>
+        </message>
         <message id="epic.ask.title">
             <source>Download legendary?</source>
             <translation>Baixar o legendary?</translation>
@@ -2269,16 +2281,20 @@
             <translation>Estou vendo quais jogos sua conta tem.</translation>
         </message>
         <message id="epic.progress.waiting.body">
-            <source>Epic's sign-in window is open. Sign in there, and it closes by itself.</source>
-            <translation>A janela de login da Epic está aberta. Entre por lá, e ela fecha sozinha.</translation>
+            <source>Epic's sign-in window is open. Sign in there, and I'll take it from here.</source>
+            <translation>A janela de login da Epic está aberta. Entre por lá, e eu cuido do resto.</translation>
+        </message>
+        <message id="epic.progress.waiting.as">
+            <source>Sign in to Epic as “%1”</source>
+            <translation>Entre na Epic como “%1”</translation>
         </message>
         <message id="epic.connected.already">
             <source>This account was here already.</source>
             <translation>Esta conta já estava aqui.</translation>
         </message>
         <message id="epic.connected.later">
-            <source>I'll show its games a bit later.</source>
-            <translation>Vou mostrar os jogos daqui a pouco.</translation>
+            <source>I couldn't count its games this time.</source>
+            <translation>Desta vez não consegui contar os jogos.</translation>
         </message>
         <message id="epic.connected.games" numerus="yes">
             <source>I found %n game(s)</source>

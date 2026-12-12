@@ -350,10 +350,12 @@ fn a_signed_in_account_gives_epic_games_their_download_through_legendary() {
     let ended = job_end(&events);
     assert_eq!((ended.job, ended.state), (job, InstallPhase::Done));
     assert_eq!(ended.done_bytes, 64 * 1024 * 1024);
-    assert_eq!(
-        listed(&client, &s.game).installed_by.as_deref(),
-        Some("legendary")
-    );
+    let game = listed(&client, &s.game);
+    assert_eq!(game.installed_by.as_deref(), Some("legendary"));
+    // legendary's own list says so, not Epic's launcher's: installed all the same, so
+    // the window offers "Check files" and "Delete from disk", not a second Download.
+    assert!(game.installed);
+    assert_eq!(game.install_block, None);
     assert_eq!(accounts(&client).accounts[0].installed, 1);
 
     // Signing out keeps the account while legendary installed a game through it.
@@ -462,6 +464,76 @@ fn the_network_switch_and_a_sign_in_on_its_way_refuse_another() {
         error_kind(client.call::<EpicSignIn>(&EpicSignInParams::default())),
         "epic.network_off"
     );
+    client.close();
+    stop(daemon);
+}
+
+/// The network switch turned off while legendary's sign-in window is open: the sign-in
+/// ends (`epic.network_off`), it does not wait for its ten minutes.
+#[test]
+fn the_network_switch_turned_off_ends_a_sign_in() {
+    let s = setup("switch");
+    s.spawner.steer_all(&["auth=hang"]);
+    let daemon = start(&s, tool_there(&s));
+    let (client, events) = connect(&s);
+    client
+        .call::<EpicSignIn>(&EpicSignInParams::default())
+        .unwrap();
+    thread::sleep(Duration::from_millis(200));
+    client
+        .call::<SettingsSet>(&SettingsSetParams {
+            key: "trailers.download".into(),
+            value: serde_json::json!(false),
+        })
+        .unwrap();
+    let end = sign_in_end(&events);
+    let failed = end.sign_in.unwrap();
+    assert_eq!(failed.state, EpicSignInPhase::Failed);
+    assert_eq!(failed.error.unwrap().kind, "epic.network_off");
+    assert!(end.accounts.is_empty());
+    client.close();
+    stop(daemon);
+}
+
+/// An install finds the account's sign-in expired (legendary deletes it, as 0.21.1 does):
+/// the window hears the account is signed out, and Epic games say "sign in" again instead
+/// of offering a Download that fails the same way.
+#[test]
+fn an_install_that_finds_the_sign_in_gone_tells_the_window() {
+    let s = setup("expired");
+    let daemon = start(&s, tool_there(&s));
+    let (client, events) = connect(&s);
+    client
+        .call::<EpicSignIn>(&EpicSignInParams::default())
+        .unwrap();
+    let key = sign_in_end(&events).sign_in.unwrap().account.unwrap();
+    write(
+        &s.data.join("epic").join(&key).join("fake-scenario"),
+        "install=expired",
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while listed(&client, &s.game).install_block.is_some() {
+        assert!(Instant::now() < deadline, "Download never came");
+        thread::sleep(Duration::from_millis(50));
+    }
+    client
+        .call::<GameInstall>(&GameRef {
+            game: GameId(s.game.clone()),
+        })
+        .unwrap();
+    let ended = job_end(&events);
+    assert_eq!(ended.state, InstallPhase::Failed);
+    assert_eq!(ended.error.unwrap().kind, "install.signed_out");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let signed_out = !accounts(&client).accounts[0].signed_in;
+        let block = listed(&client, &s.game).install_block;
+        if signed_out && block == Some(InstallBlock::SignIn) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{signed_out} {block:?}");
+        thread::sleep(Duration::from_millis(50));
+    }
     client.close();
     stop(daemon);
 }

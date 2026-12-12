@@ -200,6 +200,8 @@ Item {
                     const evil = entries().find(e => e.kind === "epic_account")
                     smoke.check("epic: a hostile account name is cut down and shows no control character",
                                 evil !== undefined && evil.title.length <= 64 && !/[\u0000-\u001f]/.test(evil.title))
+                    smoke.check("epic: a hostile account name turns no text around",
+                                evil !== undefined && !/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(evil.title))
                 }
                 if (add)
                     reveal(add.epicButton)
@@ -299,12 +301,69 @@ Item {
                 const d = shell.epicAccounts
                 smoke.check("epic: with legendary here, Add asks nothing and waits for the sign-in",
                             d.open && d.mode === "progress" && d.phase === "waiting" && d.secondButton.visible)
+                // A click beside the dialog, as one that only brings the window forward from
+                // Epic's own window: it lands on the scrim.
+                click(shell.contentItem, 6, 6)
+            },
+            150,
+            () => {
+                const d = shell.epicAccounts
+                smoke.check("epic: a click beside the dialog while Epic's window is open leaves the sign-in on ("
+                            + d.phase + ")",
+                            d.open && d.mode === "progress" && d.phase === "waiting")
                 click(d.secondButton)
             },
             () => waitUntil(() => !shell.epicAccounts.open && shell.epicAccounts.phase === "cancelled", 4000),
             () => {
                 smoke.check("epic: Cancel ends the sign-in and adds no account",
                             !shell.epicAccounts.open && shell.epicAccounts.phase === "cancelled"
+                            && entries().filter(e => e.kind === "epic_account").length === s.epicBefore)
+                const add = entryOfKind("epic_add")
+                if (add)
+                    reveal(add.epicButton)
+            },
+            100,
+            () => {
+                const add = entryOfKind("epic_add")
+                if (add)
+                    click(add.epicButton)
+            },
+            () => waitUntil(() => shell.epicAccounts.open && shell.epicAccounts.phase === "waiting", 4000),
+            // The keyboard's way out: Esc, once the dialog took the focus.
+            300,
+            () => backend.smokeKey(Qt.Key_Escape, 0),
+            () => waitUntil(() => !shell.epicAccounts.open && shell.epicAccounts.phase === "cancelled", 4000),
+            () => {
+                smoke.check("epic: Esc ends the sign-in too, the page stays",
+                            !shell.epicAccounts.open && shell.epicAccounts.phase === "cancelled"
+                            && shell.settingsOpen)
+                const add = entryOfKind("epic_add")
+                if (add)
+                    reveal(add.epicButton)
+            },
+            100,
+            () => {
+                const add = entryOfKind("epic_add")
+                if (add)
+                    click(add.epicButton)
+            },
+            () => waitUntil(() => shell.epicAccounts.open && shell.epicAccounts.phase === "waiting", 4000),
+            () => {
+                // The window came back while the sign-in ran: its dialog is gone.
+                shell.epicAccounts.open = false
+            },
+            150,
+            () => {
+                const add = entryOfKind("epic_add")
+                smoke.check("epic: a sign-in without its dialog gets Stop on the Add row",
+                            add !== null && add.epicButton.stops && add.epicButton.enabled)
+                if (add)
+                    click(add.epicButton)
+            },
+            () => waitUntil(() => shell.epicAccounts.phase === "cancelled", 4000),
+            () => {
+                smoke.check("epic: Stop ends it and adds no account",
+                            shell.epicAccounts.phase === "cancelled"
                             && entries().filter(e => e.kind === "epic_account").length === s.epicBefore)
                 page.view.contentY = 0
             },

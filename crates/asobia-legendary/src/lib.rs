@@ -14,7 +14,7 @@
 //!             Legendary::sign_in -> auth (legendary's own window) -> status -> list
 //!   sign-out: Legendary::sign_out -> auth --delete, the token file deleted
 //!   engine:   LegendaryEngine (asobia_install::InstallEngine) -> install / update / repair /
-//!             uninstall, progress from the error output (output::read, output::Tally)
+//!             uninstall, progress from what it prints (output::read, output::Tally)
 //! every run:  Command (the closed table) -> Call (checked program, environment, limits)
 //!             -> runner::run (lines scrubbed, stop, time-outs) -> the log: name, code, time
 //! ```

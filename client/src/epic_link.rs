@@ -76,6 +76,13 @@ pub fn sign_out(link: &Link, account: &str) -> Result<(), LinkError> {
         .map_err(LinkError::Call)
 }
 
+/// Whether a reading of `epic.accounts` asked when `asked` events had been applied may
+/// still be shown now that `applied` have: only when no event came in between (an event
+/// carries the whole state, as new as the reading or newer).
+pub fn reading_is_current(asked: u64, applied: u64) -> bool {
+    asked == applied
+}
+
 /// The state in one event: `epic.changed`.
 pub fn news(event: &Notification) -> Option<EpicState> {
     event
@@ -173,14 +180,24 @@ pub fn to_json(state: &EpicState) -> String {
     .to_string()
 }
 
-/// A name as the window shows it: no control characters, at most [`MAX_NAME_CHARS`].
+/// A name as the window shows it: no control characters and no marks that turn the
+/// direction of the text (a name holding one would turn the words around it in "Sign out
+/// of “%1”?"), at most [`MAX_NAME_CHARS`].
 fn clean_name(name: &str) -> String {
     name.chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !c.is_control() && !turns_direction(*c))
         .take(MAX_NAME_CHARS)
         .collect::<String>()
         .trim()
         .to_owned()
+}
+
+/// U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069.
+fn turns_direction(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 #[cfg(test)]
@@ -255,5 +272,22 @@ mod tests {
             Some(64)
         );
         assert_eq!(value["accounts"].as_array().map(Vec::len), Some(1));
+    }
+
+    /// A mark that turns the direction of the text (the hostile fake daemon's name holds
+    /// U+202E) never reaches the window.
+    #[test]
+    fn a_name_turns_no_text_around() {
+        let mut turned = state();
+        turned.accounts[0].name = Some("Evil\u{202e}reyalP\u{2066}x".into());
+        let value: serde_json::Value = serde_json::from_str(&to_json(&turned)).unwrap_or_default();
+        assert_eq!(value["accounts"][0]["name"], "EvilreyalPx");
+    }
+
+    /// A reading of the state asked before an event is older than the event: dropped.
+    #[test]
+    fn a_reading_older_than_an_event_is_dropped() {
+        assert!(reading_is_current(3, 3));
+        assert!(!reading_is_current(3, 4));
     }
 }

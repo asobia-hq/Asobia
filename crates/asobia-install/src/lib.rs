@@ -57,4 +57,7 @@ pub mod kinds {
     pub const NOT_OWNED: &str = "install.not_owned";
     /// The network switch is off (retryable: once it is on again).
     pub const NETWORK_OFF: &str = "install.network_off";
+    /// An uninstall could not delete all of the game's files; what stays is to be deleted
+    /// by hand (the engine forgot the game all the same).
+    pub const FILES_LEFT: &str = "install.files_left";
 }

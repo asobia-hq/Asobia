@@ -62,23 +62,83 @@ fn value_end(text: &str, from: usize) -> usize {
         .map_or(text.len(), |(i, _)| from + i)
 }
 
-fn hide_args(line: &str) -> String {
-    let mut out = line.to_owned();
-    for arg in SECRET_ARGS {
-        let mut from = 0;
+/// The next place, at `from` or after, where one of a few words stands in a line (already
+/// lowercased). Each word's next place is kept and looked for again only once the search
+/// passed it, so a whole line costs one pass per word however many matches it holds (a
+/// `list --json` answer is one line of several megabytes). `from` only grows.
+struct Finder<'a> {
+    lower: &'a str,
+    words: &'a [&'a str],
+    /// Only whole words (not inside a longer name).
+    whole: bool,
+    /// Per word: where it stands next, `None` once nowhere any more.
+    next: Vec<Option<usize>>,
+}
+
+impl<'a> Finder<'a> {
+    fn new(lower: &'a str, words: &'a [&'a str], whole: bool) -> Self {
+        let mut finder = Self {
+            lower,
+            words,
+            whole,
+            next: Vec::new(),
+        };
+        finder.next = words.iter().map(|w| finder.find(w, 0)).collect();
+        finder
+    }
+
+    fn find(&self, word: &str, mut from: usize) -> Option<usize> {
+        let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
         loop {
-            let lower = out.to_ascii_lowercase();
-            let Some(at) = lower[from..].find(arg).map(|i| from + i) else {
-                break;
-            };
-            let start = at + arg.len();
-            let end = value_end(&out, start);
-            if end > start {
-                out.replace_range(start..end, HIDDEN);
+            let at = from + self.lower.get(from..)?.find(word)?;
+            let end = at + word.len();
+            let alone = !self.whole
+                || (self.lower[..at]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !is_name(c))
+                    && self.lower[end..].chars().next().is_none_or(|c| !is_name(c)));
+            if alone {
+                return Some(at);
             }
-            from = start + HIDDEN.len().min(out.len() - start);
+            from = end;
         }
     }
+
+    /// The first word at `from` or after: where it starts and how long it is.
+    fn next(&mut self, from: usize) -> Option<(usize, usize)> {
+        for i in 0..self.words.len() {
+            if self.next[i].is_some_and(|at| at < from) {
+                self.next[i] = self.find(self.words[i], from);
+            }
+        }
+        self.next
+            .iter()
+            .zip(self.words)
+            .filter_map(|(at, w)| at.map(|at| (at, w.len())))
+            .min()
+    }
+}
+
+fn hide_args(line: &str) -> String {
+    let lower = line.to_ascii_lowercase();
+    let mut finder = Finder::new(&lower, SECRET_ARGS, false);
+    let mut out = String::with_capacity(line.len());
+    let mut copied = 0;
+    let mut from = 0;
+    while let Some((at, len)) = finder.next(from) {
+        let start = at + len;
+        let end = value_end(line, start);
+        if end > start {
+            out.push_str(&line[copied..start]);
+            out.push_str(HIDDEN);
+            copied = end;
+        }
+        // Never into the middle of a character: `start` is right after an ASCII word, and
+        // `end` at a character's start.
+        from = end.max(start);
+    }
+    out.push_str(&line[copied..]);
     out
 }
 
@@ -122,44 +182,28 @@ fn hide_jwts(line: &str) -> String {
     out
 }
 
-/// `key` (as a whole word, without case) followed by `"`, `:` or `=`, then its value.
+/// `key` (as a whole word, without case) followed by `"`, `:` or `=`, then its value. In
+/// JSON (the key in quotes) a value that is not a string (a number, `null`, an object, a
+/// list) becomes the string `"[hidden]"`, so the JSON stays JSON.
 fn hide_keys(line: &str) -> String {
-    let mut out = line.to_owned();
+    let lower = line.to_ascii_lowercase();
+    let mut finder = Finder::new(&lower, SECRET_KEYS, true);
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut copied = 0;
     let mut from = 0;
-    while from < out.len() {
-        let lower = out.to_ascii_lowercase();
-        let found = SECRET_KEYS
-            .iter()
-            .filter_map(|key| {
-                let mut search = from;
-                while let Some(i) = lower[search..].find(key).map(|i| search + i) {
-                    let before = lower[..i].chars().next_back();
-                    let after = lower[i + key.len()..].chars().next();
-                    let word_start =
-                        before.is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
-                    let word_end = after.is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
-                    if word_start && word_end {
-                        return Some((i, key.len()));
-                    }
-                    search = i + key.len();
-                }
-                None
-            })
-            .min();
-        let Some((at, len)) = found else {
-            break;
-        };
-        // After the key: an optional closing quote, spaces, `:` or `=`, spaces, an optional
-        // opening quote, then the value.
-        let bytes = out.as_bytes();
+    while let Some((at, len)) = finder.next(from) {
+        // After the key: an optional closing quote, spaces, `:` or `=`, spaces, then the
+        // value.
         let mut i = at + len;
-        if bytes.get(i) == Some(&b'"') || bytes.get(i) == Some(&b'\'') {
+        let in_quotes = matches!(bytes.get(i), Some(b'"' | b'\''));
+        if in_quotes {
             i += 1;
         }
         while bytes.get(i) == Some(&b' ') {
             i += 1;
         }
-        if !matches!(bytes.get(i), Some(b':') | Some(b'=')) {
+        if !matches!(bytes.get(i), Some(b':' | b'=')) {
             from = at + len;
             continue;
         }
@@ -167,27 +211,62 @@ fn hide_keys(line: &str) -> String {
         while bytes.get(i) == Some(&b' ') {
             i += 1;
         }
-        let quoted = matches!(bytes.get(i), Some(b'"') | Some(b'\''));
-        if quoted {
-            i += 1;
-        }
-        let end = if quoted {
-            let quote = bytes.get(i - 1).copied().unwrap_or(b'"');
-            out[i..]
-                .bytes()
-                .position(|b| b == quote)
-                .map_or(out.len(), |p| i + p)
-        } else {
-            value_end(&out, i)
+        let (start, end, with) = match bytes.get(i) {
+            Some(&quote @ (b'"' | b'\'')) => {
+                let start = i + 1;
+                let end = bytes
+                    .get(start..)
+                    .and_then(|rest| rest.iter().position(|b| *b == quote))
+                    .map_or(line.len(), |p| start + p);
+                (start, end, HIDDEN)
+            }
+            Some(b'{' | b'[') if in_quotes => (i, json_value_end(bytes, i), QUOTED_HIDDEN),
+            _ if in_quotes => (i, value_end(line, i), QUOTED_HIDDEN),
+            _ => (i, value_end(line, i), HIDDEN),
         };
-        if end > i && &out[i..end] != HIDDEN {
-            out.replace_range(i..end, HIDDEN);
-            from = i + HIDDEN.len();
-        } else {
-            from = end.max(at + len);
+        if end > start {
+            out.push_str(&line[copied..start]);
+            out.push_str(with);
+            copied = end;
+        }
+        from = end.max(at + len);
+    }
+    out.push_str(&line[copied..]);
+    out
+}
+
+/// What a hidden JSON value that was not a string becomes.
+const QUOTED_HIDDEN: &str = "\"[hidden]\"";
+
+/// The end (byte index, after its closing bracket) of the JSON object or list that starts
+/// at `from`, strings and their escapes skipped; the line's end when it does not close.
+fn json_value_end(bytes: &[u8], from: usize) -> usize {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (i, b) in bytes.iter().enumerate().skip(from) {
+        if in_string {
+            match (escaped, b) {
+                (true, _) => escaped = false,
+                (false, b'\\') => escaped = true,
+                (false, b'"') => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+            _ => {}
         }
     }
-    out
+    bytes.len()
 }
 
 fn hide_hex_runs(line: &str) -> String {
@@ -305,8 +384,45 @@ mod tests {
             "token: \"",
             "é-AUTH_PASSWORD=é",
             "code=code=code",
+            // An empty value, then letters of two bytes: the search must not land inside
+            // one (the reviewer's case).
+            "x -epicovt= ééééééé",
+            "-AUTH_PASSWORD= ééééééé -epicovt=",
+            "\"token\": {\"a\": \"é",
+            "\"code\": [",
         ] {
             let _ = scrub(line);
         }
+    }
+
+    /// A secret key whose value is not a string becomes the string `"[hidden]"`: the
+    /// answer stays JSON, so `list --json` can still be counted.
+    #[test]
+    fn json_stays_json() {
+        let line = r#"[{"app_name": "A", "token": {"x": "s1", "y": [1, "}"]}, "code": null, "sid": 42, "password": true, "refresh_token": "s2"}]"#;
+        let out = scrub(line);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+        assert_eq!(parsed[0]["app_name"], "A");
+        for key in ["token", "code", "sid", "password", "refresh_token"] {
+            assert_eq!(parsed[0][key], HIDDEN, "{key}: {out}");
+        }
+        assert!(!out.contains("s1") && !out.contains("s2"), "{out}");
+    }
+
+    /// One line of several megabytes with a secret key in every entry is scrubbed in one
+    /// pass, not once per match (the old way took minutes).
+    #[test]
+    fn a_long_line_with_many_matches_is_quick() {
+        let entry = r#"{"app_name": "Game", "code": "c0de", "namespace": "n"}, "#;
+        let line = format!("[{}{{}}]", entry.repeat(60_000));
+        let started = std::time::Instant::now();
+        let out = scrub(&line);
+        assert!(!out.contains("c0de"));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
     }
 }

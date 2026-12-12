@@ -9,7 +9,9 @@ import Asobia.App
 //   Add, legendary not here yet -> "ask": what legendary is (version, licence, the source of
 //        exactly that version) and that Epic sees it as its own launcher; Download / Not now
 //   Add (or Download)          -> "progress": downloading legendary, then waiting while
-//        legendary's own sign-in window is open (Epic's page in it), then reading; Cancel
+//        legendary's own sign-in window is open (Epic's page in it), then reading; Cancel or
+//        Esc (a click on the scrim does nothing here: it may only bring this window forward
+//        from Epic's)
 //   done                       -> "connected": the account's picture (its letter for now),
 //        its name, how many games it has and how many are installed; Done
 //   failed                     -> "failed": why, in the window's words; Try again / Close
@@ -27,10 +29,14 @@ ModalDialog {
     property string mode: "ask"
     // The account signed in again, or signed out ("" for a new one).
     property string account: ""
-    // The signed-out account's name, for the question.
+    // The account's name, for the question before a sign-out and the title of a sign-in again.
     property string accountName: ""
     // The error of a failed sign-in (`epic.*`).
     property string errorKind: ""
+    // The sign-in was asked for and the daemon did not answer yet; a Cancel meanwhile is sent
+    // once it answered (sent before, it would reach a daemon with no sign-in to cancel).
+    property bool starting: false
+    property bool cancelLater: false
 
     readonly property var epic: {
         try {
@@ -53,14 +59,16 @@ ModalDialog {
     // ---- what the shell calls
     function add(from) {
         account = ""
+        accountName = ""
         returnFocus = from
         if (tool.state === "missing" || tool.state === "bad")
             show("ask")
         else
             begin(false)
     }
-    function signInAgain(key, from) {
+    function signInAgain(key, name, from) {
         account = key
+        accountName = name
         returnFocus = from
         if (tool.state === "missing" || tool.state === "bad")
             show("ask")
@@ -80,16 +88,25 @@ ModalDialog {
     }
     function begin(getTool) {
         errorKind = ""
+        starting = true
+        cancelLater = false
         show("progress")
         backend.epicSignIn(getTool, account)
     }
     // Closing while a sign-in is on its way cancels it (legendary's window closes too).
     function close() {
-        if (mode === "progress" && ["downloading", "waiting", "reading"].indexOf(phase) >= 0)
-            backend.epicSignInCancel()
+        if (mode === "progress") {
+            if (starting)
+                cancelLater = true
+            else if (["downloading", "waiting", "reading"].indexOf(phase) >= 0)
+                backend.epicSignInCancel()
+        }
         open = false
     }
     onDismissed: close()
+    // While legendary's window is open the user works there: a click that brings this window
+    // forward lands on the scrim and must not cancel the sign-in.
+    scrimDismisses: mode !== "progress"
 
     // The daemon's steps move the dialog on.
     onPhaseChanged: {
@@ -105,7 +122,8 @@ ModalDialog {
             Qt.callLater(focusFirst)
         } else if (phase === "failed") {
             errorKind = signIn.error || ""
-            mode = "failed"
+            // legendary went (or cannot be read) since the state was read: ask first.
+            mode = errorKind === "epic.tool_missing" ? "ask" : "failed"
             Qt.callLater(focusFirst)
         } else if (phase === "cancelled") {
             open = false
@@ -114,6 +132,13 @@ ModalDialog {
     Connections {
         target: dialog.backend
         function onEpicActed(action, kind) {
+            if (action === "sign_in") {
+                dialog.starting = false
+                const cancel = dialog.cancelLater && kind === ""
+                dialog.cancelLater = false
+                if (cancel)
+                    dialog.backend.epicSignInCancel()
+            }
             if (kind === "")
                 return
             if (action === "sign_in" && dialog.open && dialog.mode === "progress") {
@@ -152,6 +177,8 @@ ModalDialog {
             if (phase === "downloading") return qsTrId("epic.progress.downloading")
             //% "Getting your Epic games"
             if (phase === "reading") return qsTrId("epic.progress.reading")
+            //% "Sign in to Epic as “%1”"
+            if (account !== "" && accountName !== "") return qsTrId("epic.progress.waiting.as").arg(accountName)
             //% "Sign in to Epic"
             return qsTrId("epic.progress.waiting")
         //% "Epic connected"
@@ -205,6 +232,8 @@ ModalDialog {
                     emphasized: true
                     wrapMode: Text.Wrap
                     text: "legendary " + (dialog.tool.version || "") + " · " + (dialog.tool.license || "")
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
                 }
                 M3Text {
                     width: parent.width
@@ -250,7 +279,7 @@ ModalDialog {
                 //% "I'm looking at which games your account has."
                 case "reading": return qsTrId("epic.progress.reading.body")
                 }
-                //% "Epic's sign-in window is open. Sign in there, and it closes by itself."
+                //% "Epic's sign-in window is open. Sign in there, and I'll take it from here."
                 return qsTrId("epic.progress.waiting.body")
             }
             Accessible.role: Accessible.StaticText
@@ -316,7 +345,7 @@ ModalDialog {
                     //% "This account was here already."
                     return qsTrId("epic.connected.already")
                 if (a.games < 0)
-                    //% "I'll show its games a bit later."
+                    //% "I couldn't count its games this time."
                     return qsTrId("epic.connected.later")
                 //% "I found %n game(s)"
                 return qsTrId("epic.connected.games", a.games) + " · "

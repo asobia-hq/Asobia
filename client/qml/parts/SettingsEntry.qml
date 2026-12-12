@@ -139,7 +139,9 @@ SettingRow {
 
     // An Epic account (kind "epic_account", protocol 1.16): Sign out, or Sign in again for one
     // whose sign-in went; Add (kind "epic_add") starts a sign-in. The shell hosts the dialogs
-    // (parts/EpicAccounts.qml); the button is handed over, so the focus comes back to it.
+    // (parts/EpicAccounts.qml); the button is handed over, so the focus comes back to it. A
+    // sign-in on its way without its dialog (the window came back while it ran) gets Stop on
+    // the Add row: nothing else could end it but legendary's own window.
     Button {
         id: epicButton
         visible: e.kind === "epic_account" || e.kind === "epic_add"
@@ -147,7 +149,12 @@ SettingRow {
         height: visible ? implicitHeight : 0
         variant: e.kind === "epic_account" && e.row.signedIn ? "text" : "tonal"
         icon: e.kind === "epic_add" ? "add" : ""
+        readonly property bool stops: e.kind === "epic_add" && e.page.epicSigningIn
+                                      && !e.page.shell.epicAccounts.open
         label: {
+            if (stops)
+                //% "Stop"
+                return qsTrId("settings.epic.stop")
             if (e.kind === "epic_add")
                 //% "Add"
                 return qsTrId("settings.epic.add_button")
@@ -157,16 +164,18 @@ SettingRow {
                    //% "Sign in"
                    : qsTrId("settings.epic.sign_in")
         }
-        enabled: e.kind === "epic_add" ? !e.row.unsupported && !e.page.epicSigningIn
-                                       : !e.page.epicSigningIn
+        enabled: stops || (e.kind === "epic_add" ? !e.row.unsupported && !e.page.epicSigningIn
+                                                 : !e.page.epicSigningIn)
         Accessible.name: label + ": " + e.title
         onClicked: {
-            if (e.kind === "epic_add")
+            if (stops)
+                e.page.backend.epicSignInCancel()
+            else if (e.kind === "epic_add")
                 e.page.shell.epicAdd(epicButton)
             else if (e.row.signedIn)
                 e.page.shell.epicSignOut(e.row.account, e.title, epicButton)
             else
-                e.page.shell.epicSignInAgain(e.row.account, epicButton)
+                e.page.shell.epicSignInAgain(e.row.account, e.row.accountName, epicButton)
         }
     }
 

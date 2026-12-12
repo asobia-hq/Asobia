@@ -1189,6 +1189,10 @@ pub struct BackendRust {
     install_jobs: QString,
     can_epic: bool,
     epic_state: QString,
+    /// How many `epic.changed` events were applied: a reading of `epic.accounts` asked
+    /// before the last of them is older than what the window shows, and is dropped (the
+    /// event and the answer come on different threads, in no set order).
+    epic_news: u64,
     /// The queue's jobs behind `install_jobs`: the newest listing and the news over it
     /// (`install_link::Jobs`).
     jobs: install_link::Jobs,
@@ -1288,6 +1292,7 @@ impl Default for BackendRust {
             install_jobs: QString::from("[]"),
             can_epic: false,
             epic_state: QString::from("{}"),
+            epic_news: 0,
             jobs: install_link::Jobs::default(),
             can_trailers: false,
             can_details: false,
@@ -2574,12 +2579,18 @@ impl qobject::Backend {
             return;
         };
         let qt = self.qt_thread();
+        let asked = self.epic_news;
         let spawned = std::thread::Builder::new()
             .name("epic accounts".into())
             .spawn(move || match epic_link::state(&link) {
                 Ok(state) => {
                     let json = epic_link::to_json(&state);
-                    let _ = qt.queue(move |this| this.set_epic_state(QString::from(&json)));
+                    let _ = qt.queue(move |this| {
+                        // An event came after it was asked: the event is at least as new.
+                        if epic_link::reading_is_current(asked, this.epic_news) {
+                            this.set_epic_state(QString::from(&json));
+                        }
+                    });
                 }
                 Err(e) => crate::log(&format!("epic accounts failed: {}", e.kind())),
             });
@@ -2893,7 +2904,9 @@ impl qobject::Backend {
                             // Epic's accounts or the sign-in changed (1.16).
                             if let Some(state) = epic_link::news(&event) {
                                 let json = epic_link::to_json(&state);
-                                let applied = qt.queue(move |this| {
+                                let applied = qt.queue(move |mut this| {
+                                    let news = this.epic_news.wrapping_add(1);
+                                    this.as_mut().rust_mut().epic_news = news;
                                     this.set_epic_state(QString::from(&json));
                                 });
                                 if applied.is_err() {

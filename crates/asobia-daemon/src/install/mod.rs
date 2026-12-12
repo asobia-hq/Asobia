@@ -18,9 +18,9 @@
 //! a watch thread: a launch runs -> the queue holds every job; none -> they go on
 //! ```
 //!
-//! No real engine is wired yet: the daemon has the engines its caller hands it (none in a
-//! normal run, the fake engine in tests), so Epic keeps `install_block: later` until the
-//! first real engine (legendary) comes.
+//! The engines: legendary for Epic games once an Epic account is signed in (`epic/`,
+//! `asobia-legendary`), and in tests the fake engine or the fake legendary. A game an
+//! engine still has counts as installed in the listings (`Installs::mark`).
 //!
 //! | File | What it holds |
 //! |---|---|
@@ -321,17 +321,27 @@ impl Installs {
             .map_err(control_error)
     }
 
-    /// Sets who installed each game (a listing page).
+    /// Sets who installed each game (a listing page). A game its engine still has is
+    /// installed, whatever its store's own files say: legendary keeps its own list, not
+    /// Epic's launcher's (which the library reads), so the window offers "Check files" and
+    /// "Delete from disk" for it, and no second Download.
     pub fn mark(&self, games: &mut [GameSummary]) {
         let owners = self.scheduler.owners();
         if owners.is_empty() {
             return;
         }
         for game in games {
-            game.installed_by = owners
-                .iter()
-                .find(|o| o.game == game.id.0)
-                .map(|o| o.engine.clone());
+            let owner = owners.iter().find(|o| o.game == game.id.0);
+            game.installed_by = owner.map(|o| o.engine.clone());
+            let still_there = owner.is_some_and(|o| {
+                self.scheduler
+                    .engine_disk(&o.engine, &o.target, Verb::Uninstall)
+                    .is_some()
+            });
+            if still_there {
+                game.installed = true;
+                game.install_block = None;
+            }
         }
     }
 
@@ -615,6 +625,10 @@ mod tests {
             asobia_install::kinds::CANNOT_WRITE,
             asobia_install::kinds::UNREACHABLE,
             asobia_install::kinds::FAILED,
+            asobia_install::kinds::SIGNED_OUT,
+            asobia_install::kinds::NOT_OWNED,
+            asobia_install::kinds::NETWORK_OFF,
+            asobia_install::kinds::FILES_LEFT,
         ] {
             assert_eq!(failure_error(&Failure::new(kind, false)).kind, kind);
         }

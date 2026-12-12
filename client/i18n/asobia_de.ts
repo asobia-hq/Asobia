@@ -751,8 +751,8 @@
             <translation>Bilder und Trailer aus den Stores</translation>
         </message>
         <message id="settings.trailers.download.body">
-            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer. Off: I download nothing from the stores.</source>
-            <translation>Ich hole Cover, Bilder und Trailer bei den Stores (Steam, Epic) und speichere sie auf diesem Computer. Aus: Ich lade nichts aus den Stores herunter.</translation>
+            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer, and I download Epic games. Off: I download nothing from the stores, and Epic downloads stop.</source>
+            <translation>Ich hole Cover, Bilder und Trailer bei den Stores (Steam, Epic) und speichere sie auf diesem Computer, und ich lade Epic-Spiele herunter. Aus: Ich lade nichts aus den Stores herunter, und Epic-Downloads halten an.</translation>
         </message>
         <message id="settings.trailers.quality">
             <source>Trailer quality</source>
@@ -2142,6 +2142,10 @@
             <source>Add</source>
             <translation>Hinzufügen</translation>
         </message>
+        <message id="settings.epic.stop">
+            <source>Stop</source>
+            <translation>Abbrechen</translation>
+        </message>
         <message id="settings.epic.sign_out">
             <source>Sign out</source>
             <translation>Abmelden</translation>
@@ -2163,8 +2167,12 @@
             <translation>Keines deiner Epic-Konten hat „%1“.</translation>
         </message>
         <message id="install.error.network_off">
-            <source>Downloads from stores are off in the settings. Turn them on, and I'll go on.</source>
-            <translation>Downloads aus den Stores sind in den Einstellungen aus. Schalte sie ein, dann mache ich weiter.</translation>
+            <source>Downloads from stores are off in the settings (“Pictures and trailers from stores”). Turn them on and try again.</source>
+            <translation>Downloads aus den Stores sind in den Einstellungen aus („Bilder und Trailer aus den Stores“). Schalte sie ein und versuch es noch einmal.</translation>
+        </message>
+        <message id="install.error.files_left">
+            <source>Some of the files of “%1” stayed on the disk. Delete them from its folder by hand.</source>
+            <translation>Einige Dateien von „%1“ sind auf dem Datenträger geblieben. Lösche sie von Hand aus seinem Ordner.</translation>
         </message>
         <message id="settings.epic.installed" numerus="yes">
             <source>%n installed</source>
@@ -2220,6 +2228,10 @@
             <source>I'm downloading or updating a game of this account. Sign out when I'm done.</source>
             <translation>Ich lade gerade ein Spiel dieses Kontos herunter oder aktualisiere es. Melde dich ab, wenn ich fertig bin.</translation>
         </message>
+        <message id="epic.error.other_account">
+            <source>That's another Epic account. Sign in with this row's account, or add the other one with Add.</source>
+            <translation>Das ist ein anderes Epic-Konto. Melde dich mit dem Konto dieser Zeile an oder füge das andere mit „Hinzufügen“ hinzu.</translation>
+        </message>
         <message id="epic.ask.title">
             <source>Download legendary?</source>
             <translation>legendary herunterladen?</translation>
@@ -2269,16 +2281,20 @@
             <translation>Ich schaue, welche Spiele dein Konto hat.</translation>
         </message>
         <message id="epic.progress.waiting.body">
-            <source>Epic's sign-in window is open. Sign in there, and it closes by itself.</source>
-            <translation>Epics Anmeldefenster ist offen. Melde dich dort an, dann schließt es sich von selbst.</translation>
+            <source>Epic's sign-in window is open. Sign in there, and I'll take it from here.</source>
+            <translation>Epics Anmeldefenster ist offen. Melde dich dort an, den Rest mache ich.</translation>
+        </message>
+        <message id="epic.progress.waiting.as">
+            <source>Sign in to Epic as “%1”</source>
+            <translation>Bei Epic als „%1“ anmelden</translation>
         </message>
         <message id="epic.connected.already">
             <source>This account was here already.</source>
             <translation>Dieses Konto war schon da.</translation>
         </message>
         <message id="epic.connected.later">
-            <source>I'll show its games a bit later.</source>
-            <translation>Die Spiele zeige ich etwas später.</translation>
+            <source>I couldn't count its games this time.</source>
+            <translation>Die Spiele konnte ich diesmal nicht zählen.</translation>
         </message>
         <message id="epic.connected.games" numerus="yes">
             <source>I found %n game(s)</source>

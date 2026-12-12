@@ -113,8 +113,10 @@ folder and has no command to switch; the author's decision, 11.12.2026):
 <data>/epic/<key>/                 LEGENDARY_CONFIG_PATH of the account
   config.ini                       written by Asobia: disable_update_check, disable_update_notice
   user.json                        legendary's tokens: Asobia only looks whether it is there,
-                                   and deletes it on sign-out; it never opens it
-  installed.json                   what legendary installed for this account (Asobia reads its keys)
+                                   deletes it on sign-out and moves it whole to a row that
+                                   is there already (below); it never opens it
+  installed.json                   what legendary installed for this account (Asobia reads its keys;
+                                   one that cannot be read is not "no games")
 <data>/tools/legendary/0.21.1/legendary.exe
 <data>/tools/legendary/tmp/        legendary's TEMP; `_MEI*` of earlier runs go when the daemon starts
 ```
@@ -122,16 +124,41 @@ folder and has no command to switch; the author's decision, 11.12.2026):
 - The key is 16 hex digits Asobia makes up; Epic's id is never kept. The
   display name is personal: it goes to the window only, never to a log.
 - The same account signed in twice stays one (found by its name; the new
-  folder goes).
+  folder goes). Signed in with Add as an account that is listed signed out
+  (it kept its games): the new sign-in moves to that row, so it keeps its
+  games and stays one row.
+- **Sign-in again** (`epic.sign_in {account}`, a row that is signed out): as
+  another Epic account than the row's (the name `status` gives), it is
+  refused (`epic.other_account`) and that sign-in forgotten, since the row's
+  games would pass to it. Cancelled at any step before the account is kept,
+  nothing changes.
+- **A sign-in or a sign-out holds its account:** it starts only while no run
+  of the account is on its way (`epic.account_busy`), and no run of it starts
+  meanwhile (an install goes to the next account; an update, a repair or an
+  uninstall ends `install.failed`, retryable). A run is marked before its
+  program is checked, so no sign-out slips in between. A run of an account
+  that left the list does not start (its folder is not made again).
 - **Sign-out** runs `auth --delete`, then deletes `user.json` if it stayed. An
   account through which legendary installed games stays listed, signed out
-  (its games keep their owner and can be signed in again); any other goes
-  with its folder. An account with a run on its way cannot sign out
-  (`epic.account_busy`).
+  (its games keep their owner and can be signed in again), and so does one
+  whose `installed.json` cannot be read (legendary writes it in place: a crash
+  can cut it short); any other goes with its folder (the folder first: one
+  that cannot go keeps the row).
 - **Install** goes through each signed-in account, oldest first, until one
-  owns the game ("not in its list" goes to the next; none: `install.not_owned`).
-  Update, repair and uninstall go through the account whose folder lists the
-  game (its owner).
+  owns the game. "Not in its list", a sign-in that no longer works and an
+  account held by a sign-in or a sign-out go to the next; the disk and the
+  network end it (they would fail for every account). None owns it:
+  `install.signed_out` when a sign-in went on the way (that account may own
+  it), else `install.not_owned`. Update, repair and uninstall go through the
+  account whose folder lists the game (its owner).
+- **After a run** that changed an account (legendary drops a sign-in it finds
+  expired, as 0.21.1 does with `user.json`; a game came or went), the window
+  hears it (`epic.changed`), and when the sign-in went, Epic games say
+  `sign_in` again.
+- **Installed:** a game whose owner engine still lists it is installed in the
+  listings (`installed: true`), whatever Epic's launcher's files say, so the
+  window offers "Check files" and "Delete from disk" and no second Download.
+  Starting such a game is not built yet (`launch.no_plan`).
 - Never imported: the sign-in of Epic's own launcher.
 
 ## A run
@@ -151,21 +178,35 @@ Every run goes through `asobia_legendary::Legendary::run`:
 - its input is none; its error output is read line by line, every line
   **scrubbed** (`-AUTH_PASSWORD=` and similar launch codes, `eg1~` tokens, JSON
   web tokens, the values of `access_token`, `refresh_token`, `code`,
-  `displayName` and other secret keys, runs of 32 or more hex digits) before
-  anything sees it; the last 400 lines are kept in memory; its standard
-  output is kept up to 32 MiB (1 MiB for downloads) and scrubbed too;
+  `displayName` and other secret keys, runs of 32 or more hex digits; in JSON a
+  hidden value that is not a string becomes the string `"[hidden]"`, so the
+  answer stays JSON) before anything sees it, in one pass per line however
+  many secrets it holds; the last 400 lines are kept in memory;
+- its standard output is a JSON answer for `status`, `list` and `launch`: kept
+  up to 32 MiB and scrubbed too. For the others (downloads, sign-in,
+  sign-out, uninstall) it is read like the error output, a line ending at
+  `\n` or `\r`, and never kept: legendary prints there the check of a
+  repair's files (one line written over itself with `\r` per file, nothing on
+  the error output meanwhile) and the components a game lists. Its lines keep
+  the run alive like the error output's (the 10 minutes of silence count both);
 - the log gets the command's name, its exit code and its time, and nothing
   else (`legendary: install ended 0 in 1234 ms`).
 
-**Progress** comes only as text on legendary's error output. The parser
-(`asobia_legendary::output`) knows these lines exactly and nothing else:
-`Install size: <n> MiB`, `Download size: <n> MiB (...)`,
-`= Progress: <p>% (...)`, ` - Downloaded: <n> MiB, ...`, the list of
-components, `Finished installation process in ...`,
-`Game has been uninstalled.`, and a few failures (not enough space, no write
-access, the sign-in gone, not in the account's list, no network). Bytes done
-are the download size times the share; a line it does not know changes
-nothing (a bar without a percentage, never a guess). The lines were taken
+**Progress** comes only as text. The parser (`asobia_legendary::output`)
+knows these lines exactly and nothing else: `Install size: <n> MiB`,
+`Download size: <n> MiB (...)`, `= Progress: <p>% (...)`,
+` - Downloaded: <n> MiB, ...`, `Skipping <n> files based on resume data.`,
+the list of components (standard output, after its announcement),
+`Finished installation process in ...`, `Game has been uninstalled.`, and a
+few failures (not enough space, no write access, the sign-in gone, not in the
+account's list, no network, not installed, files an uninstall could not
+delete, the user closing the sign-in window). Bytes done are the download size
+times the share; a line it does not know changes nothing (a bar without a
+percentage, never a guess). Going on from an earlier run, legendary counts
+only what is left (its sizes, share and bytes start from nothing): after its
+resume line the bytes of the earlier run (`Work::resume_from`) are added to
+both. The check of a repair's files has no percentage yet (a bar without
+one). The lines were taken
 from legendary 0.21.1's source and written in Asobia's words; only the fake
 legendary prints them so far.
 
@@ -176,7 +217,8 @@ legendary's own resume file.
 **The network switch** (`trailers.download`, D11): while it is off nothing
 that goes online starts (sign-in, list, install, update, repair: the job
 ends `install.network_off`, retryable; a sign-in is `epic.network_off`), and
-a run online is ended when the switch turns off. Offline commands (`status
+a run online is ended when the switch turns off (a sign-in's window and its
+listing too: the sign-in ends `epic.network_off`). Offline commands (`status
 --offline`, `auth --delete`, `uninstall`) still run. legendary's own
 download goes through the same switch.
 
@@ -186,7 +228,9 @@ download goes through the same switch.
 |---|---|
 | not enough available disk space | `install.no_space` |
 | no write access, the folder is not there | `install.cannot_write` |
-| login failed | `install.signed_out` |
+| login failed, stored credentials no longer valid | `install.signed_out` (when no other account owns it) |
+| deleting the files failed, "please remove manually" (an uninstall) | `install.files_left` (legendary forgot the game all the same) |
+| not installed, cannot uninstall (it ends with 0) | `install.failed` |
 | not in the list of available games (every account) | `install.not_owned` |
 | no connection | `install.unreachable` (retryable) |
 | the switch is off | `install.network_off` (retryable) |
@@ -215,7 +259,8 @@ download goes through the same switch.
   effect of `-y` on the components, come from reading its source at the tag.
 - Whether its sign-in window (pywebview with WebView2) works inside the job
   (48 processes, 3 GiB), and whether downloads fit 96 processes and 6 GiB.
-- Whether its sign-in window closes by itself once the code is caught.
+- Whether its sign-in window closes by itself once the code is caught (its
+  source loads a goodbye page and then closes it).
 - The redirect host of the download (`release-assets.githubusercontent.com`)
   was seen once; GitHub may change it.
 - PyInstaller's unpacking (`_MEI*`) on every run: its time and size.

@@ -240,7 +240,7 @@ Item {
             const name = a.name !== "" ? a.name : qsTrId("settings.epic.unnamed")
             rows.push({
                 kind: "epic_account", key: "epic:" + a.account, account: a.account,
-                signedIn: a.signedIn === true, title: name,
+                signedIn: a.signedIn === true, title: name, accountName: a.name,
                 monogram: page.firstLetter(name), tone: "tertiary",
                 supporting: Format.epicAccountLine(a.signedIn === true, a.games, a.installed),
                 keywords: "epic account legendary аккаунт эпик"
@@ -397,7 +397,7 @@ Item {
                         kind: "switch", key: "trailers.download", icon: "download",
                         //% "Pictures and trailers from stores"
                         title: qsTrId("settings.trailers.download"),
-                        //% "I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer. Off: I download nothing from the stores."
+                        //% "I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer, and I download Epic games. Off: I download nothing from the stores, and Epic downloads stop."
                         supporting: qsTrId("settings.trailers.download.body"),
                         keywords: "network internet online offline pictures covers images сеть интернет картинки обложки steam epic"
                     }

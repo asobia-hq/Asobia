@@ -45,7 +45,7 @@ pub struct Profile {
     /// The longest the whole run may take, or `None` for a download (which may take
     /// hours): it has [`Profile::stall`] instead.
     pub timeout: Option<Duration>,
-    /// The longest legendary may stay silent (no line on its error output) while it runs.
+    /// The longest legendary may stay silent (no line on either output) while it runs.
     pub stall: Option<Duration>,
     /// Processes at once (Windows job): legendary is a PyInstaller program (a starter and
     /// the program), downloads add worker processes, and its sign-in window brings the
@@ -55,8 +55,11 @@ pub struct Profile {
     pub memory: usize,
     /// It goes online: not while the network switch is off.
     pub online: bool,
-    /// The most bytes of standard output kept (the JSON answers).
-    pub stdout_cap: usize,
+    /// The most bytes of standard output kept (the JSON answers), or `None`: its standard
+    /// output is read line by line like the error output and not kept (a download's,
+    /// where legendary prints the progress of a check of the files and the Windows
+    /// components a game lists; any amount of it is fine).
+    pub stdout_cap: Option<usize>,
 }
 
 const MIB: usize = 1024 * 1024;
@@ -69,17 +72,17 @@ const SHORT: Profile = Profile {
     processes: 8,
     memory: GIB,
     online: false,
-    stdout_cap: 32 * MIB,
+    stdout_cap: Some(32 * MIB),
 };
 
 /// The limits of a download: no end, but ten minutes of silence end it; its workers.
-const DOWNLOAD: Profile = Profile {
+pub(crate) const DOWNLOAD: Profile = Profile {
     timeout: None,
     stall: Some(Duration::from_secs(600)),
     processes: 96,
     memory: 6 * GIB,
     online: true,
-    stdout_cap: MIB,
+    stdout_cap: None,
 };
 
 impl Command {
@@ -142,7 +145,7 @@ impl Command {
     /// The limits of one run of it.
     pub fn profile(&self) -> Profile {
         match self {
-            Self::Version | Self::Status | Self::SignOut => SHORT,
+            Self::Version | Self::Status => SHORT,
             Self::List => Profile {
                 online: true,
                 ..SHORT
@@ -156,11 +159,17 @@ impl Command {
                 processes: 48,
                 memory: 3 * GIB,
                 online: true,
+                stdout_cap: None,
+                ..SHORT
+            },
+            Self::SignOut => Profile {
+                stdout_cap: None,
                 ..SHORT
             },
             Self::Install { .. } | Self::Update { .. } | Self::Repair { .. } => DOWNLOAD,
             Self::Uninstall { .. } => Profile {
                 timeout: Some(Duration::from_secs(1800)),
+                stdout_cap: None,
                 ..SHORT
             },
         }
@@ -308,6 +317,10 @@ mod tests {
         let install = Command::Update { app: app() }.profile();
         assert!(install.timeout.is_none() && install.stall.is_some() && install.online);
         assert!(install.processes > Command::Status.profile().processes);
+        // A download's standard output is read as lines, never kept: a check of the files
+        // prints a line per file there (legendary 0.21.1, `verify_game`).
+        assert_eq!(install.stdout_cap, None);
+        assert!(Command::List.profile().stdout_cap.is_some());
         assert!(!Command::Uninstall { app: app() }.profile().online);
         assert!(
             Command::LaunchPlan {

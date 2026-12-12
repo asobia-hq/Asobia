@@ -1215,6 +1215,17 @@ FocusScope {
                             opacity: riseActions.value
                             text: Format.installBlockText(detail.installBlock)
                         }
+                        // Signing in to Epic happens in the settings: one press away from the
+                        // note that asks for it.
+                        Button {
+                            id: signInButton
+                            visible: detail.installBlock === "sign_in"
+                            variant: "text"
+                            icon: "settings"
+                            label: qsTrId("nav.settings")
+                            opacity: riseActions.value
+                            onClicked: detail.shell.openSettings()
+                        }
 
                         Item { width: 1; height: 22 }
 

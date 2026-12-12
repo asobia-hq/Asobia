@@ -9,10 +9,13 @@
 //!
 //! | Line | Effect |
 //! |---|---|
-//! | `auth=fail` / `auth=hang` / `auth=offline` | the sign-in fails / never ends / finds no network |
+//! | `auth=fail` / `auth=hang` / `auth=offline` / `auth=aborted` | the sign-in fails / never ends / finds no network / its window is closed without a sign-in |
 //! | `name=<text>` | the display name the sign-in gives (default `Fake Player`) |
 //! | `games=<n>` | how many games `list` names (default 3) |
-//! | `install=no_space` / `not_owned` / `offline` / `signed_out` / `hang` / `crash` / `silent` | how an install, update or repair goes |
+//! | `install=no_space` / `not_owned` / `offline` / `signed_out` / `expired` / `hang` / `crash` / `silent` | how an install, update or repair goes (`expired`: the sign-in is refused, and legendary deletes it, as 0.21.1 does) |
+//! | `files=<n>` | how many files a repair checks first, each a progress line on the standard output (default 3) |
+//! | `resume=yes` | the download goes on from an earlier run (`Skipping ... resume data`) |
+//! | `uninstall=files_left` | an uninstall cannot delete the game's files, forgets the game and ends well, as 0.21.1 does |
 //! | `tokens=yes` | also prints lines that hold tokens (the scrubber's test) |
 //! | `tick=<ms>` | the pause between two progress lines (default 10) |
 //!
@@ -110,17 +113,24 @@ pub fn main_with(args: &[String], world: &mut World<'_>) -> i32 {
         ["-y", "uninstall", app, "--skip-uninstaller"] => {
             let mut games = installed(&folder);
             if games.remove(*app).is_none() {
+                // legendary 0.21.1's words, and its exit code.
                 say(
                     world,
-                    &format!("[cli] ERROR: Game \"{app}\" is not installed"),
+                    &format!("[cli] ERROR: Game {app} not installed, cannot uninstall!"),
                 );
-                return 1;
+                return 0;
             }
-            write_installed(&folder, &games);
             say(
                 world,
                 &format!("[cli] INFO: Removing \"{app}\" from \"somewhere\"..."),
             );
+            if scenario.get("uninstall").map(String::as_str) == Some("files_left") {
+                say(
+                    world,
+                    "[Core] ERROR: Deleting failed with PermissionError(13, 'Access is denied'), please remove somewhere manually.",
+                );
+            }
+            write_installed(&folder, &games);
             say(world, "[cli] INFO: Game has been uninstalled.");
             0
         }
@@ -210,6 +220,15 @@ fn sign_in(folder: &Path, scenario: &BTreeMap<String, String>, world: &mut World
             while (world.sleep)(Duration::from_millis(50)) {}
             return 137;
         }
+        // The window closed without a sign-in: legendary 0.21.1's words, and its exit code.
+        Some("aborted") => {
+            say(world, "[WebViewLogin] ERROR: Login aborted by user.");
+            say(
+                world,
+                "[cli] ERROR: WebView login attempt failed, please see log for details.",
+            );
+            return 0;
+        }
         _ => {}
     }
     let name = scenario
@@ -255,6 +274,13 @@ fn install(
         .get("tick")
         .and_then(|t| t.parse().ok())
         .unwrap_or(10);
+    if scenario.get("install").map(String::as_str) == Some("expired") {
+        say(
+            world,
+            "[Core] ERROR: Stored credentials are no longer valid! Please login again.",
+        );
+        let _ = std::fs::remove_file(folder.join("user.json"));
+    }
     if signed_in_name(folder).is_none()
         || scenario.get("install").map(String::as_str) == Some("signed_out")
     {
@@ -298,10 +324,38 @@ fn install(
         }
         _ => {}
     }
+    if rest.contains(&"--repair") {
+        // legendary 0.21.1 checks every file first, on its standard output only, one line
+        // written over itself with `\r` per file (`verify_game`).
+        let files: usize = scenario
+            .get("files")
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(3);
+        say(
+            world,
+            &format!("[cli] INFO: Verifying \"Fake {app}\" version \"1\""),
+        );
+        for i in 1..=files {
+            let end = if i == files { '\n' } else { '\r' };
+            let _ = write!(
+                world.out,
+                "Verification progress: {i}/{files} ({:.1}%) [1.0 MiB/s]\t{end}",
+                i as f64 * 100.0 / files as f64
+            );
+        }
+        say(world, "[cli] INFO: Verification finished successfully.");
+    }
     say(
         world,
         &format!("[cli] INFO: Preparing download for \"Fake {app}\" ({app})..."),
     );
+    // Before the sizes, as in legendary (its analysis reads the resume file first).
+    if scenario.get("resume").map(String::as_str) == Some("yes") {
+        say(
+            world,
+            "[DLManager] INFO: Skipping 5 files based on resume data.",
+        );
+    }
     say(world, "[cli] INFO: Install size: 80.00 MiB");
     say(
         world,
@@ -369,14 +423,19 @@ fn install(
             "[DLManager] INFO:  + Download\t- 6.40 MiB/s (raw) / 8.00 MiB/s (decompressed)",
         );
     }
-    say(
-        world,
-        "[cli] INFO: This game lists the following prerequisites to be installed:",
+    // legendary 0.21.1 prints these with `print()`, on its standard output
+    // (`_handle_postinstall`), with a log line of the other output between them here.
+    let _ = writeln!(world.out);
+    let _ = writeln!(
+        world.out,
+        "This game lists the following prerequisites to be installed:"
     );
-    say(
-        world,
-        "[cli] INFO: - Fake Runtime 2026: Redist/fake_runtime.exe /quiet",
+    say(world, "[cli] INFO: (a log line on the other output)");
+    let _ = writeln!(
+        world.out,
+        "- Fake Runtime 2026: Redist/fake_runtime.exe /quiet"
     );
+    let _ = writeln!(world.out);
     let mut games = installed(folder);
     games.insert(
         app.to_owned(),

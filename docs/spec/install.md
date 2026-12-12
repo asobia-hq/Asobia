@@ -226,10 +226,17 @@ failed listing, a restart of the daemon mid-job.
 
 - The real legendary was never run (`legendary.md`, "Not verified").
 - The library learning of a finished install or uninstall by itself: the real
-  engine's own files join the library's change stamp then. With the fake
-  engine the window's fake daemon marks the game itself.
+  engine's own files join the library's change stamp then. Meanwhile the
+  listings mark a game its engine still lists as installed
+  (`Installs::mark`), and the store's copy stays as the store's own files say.
+  With the fake engine the window's fake daemon marks the game itself.
+- Starting a game legendary installed (`launch.no_plan` until the launch
+  through legendary comes).
 - The folder dialog before a download ("needs 45 GB, D has 120 GB free"),
   forbidden folders, Windows components a game needs, `update_available`.
+  Epic games go to `Games` in the user's home folder (the daemon's
+  `--epic-games-dir` only); legendary checks the free space first
+  (`install.no_space`).
 - The network switch (D11) is the engine's (`install.network_off`, retryable,
   `legendary.md`); the queue itself does not wait for the switch with words
   of its own yet.

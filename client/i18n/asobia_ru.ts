@@ -760,8 +760,8 @@
             <translation>Картинки и трейлеры из магазинов</translation>
         </message>
         <message id="settings.trailers.download.body">
-            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer. Off: I download nothing from the stores.</source>
-            <translation>Я беру обложки, картинки и трейлеры в магазинах (Steam, Epic) и храню их на этом компьютере. Если выключить, я ничего не качаю из магазинов.</translation>
+            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer, and I download Epic games. Off: I download nothing from the stores, and Epic downloads stop.</source>
+            <translation>Я беру обложки, картинки и трейлеры в магазинах (Steam, Epic), храню их на этом компьютере и скачиваю игры Epic. Если выключить, я ничего не качаю из магазинов, а скачивание игр Epic остановится.</translation>
         </message>
         <message id="settings.trailers.quality">
             <source>Trailer quality</source>
@@ -2163,6 +2163,10 @@
             <source>Add</source>
             <translation>Добавить</translation>
         </message>
+        <message id="settings.epic.stop">
+            <source>Stop</source>
+            <translation>Остановить</translation>
+        </message>
         <message id="settings.epic.sign_out">
             <source>Sign out</source>
             <translation>Выйти</translation>
@@ -2184,15 +2188,19 @@
             <translation>Ни в одном твоём аккаунте Epic нет «%1».</translation>
         </message>
         <message id="install.error.network_off">
-            <source>Downloads from stores are off in the settings. Turn them on, and I'll go on.</source>
-            <translation>Скачивание из магазинов выключено в настройках. Включи его, и я продолжу.</translation>
+            <source>Downloads from stores are off in the settings (“Pictures and trailers from stores”). Turn them on and try again.</source>
+            <translation>Скачивание из магазинов выключено в настройках («Картинки и трейлеры из магазинов»). Включи его и попробуй ещё раз.</translation>
+        </message>
+        <message id="install.error.files_left">
+            <source>Some of the files of “%1” stayed on the disk. Delete them from its folder by hand.</source>
+            <translation>Часть файлов «%1» осталась на диске. Удали их из папки игры вручную.</translation>
         </message>
         <message id="settings.epic.installed" numerus="yes">
             <source>%n installed</source>
             <translation>
-                <numerusform>%n стоит</numerusform>
-                <numerusform>%n стоят</numerusform>
-                <numerusform>%n стоят</numerusform>
+                <numerusform>%n установлена</numerusform>
+                <numerusform>%n установлены</numerusform>
+                <numerusform>%n установлено</numerusform>
             </translation>
         </message>
         <message id="settings.epic.signed_out">
@@ -2243,6 +2251,10 @@
             <source>I'm downloading or updating a game of this account. Sign out when I'm done.</source>
             <translation>Сейчас я скачиваю или обновляю игру этого аккаунта. Выйди, когда закончу.</translation>
         </message>
+        <message id="epic.error.other_account">
+            <source>That's another Epic account. Sign in with this row's account, or add the other one with Add.</source>
+            <translation>Это другой аккаунт Epic. Войди в аккаунт этой строки или добавь другой кнопкой «Добавить».</translation>
+        </message>
         <message id="epic.ask.title">
             <source>Download legendary?</source>
             <translation>Скачать legendary?</translation>
@@ -2292,16 +2304,20 @@
             <translation>Смотрю, какие игры есть в аккаунте.</translation>
         </message>
         <message id="epic.progress.waiting.body">
-            <source>Epic's sign-in window is open. Sign in there, and it closes by itself.</source>
-            <translation>Окно входа Epic открыто. Войди там, и оно закроется само.</translation>
+            <source>Epic's sign-in window is open. Sign in there, and I'll take it from here.</source>
+            <translation>Окно входа Epic открыто. Войди там, остальное сделаю я.</translation>
+        </message>
+        <message id="epic.progress.waiting.as">
+            <source>Sign in to Epic as “%1”</source>
+            <translation>Войди в Epic как «%1»</translation>
         </message>
         <message id="epic.connected.already">
             <source>This account was here already.</source>
             <translation>Этот аккаунт уже был здесь.</translation>
         </message>
         <message id="epic.connected.later">
-            <source>I'll show its games a bit later.</source>
-            <translation>Игры покажу чуть позже.</translation>
+            <source>I couldn't count its games this time.</source>
+            <translation>В этот раз не получилось посчитать игры.</translation>
         </message>
         <message id="epic.connected.games" numerus="yes">
             <source>I found %n game(s)</source>

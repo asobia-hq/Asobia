@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +34,8 @@ pub enum RunFailed {
     /// The program cannot run (not there, not the pinned one, nothing pinned).
     Tool(ToolError),
     Run(RunError),
+    /// A sign-in or a sign-out holds the account, or it left the list: nothing of it runs.
+    Unavailable,
 }
 
 /// Where a sign-in is.
@@ -86,6 +88,11 @@ pub enum SignInError {
     TooMany,
     /// The disk refused (the account's folder).
     Io,
+    /// A download, an update or another run of this account is on its way.
+    Busy,
+    /// Signed in again as another Epic account than the one of this row (its games would
+    /// pass to it): refused, and that sign-in forgotten.
+    OtherAccount,
 }
 
 /// Why a sign-out was refused.
@@ -113,9 +120,23 @@ pub struct Legendary {
     accounts: Accounts,
     spawner: Arc<dyn Spawner>,
     log: Box<dyn Fn(&str) + Send + Sync>,
-    /// Accounts with a run on its way.
-    busy: Mutex<Vec<AccountKey>>,
+    /// Which accounts have runs on their way, and which are held by a sign-in or a
+    /// sign-out (nothing else of theirs runs meanwhile).
+    marks: Mutex<Marks>,
     prerequisites: Mutex<()>,
+    /// Told when a run of the engine changed an account (signed out by legendary, a game
+    /// installed or gone): true when which accounts are signed in changed.
+    on_change: OnceLock<Box<dyn Fn(bool) + Send + Sync>>,
+}
+
+/// See [`Legendary::marks`].
+#[derive(Default)]
+struct Marks {
+    /// One entry per run on its way (an account may have several: an install and a
+    /// listing).
+    runs: Vec<AccountKey>,
+    /// Accounts a sign-in or a sign-out holds.
+    held: Vec<AccountKey>,
 }
 
 impl Legendary {
@@ -131,8 +152,9 @@ impl Legendary {
             accounts: Accounts::open(&data_dir.join("epic")),
             spawner,
             log,
-            busy: Mutex::new(Vec::new()),
+            marks: Mutex::new(Marks::default()),
             prerequisites: Mutex::new(()),
+            on_change: OnceLock::new(),
         }
     }
 
@@ -144,19 +166,51 @@ impl Legendary {
         &self.accounts
     }
 
+    /// What to call when a run of the engine changed an account (the daemon: the window's
+    /// news, and which stores get Download).
+    pub fn set_on_change(&self, hook: Box<dyn Fn(bool) + Send + Sync>) {
+        let _ = self.on_change.set(hook);
+    }
+
+    /// Tells the hook that an account changed.
+    pub fn changed(&self, sign_ins: bool) {
+        if let Some(hook) = self.on_change.get() {
+            hook(sign_ins);
+        }
+    }
+
     /// Whether any account is signed in (and the program can run on this system).
     pub fn any_signed_in(&self) -> bool {
         self.tool.pin().is_some() && !self.accounts.signed_in_keys().is_empty()
     }
 
-    /// Whether a run of the account is on its way.
+    /// Whether a run, a sign-in or a sign-out of the account is on its way.
     pub fn is_busy(&self, key: &AccountKey) -> bool {
-        self.busy().contains(key)
+        let marks = self.marks();
+        marks.runs.contains(key) || marks.held.contains(key)
     }
 
     /// Runs `command` for `account` (or for none: `-V`). See the runner for `on_line` and
-    /// `stop`.
+    /// `stop`. An account that a sign-in or a sign-out holds, or that is no longer in the
+    /// list, does not run ([`RunFailed::Unavailable`]): its folder may be going.
     pub fn run(
+        &self,
+        account: Option<&AccountKey>,
+        command: &Command,
+        on_line: &mut dyn FnMut(&str),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Ran, RunFailed> {
+        // Marked before anything else (the program's check takes a moment): a sign-out
+        // that comes meanwhile sees the run and waits.
+        let _mark = match account {
+            Some(key) => Some(RunMark::take(self, key).ok_or(RunFailed::Unavailable)?),
+            None => None,
+        };
+        self.run_held(account, command, on_line, stop)
+    }
+
+    /// [`Legendary::run`] for an account the caller holds already (or for none).
+    fn run_held(
         &self,
         account: Option<&AccountKey>,
         command: &Command,
@@ -175,11 +229,18 @@ impl Legendary {
             }
         };
         let folder = match account {
-            Some(key) => self.accounts.folder(key),
-            None => self.tool.probe_dir(),
+            Some(key) => {
+                // Its config.ini too (no update checks), should it have gone.
+                let _ = self.accounts.prepare(key);
+                self.accounts.folder(key)
+            }
+            None => {
+                let probe = self.tool.probe_dir();
+                let _ = std::fs::create_dir_all(&probe);
+                probe
+            }
         };
         let temp = self.tool.temp_dir();
-        let _ = std::fs::create_dir_all(&folder);
         let _ = std::fs::create_dir_all(&temp);
         let profile = command.profile();
         let call = Call {
@@ -190,7 +251,6 @@ impl Legendary {
             processes: profile.processes,
             memory: profile.memory,
         };
-        let _busy = account.map(|key| Busy::mark(self, key));
         let result = runner::run(
             self.spawner.as_ref(),
             &call,
@@ -212,7 +272,16 @@ impl Legendary {
     }
 
     /// Signs an account in through legendary's own window: a new one, or `again` (an
-    /// account whose sign-in went). `step` hears where it is; `stop` cancels it.
+    /// account whose sign-in went). `step` hears where it is; `stop` cancels it, until
+    /// the account is kept.
+    ///
+    /// ```text
+    /// hold the account (nothing else of it runs) -> auth (legendary's window)
+    ///   -> status (the name) -> again: another Epic account than this one? refused
+    ///   -> a new one that is here already? signed in: the new folder goes; signed out:
+    ///      the new sign-in moves to it -> list (the games) -> kept
+    /// cancelled at any step before it is kept: as if it never began
+    /// ```
     pub fn sign_in(
         &self,
         again: Option<&AccountKey>,
@@ -225,23 +294,34 @@ impl Legendary {
             return Err(SignInError::TooMany);
         }
         let key = again.cloned().unwrap_or_else(AccountKey::random);
+        let _hold = Hold::take(self, &key).ok_or(SignInError::Busy)?;
+        let before = self.accounts.get(&key);
+        if !new && before.is_none() {
+            return Err(SignInError::Failed);
+        }
+        // A sign-in again of an account that is signed in keeps its sign-in on failure.
+        let had_sign_in = self.accounts.signed_in(&key);
         self.accounts.prepare(&key).map_err(|_| SignInError::Io)?;
         let undo = |e: SignInError| {
             if new {
-                let _ = self.accounts.remove_folder(&key);
+                self.remove_new_folder(&key);
+            } else if !had_sign_in {
+                let _ = self.accounts.forget_credentials(&key);
             }
             Err(e)
         };
         step(SignInStep::Waiting);
-        let mut failure = None;
-        let result = self.run(
+        let mut first = None;
+        let mut telling = None;
+        let result = self.run_held(
             Some(&key),
             &Command::SignIn,
             &mut |line| {
-                if let Line::Failure(f) = output::read(line, false)
-                    && matches!(failure, None | Some(Failure::Other))
-                {
-                    failure = Some(f);
+                if let Line::Failure(f) = output::read(line, false) {
+                    first.get_or_insert(f);
+                    if matches!(telling, None | Some(Failure::Other)) {
+                        telling = Some(f);
+                    }
                 }
             },
             stop,
@@ -250,12 +330,12 @@ impl Legendary {
             Err(RunFailed::Tool(e)) => return undo(SignInError::Tool(e)),
             Err(RunFailed::Run(RunError::Stopped)) => return undo(SignInError::Cancelled),
             Err(RunFailed::Run(RunError::TimedOut)) => return undo(SignInError::TimedOut),
-            Err(RunFailed::Run(_)) => return undo(SignInError::Failed),
+            Err(_) => return undo(SignInError::Failed),
             Ok(ran) if ran.code != 0 || !self.accounts.signed_in(&key) => {
-                return undo(match failure {
-                    Some(Failure::Unreachable) => SignInError::Unreachable,
-                    // legendary's window closed without a sign-in.
-                    _ if ran.code != 0 && failure.is_none() => SignInError::Cancelled,
+                return undo(match (first, telling) {
+                    // legendary's window closed without a sign-in: it says so first.
+                    (Some(Failure::Aborted), _) => SignInError::Cancelled,
+                    (_, Some(Failure::Unreachable)) => SignInError::Unreachable,
                     _ => SignInError::Failed,
                 });
             }
@@ -263,69 +343,121 @@ impl Legendary {
         }
         step(SignInStep::Reading);
         let name = self
-            .run(Some(&key), &Command::Status, &mut |_| {}, stop)
+            .run_held(Some(&key), &Command::Status, &mut |_| {}, stop)
             .ok()
             .filter(|ran| ran.code == 0)
             .and_then(|ran| output::status(&ran.stdout))
             .and_then(|s| s.name);
-        // The same account signed in twice: the new folder goes, the old one stays.
+        if stop() {
+            return undo(SignInError::Cancelled);
+        }
+        // Signed in again as another Epic account: that account's games would pass to it.
+        if let (Some(before), Some(name)) = (&before, &name)
+            && before.name.as_ref().is_some_and(|old| old != name)
+        {
+            return undo(SignInError::OtherAccount);
+        }
         if new
             && let Some(name) = &name
-            && let Some(old) = self.accounts.list().into_iter().find(|a| {
-                a.key != key && a.name.as_ref() == Some(name) && self.accounts.signed_in(&a.key)
-            })
+            && let Some(old) = self
+                .accounts
+                .list()
+                .into_iter()
+                .find(|a| a.key != key && a.name.as_ref() == Some(name))
         {
-            let _ = self.accounts.remove_folder(&key);
-            return Ok(SignedIn {
-                installed: count(self.accounts.installed(&old.key).len()),
-                key: old.key,
-                name: Some(name.clone()),
-                games: old.games,
-                already: true,
-            });
+            return self.found_again(&key, old, name);
         }
         let games = self
-            .run(Some(&key), &Command::List, &mut |_| {}, stop)
+            .run_held(Some(&key), &Command::List, &mut |_| {}, stop)
             .ok()
             .filter(|ran| ran.code == 0)
             .and_then(|ran| output::games_listed(&ran.stdout));
-        let added = self.accounts.get(&key).map_or_else(now, |a| a.added);
+        if stop() {
+            return undo(SignInError::Cancelled);
+        }
         let account = Account {
             key: key.clone(),
-            name: name.clone(),
-            games,
-            added,
+            name: name
+                .clone()
+                .or_else(|| before.as_ref().and_then(|a| a.name.clone())),
+            games: games.or_else(|| before.as_ref().and_then(|a| a.games)),
+            added: before.as_ref().map_or_else(now, |a| a.added),
         };
+        let kept_name = account.name.clone();
+        let kept_games = account.games;
         if self.accounts.put(account).is_err() {
             return undo(SignInError::Io);
         }
         Ok(SignedIn {
-            installed: count(self.accounts.installed(&key).len()),
+            installed: count(self.accounts.installed(&key).map_or(0, |g| g.len())),
             key,
-            name,
-            games,
+            name: kept_name,
+            games: kept_games,
             already: false,
         })
     }
 
+    /// A new sign-in of an account that is in the list already (`old`): signed in, the
+    /// new folder goes; signed out (it kept its games), the new sign-in moves to it, so
+    /// one account has one row and keeps what it installed.
+    fn found_again(
+        &self,
+        new_key: &AccountKey,
+        old: Account,
+        name: &str,
+    ) -> Result<SignedIn, SignInError> {
+        if !self.accounts.signed_in(&old.key) {
+            let Some(_held) = Hold::take(self, &old.key) else {
+                self.remove_new_folder(new_key);
+                return Err(SignInError::Busy);
+            };
+            if self.accounts.move_credentials(new_key, &old.key).is_err() {
+                self.remove_new_folder(new_key);
+                return Err(SignInError::Io);
+            }
+        }
+        self.remove_new_folder(new_key);
+        Ok(SignedIn {
+            installed: count(self.accounts.installed(&old.key).map_or(0, |g| g.len())),
+            key: old.key,
+            name: Some(name.to_owned()),
+            games: old.games,
+            already: true,
+        })
+    }
+
+    /// Deletes the folder of a sign-in that is not kept. legendary's processes were just
+    /// ended and may still hold files there for a moment: it tries for up to two seconds.
+    fn remove_new_folder(&self, key: &AccountKey) {
+        for _ in 0..20 {
+            if self.accounts.remove_folder(key).is_ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        (self.log)("legendary: the folder of a sign-in that was not kept stayed");
+    }
+
     /// Signs an account out: legendary forgets its tokens (`auth --delete`), and Asobia
     /// deletes the token file if it stayed. An account with games legendary installed
-    /// stays in the list, signed out (its games keep their owner); any other goes with
-    /// its folder.
+    /// stays in the list, signed out (its games keep their owner), and so does one whose
+    /// list of installed games cannot be read; any other goes with its folder.
     pub fn sign_out(&self, key: &AccountKey) -> Result<(), SignOutError> {
         if self.accounts.get(key).is_none() {
             return Err(SignOutError::Unknown);
         }
-        if self.is_busy(key) {
-            return Err(SignOutError::Busy);
-        }
+        let _hold = Hold::take(self, key).ok_or(SignOutError::Busy)?;
         // Without the program (it went, or is not the pinned one) the file goes all the
         // same.
-        let _ = self.run(Some(key), &Command::SignOut, &mut |_| {}, &|| false);
+        let _ = self.run_held(Some(key), &Command::SignOut, &mut |_| {}, &|| false);
         self.accounts
             .forget_credentials(key)
             .map_err(|_| SignOutError::Io)?;
-        if self.accounts.installed(key).is_empty() {
+        if self
+            .accounts
+            .installed(key)
+            .is_some_and(|games| games.is_empty())
+        {
             self.accounts.remove(key).map_err(|_| SignOutError::Io)?;
         }
         Ok(())
@@ -368,32 +500,67 @@ impl Legendary {
             .unwrap_or_default()
     }
 
-    fn busy(&self) -> MutexGuard<'_, Vec<AccountKey>> {
-        self.busy.lock().unwrap_or_else(|p| p.into_inner())
+    fn marks(&self) -> MutexGuard<'_, Marks> {
+        self.marks.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
 
-/// An account marked busy while a run of it is on its way.
-struct Busy<'a> {
+/// A run of an account on its way; gone with it.
+struct RunMark<'a> {
     owner: &'a Legendary,
     key: AccountKey,
 }
 
-impl<'a> Busy<'a> {
-    fn mark(owner: &'a Legendary, key: &AccountKey) -> Self {
-        owner.busy().push(key.clone());
-        Self {
+impl<'a> RunMark<'a> {
+    /// `None` while a sign-in or a sign-out holds the account, or once it left the list.
+    fn take(owner: &'a Legendary, key: &AccountKey) -> Option<Self> {
+        let mut marks = owner.marks();
+        if marks.held.contains(key) || owner.accounts.get(key).is_none() {
+            return None;
+        }
+        marks.runs.push(key.clone());
+        Some(Self {
             owner,
             key: key.clone(),
+        })
+    }
+}
+
+impl Drop for RunMark<'_> {
+    fn drop(&mut self) {
+        let mut marks = self.owner.marks();
+        if let Some(at) = marks.runs.iter().position(|k| k == &self.key) {
+            marks.runs.swap_remove(at);
         }
     }
 }
 
-impl Drop for Busy<'_> {
+/// An account a sign-in or a sign-out holds: no other run of it starts meanwhile, and it
+/// is taken only while none is on its way. Gone with it.
+struct Hold<'a> {
+    owner: &'a Legendary,
+    key: AccountKey,
+}
+
+impl<'a> Hold<'a> {
+    fn take(owner: &'a Legendary, key: &AccountKey) -> Option<Self> {
+        let mut marks = owner.marks();
+        if marks.runs.contains(key) || marks.held.contains(key) {
+            return None;
+        }
+        marks.held.push(key.clone());
+        Some(Self {
+            owner,
+            key: key.clone(),
+        })
+    }
+}
+
+impl Drop for Hold<'_> {
     fn drop(&mut self) {
-        let mut busy = self.owner.busy();
-        if let Some(at) = busy.iter().position(|k| k == &self.key) {
-            busy.swap_remove(at);
+        let mut marks = self.owner.marks();
+        if let Some(at) = marks.held.iter().position(|k| k == &self.key) {
+            marks.held.swap_remove(at);
         }
     }
 }

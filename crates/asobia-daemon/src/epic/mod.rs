@@ -3,13 +3,17 @@
 //! over legendary (`asobia-legendary`, `docs/spec/legendary.md`).
 //!
 //! ```text
-//! epic.sign_in {get_tool?, account?} -> checks at once (pinned, network on, not busy, room,
-//!     legendary there or get_tool), then a thread:
+//! epic.sign_in {get_tool?, account?} -> checks at once (pinned, network on, not busy, the
+//!     account not busy, room, legendary there or get_tool), then a thread:
 //!     legendary missing or not the pinned one -> downloading (GitHub, one pinned redirect,
 //!         behind the network switch; size and SHA-256 checked) -> waiting (legendary's own
 //!         sign-in window) -> reading (status, list) -> done | failed | cancelled
 //!     each step: epic.changed (the whole state); done: the stores' Download worked out
 //!     again (Installs::providers_changed) and library.changed
+//!     the network switch turned off on the way: legendary's window closes, failed
+//!     (epic.network_off)
+//! a run of the engine changed an account (legendary signed it out, a game came or went):
+//!     epic.changed; its sign-in went: the stores' Download worked out again
 //! epic.sign_out {account} -> auth --delete, the token file deleted; epic.changed
 //! ```
 //!
@@ -149,7 +153,7 @@ impl Epic {
         online: Arc<dyn Fn() -> bool + Send + Sync>,
         log: Arc<Log>,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        let epic = Arc::new(Self {
             legendary,
             fetch,
             online,
@@ -159,7 +163,17 @@ impl Epic {
             slot: Mutex::new(Slot::default()),
             checked: Mutex::new(Checked::default()),
             thread: Mutex::new(None),
-        })
+        });
+        let me = Arc::downgrade(&epic);
+        epic.legendary.set_on_change(Box::new(move |sign_ins| {
+            if let Some(epic) = me.upgrade() {
+                epic.emit();
+                if sign_ins {
+                    epic.providers_changed();
+                }
+            }
+        }));
+        epic
     }
 
     pub fn set_events(&self, events: EventBus) {
@@ -203,7 +217,8 @@ impl Epic {
                 .into_iter()
                 .map(|a| EpicAccount {
                     signed_in: accounts.signed_in(&a.key),
-                    installed: u32::try_from(accounts.installed(&a.key).len()).unwrap_or(u32::MAX),
+                    installed: u32::try_from(accounts.installed(&a.key).map_or(0, |g| g.len()))
+                        .unwrap_or(u32::MAX),
                     account: a.key.as_str().to_owned(),
                     name: a.name,
                     games: a.games,
@@ -229,6 +244,11 @@ impl Epic {
         };
         if again.is_none() && !self.legendary.accounts().has_room() {
             return Err(RpcError::new(codes::EPIC_TOO_MANY));
+        }
+        // A download, an update or a removal of the account is on its way: its sign-in
+        // would run in the same folder.
+        if again.as_ref().is_some_and(|k| self.legendary.is_busy(k)) {
+            return Err(RpcError::new(codes::EPIC_ACCOUNT_BUSY));
         }
         if !(self.online)() {
             return Err(RpcError::new(codes::EPIC_NETWORK_OFF));
@@ -256,7 +276,11 @@ impl Epic {
         let me = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("epic sign-in".into())
-            .spawn(move || me.run_sign_in(again, needs_tool, &cancel));
+            .spawn(move || {
+                // Whatever happens on the way (even a panic), the slot is freed at the end.
+                let _free = Ending(&me);
+                me.run_sign_in(again, needs_tool, &cancel);
+            });
         match spawned {
             Ok(handle) => {
                 // The one before has ended (only one sign-in runs at a time).
@@ -329,6 +353,9 @@ impl Epic {
             self.slot().downloading = false;
             self.set_phase(EpicSignInPhase::Waiting);
         }
+        // The network switch turned off ends the sign-in too: legendary's window and its
+        // listing go online (`docs/spec/legendary.md`).
+        let switched_off = || !(self.online)();
         let result = self.legendary.sign_in(
             again.as_ref(),
             &|step| {
@@ -337,7 +364,7 @@ impl Epic {
                     SignInStep::Reading => EpicSignInPhase::Reading,
                 });
             },
-            &|| cancel.load(Ordering::Acquire),
+            &|| cancel.load(Ordering::Acquire) || switched_off(),
         );
         let view = match result {
             Ok(signed) => {
@@ -356,7 +383,14 @@ impl Epic {
             }
             Err(e) => {
                 let (view, word) = match e {
+                    SignInError::Cancelled if switched_off() && !cancel.load(Ordering::Acquire) => {
+                        (failed(&codes::EPIC_NETWORK_OFF), "network off")
+                    }
                     SignInError::Cancelled => (phase(EpicSignInPhase::Cancelled), "cancelled"),
+                    SignInError::Busy => (failed(&codes::EPIC_ACCOUNT_BUSY), "account busy"),
+                    SignInError::OtherAccount => {
+                        (failed(&codes::EPIC_OTHER_ACCOUNT), "another account")
+                    }
                     SignInError::Unreachable => (failed(&codes::EPIC_UNREACHABLE), "unreachable"),
                     SignInError::TooMany => (failed(&codes::EPIC_TOO_MANY), "too many"),
                     SignInError::Tool(ToolError::Bad) => {
@@ -490,6 +524,20 @@ impl Epic {
 
     fn thread(&self) -> MutexGuard<'_, Option<JoinHandle<()>>> {
         self.thread.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// Frees the sign-in slot when the sign-in's thread ends, should it end without saying how
+/// (a panic): a slot left taken would refuse every later sign-in (`epic.busy`) and keep the
+/// daemon from ever counting as idle.
+struct Ending<'a>(&'a Epic);
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        if self.0.slot().running {
+            self.0.log.line("epic: a sign-in ended without a word");
+            self.0.end(failed(&codes::EPIC_SIGN_IN_FAILED));
+        }
     }
 }
 

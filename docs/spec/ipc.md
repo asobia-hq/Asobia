@@ -421,17 +421,19 @@ Every failed call answers with this error object:
 | 1609 | `install.signed_out` | no | (1.16) a job failed: the store account the engine needs is signed out, or its sign-in no longer works |
 | 1610 | `install.not_owned` | no | (1.16) a job failed: no signed-in account owns the game |
 | 1611 | `install.network_off` | yes | (1.16) a job failed: the network switch (`trailers.download`) is off |
+| 1612 | `install.files_left` | no | (1.16) an uninstall could not delete all of the game's files; what stays is to be deleted by hand (the engine forgot the game all the same) |
 | 1701 | `epic.unsupported` | no | (1.16) `epic.sign_in`: no legendary is pinned for this system |
 | 1702 | `epic.tool_missing` | no | (1.16) `epic.sign_in`: legendary is not downloaded; the window asks the user, then calls again with `get_tool` |
 | 1703 | `epic.busy` | no | (1.16) `epic.sign_in`: a sign-in is on its way already |
 | 1704 | `epic.unknown_account` | no | (1.16) `epic.sign_in`, `epic.sign_out`: no such account |
-| 1705 | `epic.account_busy` | yes | (1.16) `epic.sign_out`: a run of the account (a download, an update) is on its way |
-| 1706 | `epic.network_off` | no | (1.16) `epic.sign_in`: the network switch is off |
+| 1705 | `epic.account_busy` | yes | (1.16) `epic.sign_out`, `epic.sign_in {account}` (at once, or in `epic.changed`): a run of the account (a download, an update) is on its way |
+| 1706 | `epic.network_off` | no | (1.16) `epic.sign_in`: the network switch is off; in `epic.changed`: it was turned off during the sign-in, which ended |
 | 1707 | `epic.too_many` | no | (1.16) `epic.sign_in`: 8 accounts already |
-| 1708 | `epic.sign_in_failed` | yes | (1.16) in `epic.changed`: the sign-in did not work (legendary's window closed without one, or it ran out of time) |
+| 1708 | `epic.sign_in_failed` | yes | (1.16) in `epic.changed`: the sign-in did not work (legendary said why not, or it ran out of time). legendary's window closed by the user without a sign-in is `cancelled`, not this |
 | 1709 | `epic.unreachable` | yes | (1.16) in `epic.changed`: Epic's servers did not answer during the sign-in |
 | 1710 | `epic.tool_bad` | yes | (1.16) in `epic.changed`: the legendary downloaded or on the disk is not the pinned one; it never runs |
 | 1711 | `epic.tool_download_failed` | yes | (1.16) in `epic.changed`: legendary could not be downloaded |
+| 1712 | `epic.other_account` | yes | (1.16) in `epic.changed`: `epic.sign_in {account}` signed in as another Epic account than that row's (its games would pass to it): refused, that sign-in forgotten |
 | 2001 | `saves.unknown_snapshot` | no | no such snapshot of this game |
 | 2002 | `saves.plan_changed` | no | the files changed since the plan; plan again |
 | 2003 | `saves.nothing_to_undo` | no | no restore of this game that ran and can be taken back |
@@ -528,7 +530,7 @@ client does not know read as `unknown`.
 | `installs.resume` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job` |
 | `installs.cancel` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job`, `install.files_going` |
 | `epic.accounts` (1.16, feature `epic_accounts`) | `{}` | `EpicState` | |
-| `epic.sign_in` (1.16, feature `epic_accounts`) | `{get_tool?: bool, account?: string}` | `{}` (the steps come as `epic.changed`) | `epic.unsupported`, `epic.tool_missing`, `epic.network_off`, `epic.busy`, `epic.too_many`, `epic.unknown_account` |
+| `epic.sign_in` (1.16, feature `epic_accounts`) | `{get_tool?: bool, account?: string}` | `{}` (the steps come as `epic.changed`) | `epic.unsupported`, `epic.tool_missing`, `epic.network_off`, `epic.busy`, `epic.too_many`, `epic.unknown_account`, `epic.account_busy` |
 | `epic.sign_in_cancel` (1.16, feature `epic_accounts`) | `{}` | `{}` | |
 | `epic.sign_out` (1.16, feature `epic_accounts`) | `{account: string}` | `{}` | `epic.unsupported`, `epic.unknown_account`, `epic.account_busy` |
 | `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool, movie?: string, lang?: string, quality?: "480" \| "720" \| "1080", from_ms?: u32, release?: bool}` (1.9: `movie`, `lang`, feature `movies`; 1.10: `quality`, feature `trailer_quality`; 1.12: `from_ms`, `release`, feature `trailer_switch`) | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8, length_ms?: u32, quality?: string, start_ms?: u32}` (1.9: `length_ms`; 1.10: `quality`; 1.12: `start_ms`) | `library.unknown_game`, `net.unavailable`, `net.rate_limited`; with `movie` also `rpc.invalid_params` (an id that is not one of the game's movies, or a game with no Steam copy) |
@@ -1518,11 +1520,23 @@ the window. Every account is signed in at once (one legendary folder each).
   window is open), `reading`, then `done` (`account`, `already` when that
   account was there), `failed` (`error`: `epic.sign_in_failed`,
   `epic.unreachable`, `epic.tool_bad`, `epic.tool_download_failed`,
-  `epic.network_off`) or `cancelled` (`epic.sign_in_cancel`). After `done`
-  the library changes (`library.changed`): Epic games get Download.
+  `epic.tool_missing` (legendary went or cannot be read: the window asks
+  again), `epic.network_off` (also when the switch turns off on the way),
+  `epic.unsupported`, `epic.too_many`, `epic.account_busy`,
+  `epic.other_account`) or `cancelled` (`epic.sign_in_cancel`, or the user
+  closed legendary's window). After `done` the library changes
+  (`library.changed`): Epic games get Download.
+- A new sign-in of an account that is listed already: signed in, `done` with
+  `already` and nothing changes; signed out (it kept its games), the new
+  sign-in moves to that row (`already`). A sign-in again (`account`) as another
+  Epic account than the row's is `epic.other_account`.
 - `epic.sign_out {account}`: legendary forgets the account's tokens. An
   account with games Asobia installed through it stays listed, signed out
-  (`epic.sign_in {account}` signs it in again); any other goes.
+  (`epic.sign_in {account}` signs it in again), and so does one whose list of
+  installed games cannot be read; any other goes.
+- A run of the engine that changes an account (legendary finds its sign-in
+  expired and drops it, a game comes or goes) sends `epic.changed`; when its
+  sign-in went, the library changes too (Epic games say `sign_in` again).
 - Nothing about an account goes to the daemon's log: only legendary's command
   names, exit codes and times.
 

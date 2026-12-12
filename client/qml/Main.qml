@@ -674,8 +674,8 @@ Window {
     function epicAdd(from) {
         epicAccounts.add(from)
     }
-    function epicSignInAgain(account, from) {
-        epicAccounts.signInAgain(account, from)
+    function epicSignInAgain(account, name, from) {
+        epicAccounts.signInAgain(account, name, from)
     }
     function epicSignOut(account, name, from) {
         epicAccounts.signOut(account, name, from)
@@ -1117,6 +1117,10 @@ Window {
                 app.closeFilters()
             else if (languageSheet.open)
                 languageSheet.open = false
+            // An Epic account's dialog over the settings (its own Esc when it has the focus):
+            // closing it cancels a sign-in on its way, and the settings stay.
+            else if (epicAccounts.open)
+                epicAccounts.close()
             // The settings over the screen first: what they came over stays.
             else if (app.settingsOpen) {
                 if (!app.settingsPage.dismiss())

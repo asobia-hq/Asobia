@@ -224,8 +224,10 @@ QtObject {
         case "install.signed_out": return qsTrId("install.error.signed_out")
         //% "None of your Epic accounts has “%1”."
         case "install.not_owned": return qsTrId("install.error.not_owned").arg(name)
-        //% "Downloads from stores are off in the settings. Turn them on, and I'll go on."
+        //% "Downloads from stores are off in the settings (“Pictures and trailers from stores”). Turn them on and try again."
         case "install.network_off": return qsTrId("install.error.network_off")
+        //% "Some of the files of “%1” stayed on the disk. Delete them from its folder by hand."
+        case "install.files_left": return qsTrId("install.error.files_left").arg(name)
         }
         if (kind.startsWith("saves.") || kind === "launch.pre_snapshot_incomplete")
             //% "I couldn't copy all the saves, so I left the game on the disk. Delete it again to go without a copy."
@@ -523,6 +525,8 @@ QtObject {
         case "epic.unknown_account": return qsTrId("epic.error.unknown_account")
         //% "I'm downloading or updating a game of this account. Sign out when I'm done."
         case "epic.account_busy": return qsTrId("epic.error.account_busy")
+        //% "That's another Epic account. Sign in with this row's account, or add the other one with Add."
+        case "epic.other_account": return qsTrId("epic.error.other_account")
         }
         return errorKind(kind)
     }
