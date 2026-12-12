@@ -2310,5 +2310,51 @@
             <source>Try again</source>
             <translation>다시 시도</translation>
         </message>
+        <message id="install.downloading_percent">
+            <source>Downloading · %1%</source>
+            <translation>다운로드 중 · %1%</translation>
+        </message>
+        <message id="downloads.summary" numerus="yes">
+            <source>%n game(s) · %1%</source>
+            <translation>
+                <numerusform>게임 %n개 · %1%</numerusform>
+            </translation>
+        </message>
+        <message id="install.drive_room">
+            <source>%1 free, %2 left after</source>
+            <translation>여유 공간 %1, 설치 후 %2 남아요</translation>
+        </message>
+        <message id="install.drive_short">
+            <source>Not enough room: %1 more needed</source>
+            <translation>공간이 부족해요. %1 더 필요해요</translation>
+        </message>
+        <message id="install.waiting_turn">
+            <source>Waiting my turn</source>
+            <translation>차례를 기다리는 중이에요</translation>
+        </message>
+        <message id="downloads.retry">
+            <source>Try again</source>
+            <translation>다시 시도</translation>
+        </message>
+        <message id="downloads.stop">
+            <source>Stop</source>
+            <translation>중지</translation>
+        </message>
+        <message id="epic.connect">
+            <source>Connect Epic</source>
+            <translation>Epic 연결</translation>
+        </message>
+        <message id="install.where">
+            <source>Where to install</source>
+            <translation>설치할 위치</translation>
+        </message>
+        <message id="install.pick_drive">
+            <source>Pick another drive</source>
+            <translation>다른 드라이브 선택</translation>
+        </message>
+        <message id="game.menu.wait_for_job">
+            <source>Wait until I&apos;m done with this game first</source>
+            <translation>이 게임 작업이 끝날 때까지 기다려 주세요</translation>
+        </message>
     </context>
 </TS>

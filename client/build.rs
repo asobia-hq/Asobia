@@ -43,6 +43,7 @@ const QML_FILES: &[&str] = &[
     "qml/parts/AddGame.qml",
     "qml/SmokeAddGame.qml",
     "qml/SmokeInstalls.qml",
+    "qml/SmokeInstallKit.qml",
     "qml/SmokeSaves.qml",
     "qml/parts/SaveCopies.qml",
     "qml/parts/CopyList.qml",

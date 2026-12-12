@@ -163,6 +163,12 @@ Item {
         id: installsWalk
         smoke: smoke
     }
+    // The kit's parts for downloads (SmokeInstallKit.qml): their walk after the downloads'
+    // walk, and their gallery (ASOBIA_PROBE=installkit).
+    SmokeInstallKit {
+        id: installKit
+        smoke: smoke
+    }
     // ASOBIA_PROBE=covers: covers at every screen scale, on the GPU.
     SmokeCovers {
         id: coversProbe
@@ -1001,6 +1007,9 @@ Item {
                 layoutProbe.begin()
             if (smoke.probe === "covers")
                 coversProbe.begin()
+            // ASOBIA_PROBE=installkit: the gallery of the kit's download parts.
+            if (smoke.probe === "installkit")
+                installKit.pictures()
             if (smoke.probe === "marquee")
                 marqueeProbe.start()
             if (smoke.probe === "picker")
@@ -1062,6 +1071,9 @@ Item {
                 sortBench.start()
             else if (b.env("ASOBIA_BENCH") === "parts")
                 partsBench.run()
+            // ASOBIA_SMOKE_ONLY=installkit: only the walk of the kit's download parts.
+            else if (b.env("ASOBIA_SMOKE_ONLY") === "installkit")
+                installKit.begin(() => smoke.finish())
             else
                 walk.start()
         }
@@ -4030,6 +4042,8 @@ import Asobia.App
                 () => { addGameWalk.begin(() => extra.next()); return "wait" },
                 // Asobia's own downloads with the fake engine (SmokeInstalls.qml).
                 () => { installsWalk.begin(() => extra.next()); return "wait" },
+                // The kit's parts for downloads, before the surfaces use them (SmokeInstallKit.qml).
+                () => { installKit.begin(() => extra.next()); return "wait" },
                 // The Saves page (SmokeSaves.qml).
                 () => { savesWalk.begin(() => extra.next()); return "wait" },
                 // The settings over the screen and the rail around a game page (SmokeOverlay.qml).

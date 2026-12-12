@@ -62,6 +62,7 @@ client/
     SmokeOverlay.qml        its walk through the settings sheet and the rail around a game page
     SmokeAddGame.qml        its walk through adding a game of one's own
     SmokeInstalls.qml       its walk through Asobia's own downloads
+    SmokeInstallKit.qml     its walk through the kit's download parts, and their gallery (ASOBIA_PROBE=installkit)
     SmokeTabs.qml           its walk through the game page's tabs
     VideoBench.qml          the smoke test's scene of clipped videos (probes, bench)
     SmokeCovers.qml         its check of covers at every screen scale, on the GPU (scene: CoverBench.qml)
@@ -105,6 +106,12 @@ client/
     qml/ModalDialog.qml     questions and warnings: a dialog in the middle of the window
     qml/ModalSheet.qml      the bottom sheet (the filters; kept for a phone-sized window)
     qml/Marquee.qml         a line that runs like a ticker when it does not fit (card titles)
+    qml/ProgressLine.qml    a download's line (M3 Expressive: fill, gap, track, stop dot); CircularProgress.qml its ring
+    qml/ProgressMotion.qml  how both move: only toward the daemon's newest number, never on their own
+    qml/PlayPill.qml        the game page's Play that becomes the download and then Play again
+    qml/ChoiceCard.qml      a card to choose one of several by (the drives of the Download dialog)
+    qml/SidePane.qml        a pane from the trailing edge: beside the content when there is room, over it otherwise
+    qml/ColourSpring.qml    a colour that blends to its new state on an effects spring
     qml/...                 buttons, chips, badge, rail, search bar, snackbar, shapes,
                             the brand mark
     assets/fonts/           Roboto Flex (OFL-1.1), Material Symbols Rounded (Apache-2.0), subset
@@ -597,6 +604,17 @@ picture is the graphics API's (`Backend.smokeGrab`) at the exact size whatever t
 one picture per run (`ASOBIA_PROBE_ONLY`), as for `page`. Pictures of a hidden window are
 taken without its animations running, so a viewer or a dialog that opens with a motion is
 caught at its start: take those with the visible window.
+
+`ASOBIA_PROBE=installkit` is the gallery of the kit's download parts (`qml/SmokeInstallKit.qml`):
+in a window of its own (offscreen, never on a screen) it lays out every part in every state
+(lines and rings in the theme and the art tones at several widths, Play in each mode, drive
+cards in groups of 1, 2, 3 and 5, the rail with Downloads collapsed and expanded at 600, 1080
+and 1440 px, the side pane at 960, 1280 and 1920 px, the danger button, the snackbar's action,
+the menu's note), on the dark and the light theme, and saves each with `grabToImage` into
+`ASOBIA_GALLERY_DIR`, one PNG per scene (`lines-dark.png`, `rail-collapsed-600.png`, ...).
+With less motion on, so each part stands at its state. `ASOBIA_SMOKE_ONLY=installkit` runs only
+their walk (states, motion and keyboard paths), which the ordinary walk runs after the
+downloads' walk.
 
 `ASOBIA_PROBE=video` and `ASOBIA_PROBE=videobench` (same environment) check clipped video on the
 GPU. The software renderer draws no video, and a grab of a hidden window makes a new graphics

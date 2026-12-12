@@ -2310,5 +2310,51 @@
             <source>Try again</source>
             <translation>もう一度試す</translation>
         </message>
+        <message id="install.downloading_percent">
+            <source>Downloading · %1%</source>
+            <translation>ダウンロード中 · %1%</translation>
+        </message>
+        <message id="downloads.summary" numerus="yes">
+            <source>%n game(s) · %1%</source>
+            <translation>
+                <numerusform>ゲーム %n 本 · %1%</numerusform>
+            </translation>
+        </message>
+        <message id="install.drive_room">
+            <source>%1 free, %2 left after</source>
+            <translation>空き %1、インストール後は %2</translation>
+        </message>
+        <message id="install.drive_short">
+            <source>Not enough room: %1 more needed</source>
+            <translation>空き容量が足りません。あと %1 必要です</translation>
+        </message>
+        <message id="install.waiting_turn">
+            <source>Waiting my turn</source>
+            <translation>順番を待っています</translation>
+        </message>
+        <message id="downloads.retry">
+            <source>Try again</source>
+            <translation>もう一度試す</translation>
+        </message>
+        <message id="downloads.stop">
+            <source>Stop</source>
+            <translation>中止</translation>
+        </message>
+        <message id="epic.connect">
+            <source>Connect Epic</source>
+            <translation>Epic を連携</translation>
+        </message>
+        <message id="install.where">
+            <source>Where to install</source>
+            <translation>インストール先</translation>
+        </message>
+        <message id="install.pick_drive">
+            <source>Pick another drive</source>
+            <translation>別のドライブを選ぶ</translation>
+        </message>
+        <message id="game.menu.wait_for_job">
+            <source>Wait until I&apos;m done with this game first</source>
+            <translation>このゲームの作業が終わるまで待ってください</translation>
+        </message>
     </context>
 </TS>

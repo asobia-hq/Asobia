@@ -2331,5 +2331,52 @@
             <source>Try again</source>
             <translation>Intentar de nuevo</translation>
         </message>
+        <message id="install.downloading_percent">
+            <source>Downloading · %1%</source>
+            <translation>Descargando · %1 %</translation>
+        </message>
+        <message id="downloads.summary" numerus="yes">
+            <source>%n game(s) · %1%</source>
+            <translation>
+                <numerusform>%n juego · %1 %</numerusform>
+                <numerusform>%n juegos · %1 %</numerusform>
+            </translation>
+        </message>
+        <message id="install.drive_room">
+            <source>%1 free, %2 left after</source>
+            <translation>%1 libres, quedarán %2</translation>
+        </message>
+        <message id="install.drive_short">
+            <source>Not enough room: %1 more needed</source>
+            <translation>No hay espacio suficiente: faltan %1</translation>
+        </message>
+        <message id="install.waiting_turn">
+            <source>Waiting my turn</source>
+            <translation>Esperando mi turno</translation>
+        </message>
+        <message id="downloads.retry">
+            <source>Try again</source>
+            <translation>Intentar de nuevo</translation>
+        </message>
+        <message id="downloads.stop">
+            <source>Stop</source>
+            <translation>Detener</translation>
+        </message>
+        <message id="epic.connect">
+            <source>Connect Epic</source>
+            <translation>Conectar Epic</translation>
+        </message>
+        <message id="install.where">
+            <source>Where to install</source>
+            <translation>Dónde instalar</translation>
+        </message>
+        <message id="install.pick_drive">
+            <source>Pick another drive</source>
+            <translation>Elegir otra unidad</translation>
+        </message>
+        <message id="game.menu.wait_for_job">
+            <source>Wait until I&apos;m done with this game first</source>
+            <translation>Espera a que termine con este juego</translation>
+        </message>
     </context>
 </TS>

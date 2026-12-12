@@ -2310,5 +2310,51 @@
             <source>Try again</source>
             <translation>重试</translation>
         </message>
+        <message id="install.downloading_percent">
+            <source>Downloading · %1%</source>
+            <translation>正在下载 · %1%</translation>
+        </message>
+        <message id="downloads.summary" numerus="yes">
+            <source>%n game(s) · %1%</source>
+            <translation>
+                <numerusform>%n 个游戏 · %1%</numerusform>
+            </translation>
+        </message>
+        <message id="install.drive_room">
+            <source>%1 free, %2 left after</source>
+            <translation>可用 %1，安装后剩余 %2</translation>
+        </message>
+        <message id="install.drive_short">
+            <source>Not enough room: %1 more needed</source>
+            <translation>空间不足：还需要 %1</translation>
+        </message>
+        <message id="install.waiting_turn">
+            <source>Waiting my turn</source>
+            <translation>正在排队等候</translation>
+        </message>
+        <message id="downloads.retry">
+            <source>Try again</source>
+            <translation>再试一次</translation>
+        </message>
+        <message id="downloads.stop">
+            <source>Stop</source>
+            <translation>停止</translation>
+        </message>
+        <message id="epic.connect">
+            <source>Connect Epic</source>
+            <translation>连接 Epic</translation>
+        </message>
+        <message id="install.where">
+            <source>Where to install</source>
+            <translation>安装位置</translation>
+        </message>
+        <message id="install.pick_drive">
+            <source>Pick another drive</source>
+            <translation>选择其他磁盘</translation>
+        </message>
+        <message id="game.menu.wait_for_job">
+            <source>Wait until I&apos;m done with this game first</source>
+            <translation>请等我先处理完这个游戏</translation>
+        </message>
     </context>
 </TS>
