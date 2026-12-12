@@ -27,6 +27,8 @@
 //! | `installs.pause` (1.15) | [`jobs::JobRef`] | [`NoResult`](crate::method::NoResult) |
 //! | `installs.resume` (1.15) | [`jobs::JobRef`] | [`NoResult`](crate::method::NoResult) |
 //! | `installs.cancel` (1.15) | [`jobs::JobRef`] | [`NoResult`](crate::method::NoResult) |
+//! | `installs.plan` (draft, feature `install_plan`) | [`install_plan::PlanParams`] | [`install_plan::InstallPlan`] |
+//! | `installs.start` (draft, feature `install_plan`) | [`install_plan::StartParams`] | [`installs::InstallStarted`] |
 //! | `game.trailer` (1.1; 1.9: `movie`, `lang`; 1.10: `quality`; 1.12: `from_ms`, `release`) | [`library::GameTrailerParams`] | [`library::GameTrailerResult`] |
 //! | `game.launch` (1.4) | [`launch::GameLaunchParams`] | [`jobs::JobTicket`] |
 //! | `saves.list` | [`GameRef`] | [`saves::SavesListResult`] |
@@ -68,6 +70,7 @@ pub mod add;
 pub mod epic;
 pub mod events;
 pub mod handshake;
+pub mod install_plan;
 pub mod installs;
 pub mod jobs;
 pub mod launch;

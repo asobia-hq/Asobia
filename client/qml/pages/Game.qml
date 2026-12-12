@@ -153,7 +153,7 @@ FocusScope {
     }
     readonly property bool jobFailed: job === null && lastJob !== null && lastJob.state === "failed"
                                       && (lastJob.verb === "install" || lastJob.verb === "repair")
-                                      && !shell.jobDismissed(lastJob)
+                                      && !shell.jobDismissed(lastJob) && shell.failActionLabel(lastJob) !== ""
     // The pill's mode (kit PlayPill): "job", "failed", "connect" (an Epic game before Epic is
     // signed in), "download" or "play".
     readonly property string pillMode: job !== null ? "job"
@@ -201,13 +201,18 @@ FocusScope {
             shell.openDownloads()
             break
         case "failed":
-            shell.retryJob(lastJob)
+            shell.retryJob(lastJob, playButton)
             break
         case "connect":
-            shell.openSettings()
+            // The consent, the sign-in, then the game's Download asks its question
+            // (Main.connectEpic); where the window cannot sign in, the settings say why.
+            if (detail.backend.canEpic)
+                shell.connectEpic(game, playButton)
+            else
+                shell.openSettings()
             break
         case "download":
-            shell.install(game)
+            shell.install(game, playButton)
             break
         default:
             shell.play(game)
@@ -216,8 +221,8 @@ FocusScope {
     readonly property string pillLabel: {
         switch (pillMode) {
         case "job": return Format.jobState(job)
-        //% "Try again"
-        case "failed": return qsTrId("downloads.retry")
+        // Try again, or the fix the failure asks for (Format.jobFix: "Turn on", "Sign in again").
+        case "failed": return shell.failActionLabel(lastJob)
         //% "Connect Epic"
         case "connect": return qsTrId("epic.connect")
         }

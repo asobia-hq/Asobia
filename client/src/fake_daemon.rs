@@ -230,6 +230,8 @@ fn start_full(
             crate::install_link::FEATURE_INSTALLS.into(),
             // Epic accounts (protocol 1.16): a made-up legendary and sign-in, `fake_epic.rs`.
             crate::epic_link::FEATURE_EPIC_ACCOUNTS.into(),
+            // The Download dialog's questions (draft): made-up disks, `fake_install.rs`.
+            asobia_rpc::methods::install_plan::FEATURE.into(),
         ],
     };
     let installs = crate::fake_install::FakeInstalls::new();
@@ -397,6 +399,16 @@ pub(crate) fn trailer_quality_setting() -> String {
 fn stored_settings() -> &'static Mutex<Map<String, Value>> {
     static STORED: std::sync::OnceLock<Mutex<Map<String, Value>>> = std::sync::OnceLock::new();
     STORED.get_or_init(|| Mutex::new(Map::new()))
+}
+
+/// The games' own network switch (`installs.download`, D11) as kept now: on unless a
+/// `false` is stored (the fake engine's jobs fail at their start while it is off).
+pub(crate) fn game_downloads_on() -> bool {
+    stored_settings()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(settings::keys::INSTALLS_DOWNLOAD)
+        != Some(&Value::Bool(false))
 }
 
 /// `settings.get` as the daemon answers it: the stored value, else the default.
@@ -662,6 +674,7 @@ fn install_methods(
     library: Arc<Vec<GameSummary>>,
     installs: Arc<crate::fake_install::FakeInstalls>,
 ) -> Router {
+    use asobia_rpc::methods::install_plan::{InstallsPlan, InstallsStart, PlanParams, StartParams};
     use asobia_rpc::methods::installs::{
         GameRepair, GameUninstall, GameUpdate, InstallsCancel, InstallsList, InstallsPause,
         InstallsResume, UninstallParams,
@@ -681,8 +694,23 @@ fn install_methods(
         Arc::clone(&installs),
         installs,
     );
-    let (s1, s2, s3) = (Arc::clone(&shown), Arc::clone(&shown), shown);
+    let (s1, s2, s3, s4, s5) = (
+        Arc::clone(&shown),
+        Arc::clone(&shown),
+        Arc::clone(&shown),
+        Arc::clone(&shown),
+        shown,
+    );
+    let (i8, i9) = (Arc::clone(&i1), Arc::clone(&i1));
     router
+        .method::<InstallsPlan, _>(move |params: PlanParams, _| {
+            let game = s4(&i8, &params.game)?;
+            i8.plan(&game, &params)
+        })
+        .method::<InstallsStart, _>(move |params: StartParams, _| {
+            let game = s5(&i9, &params.game)?;
+            i9.start(&game, &params.plan)
+        })
         .method::<GameUpdate, _>(move |params: GameRef, _| {
             let game = s1(&i1, &params.game)?;
             i1.update(&game, asobia_install::Verb::Update)

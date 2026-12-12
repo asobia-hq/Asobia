@@ -7,6 +7,16 @@
 //! (`install.unreachable`), so the window shows a failure in its own words. An uninstall
 //! pretends to copy the saves for a moment, then removes the game. Zephyr Vale stays
 //! without Download, as a daemon with no engine for it shows it (protocol 1.14).
+//!
+//! The Download dialog's questions (draft, feature `install_plan`): two made-up disks, D
+//! ("Games", room enough) and C ("System", 2.5 GB free, too little), the folder
+//! `Games\Zinnia Falls`; "Change" picks, in turn, a folder of Windows (refused: `system`)
+//! and the first one again. Nothing is read from the real disks.
+//!
+//! The games' own network switch (`installs.download`, D11): while it is off, a download, an
+//! update or a check of files fails at its start as the real engine's do
+//! (`install.network_off`, retryable). A download already running goes on (the fake
+//! engine does not look at the network).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -20,6 +30,7 @@ use asobia_install::{
 use asobia_rpc::error::codes;
 use asobia_rpc::methods::GameId;
 use asobia_rpc::methods::events::{LibraryChanged, LibraryChangedEvent};
+use asobia_rpc::methods::install_plan::{InstallPlan, PlanDisk, PlanParams, PlanSaves};
 use asobia_rpc::methods::installs::{
     InstallChangedEvent, InstallJob, InstallPhase, InstallStage, InstallStarted, InstallVerb,
     InstallsListResult, UninstallParams,
@@ -39,6 +50,13 @@ pub const ENGINE: &str = "fake";
 const STEPS: u32 = 40;
 /// Bytes of the game.
 const SIZE: u64 = 3_400_000_000;
+/// What it takes on the disk once installed.
+const ON_DISK: u64 = 4_100_000_000;
+/// The made-up disks of the Download dialog: (id, name, free, total).
+const DISKS: [(&str, &str, u64, u64); 2] = [
+    ("C", "System", 2_500_000_000, 255_000_000_000),
+    ("D", "Games", 128_000_000_000, 1_000_000_000_000),
+];
 
 /// How long one step takes: `ASOBIA_FAKE_INSTALL_TICK_MS`, else 100 ms (4 s a download).
 fn tick() -> Duration {
@@ -55,6 +73,8 @@ pub struct FakeInstalls {
     events: Arc<OnceLock<EventBus>>,
     /// Installs and uninstalls that ended done: the listing's version moves with them.
     changes: Arc<AtomicU64>,
+    /// "Change" in the Download dialog, pressed so many times: odd, a folder of Windows.
+    picks: AtomicU64,
 }
 
 impl FakeInstalls {
@@ -83,7 +103,9 @@ impl FakeInstalls {
         let scheduler = Scheduler::new(
             Queue::new(1),
             vec![Arc::new(engine) as Arc<dyn InstallEngine>],
-            Arc::new(FakeHooks),
+            Arc::new(FakeHooks {
+                downloads_on: Arc::new(crate::fake_daemon::game_downloads_on),
+            }),
             sink,
             Timing::default(),
         );
@@ -91,7 +113,77 @@ impl FakeInstalls {
             scheduler,
             events,
             changes,
+            picks: AtomicU64::new(0),
         })
+    }
+
+    /// `installs.plan` of a game the fake engine downloads: the made-up disks, the folder,
+    /// what it takes. Refused as `game.install` would be.
+    pub fn plan(&self, game: &GameSummary, params: &PlanParams) -> Result<InstallPlan, RpcError> {
+        if game.installed || game.install_block.is_some() || game.provider != "epic" {
+            return Err(RpcError::new(codes::NOT_INSTALLABLE));
+        }
+        if let Some(job) = self.scheduler.active_of(&game.id.0) {
+            return Err(RpcError::new(codes::INSTALL_GAME_BUSY).with("job", job.id.0));
+        }
+        let picks = if params.pick_folder {
+            self.picks.fetch_add(1, Ordering::AcqRel) + 1
+        } else {
+            self.picks.load(Ordering::Acquire)
+        };
+        let windows = picks % 2 == 1;
+        let disk = params
+            .disk
+            .as_deref()
+            .filter(|d| DISKS.iter().any(|(id, ..)| id == d))
+            .unwrap_or("D");
+        Ok(InstallPlan {
+            plan: format!("fake-plan-{disk}-{}", u8::from(windows)),
+            download_bytes: Some(SIZE),
+            disk_bytes: Some(ON_DISK),
+            disks: DISKS
+                .iter()
+                .map(|&(id, name, free, total)| PlanDisk {
+                    id: id.into(),
+                    name: name.into(),
+                    free_bytes: free,
+                    total_bytes: total,
+                })
+                .collect(),
+            disk: disk.into(),
+            folder: format!(
+                "{}\\{}",
+                if windows { "Windows" } else { "Games" },
+                game.title
+            ),
+            folder_refused: windows.then(|| "system".into()),
+            can_pick_folder: true,
+            saves: if game.protection == Protection::UnknownPaths {
+                PlanSaves::Later
+            } else {
+                PlanSaves::Known
+            },
+            windows_parts: game.id.0 == ZINNIA_ID,
+            accounts: Vec::new(),
+        })
+    }
+
+    /// `installs.start`: the plan's token names the disk and whether the folder was refused.
+    pub fn start(&self, game: &GameSummary, plan: &str) -> Result<InstallStarted, RpcError> {
+        let disk = plan
+            .strip_prefix("fake-plan-")
+            .and_then(|rest| rest.split('-').next())
+            .unwrap_or("");
+        let Some(&(_, _, free, _)) = DISKS.iter().find(|(id, ..)| *id == disk) else {
+            return Err(RpcError::new(codes::INVALID_PARAMS));
+        };
+        if plan.ends_with("-1") {
+            return Err(RpcError::new(codes::INVALID_PARAMS));
+        }
+        if free < ON_DISK {
+            return Err(RpcError::new(codes::INSTALL_NO_SPACE));
+        }
+        self.install(game)
     }
 
     pub fn set_events(&self, events: EventBus) {
@@ -228,11 +320,16 @@ fn target_of(game: &GameSummary) -> Target {
 }
 
 /// An uninstall copies the saves for a moment; a repair of Zinnia Falls fails as a store
-/// that does not answer.
-struct FakeHooks;
+/// that does not answer; with the games' switch off, what would go online fails at once.
+struct FakeHooks {
+    downloads_on: Arc<dyn Fn() -> bool + Send + Sync>,
+}
 
 impl Hooks for FakeHooks {
     fn before(&self, job: &Job) -> Result<Option<Guard>, Failure> {
+        if job.verb != Verb::Uninstall && !(self.downloads_on)() {
+            return Err(Failure::new(kinds::NETWORK_OFF, true));
+        }
         match job.verb {
             Verb::Repair => Err(Failure::new(kinds::UNREACHABLE, true)),
             Verb::Uninstall if job.stage == Stage::Saves => {
@@ -345,6 +442,37 @@ mod tests {
         assert_eq!(
             failed.and_then(|j| j.error).map(|e| e.kind),
             Some("install.unreachable".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_plan_lists_both_disks_and_starts_only_where_it_fits() {
+        let installs = FakeInstalls::with_tick(Duration::from_millis(1));
+        let games = crate::fake_daemon::fake_games();
+        let zinnia = games.iter().find(|g| g.id.0 == ZINNIA_ID).cloned().unwrap();
+        let ask = |disk: Option<&str>, pick_folder| PlanParams {
+            game: zinnia.id.clone(),
+            disk: disk.map(str::to_owned),
+            pick_folder,
+        };
+        let plan = installs.plan(&zinnia, &ask(None, false)).unwrap();
+        assert_eq!((plan.disk.as_str(), plan.disks.len()), ("D", 2));
+        assert!(plan.folder_refused.is_none() && plan.windows_parts);
+        let on_c = installs.plan(&zinnia, &ask(Some("C"), false)).unwrap();
+        assert_eq!(
+            installs.start(&zinnia, &on_c.plan).unwrap_err().kind,
+            "install.no_space"
+        );
+        let refused = installs.plan(&zinnia, &ask(Some("D"), true)).unwrap();
+        assert_eq!(refused.folder_refused.as_deref(), Some("system"));
+        assert!(installs.start(&zinnia, &refused.plan).is_err());
+        let again = installs.plan(&zinnia, &ask(Some("D"), true)).unwrap();
+        assert!(again.folder_refused.is_none());
+        assert!(installs.start(&zinnia, &again.plan).unwrap().job.is_some());
+        assert_eq!(
+            installs.plan(&zinnia, &ask(None, false)).unwrap_err().kind,
+            "install.game_busy",
+            "on its way already"
         );
     }
 

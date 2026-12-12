@@ -512,8 +512,7 @@ SidePane {
                     tip: (row.pausable
                           //% "Pause"
                           ? qsTrId("downloads.pause")
-                          //% "Resume"
-                          : qsTrId("downloads.resume_one")) + ": " + row.name
+                          : qsTrId("downloads.resume")) + ": " + row.name
                     onClicked: row.togglePause()
                 }
                 IconButton {
@@ -558,7 +557,7 @@ SidePane {
                     wrapMode: row.failed ? Text.Wrap : Text.NoWrap
                     maximumLineCount: row.failed ? 3 : 1
                     elide: Text.ElideRight
-                    color: row.failed ? Theme.error : Theme.contentSurfaceVariant
+                    color: row.failed && !Format.jobWaitsForFix(row.job) ? Theme.error : Theme.contentSurfaceVariant
                     font.features: ({ "tnum": 1 })
                 }
                 Item {
@@ -592,7 +591,7 @@ SidePane {
                     spacing: Theme.space50
                     Button {
                         id: actionButton
-                        visible: row.failed
+                        visible: row.failed && label !== ""
                         variant: "text"
                         label: downloads.shell.failActionLabel(row.job)
                         Accessible.name: label + ": " + row.name

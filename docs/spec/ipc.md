@@ -529,6 +529,8 @@ client does not know read as `unknown`.
 | `installs.pause` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job`, `install.files_going` |
 | `installs.resume` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job` |
 | `installs.cancel` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job`, `install.files_going` |
+| `installs.plan` (draft, feature `install_plan`) | `{game: GameId, disk?: string, pick_folder?: bool}` | `InstallPlan`: `{plan, download_bytes?, disk_bytes?, disks: [{id, name, free_bytes, total_bytes}], disk, folder, folder_refused?, can_pick_folder, saves: "known" \| "later", windows_parts, accounts?}` (`asobia_rpc::methods::install_plan`; only the window's fake daemon answers it so far) | `library.unknown_game`, `library.not_installable`, `install.game_busy` |
+| `installs.start` (draft, feature `install_plan`) | `{game: GameId, plan: string}` | `{job: JobId}` | those of `game.install`, and `rpc.invalid_params` for a plan the daemon no longer holds |
 | `epic.accounts` (1.16, feature `epic_accounts`) | `{}` | `EpicState` | |
 | `epic.sign_in` (1.16, feature `epic_accounts`) | `{get_tool?: bool, account?: string}` | `{}` (the steps come as `epic.changed`) | `epic.unsupported`, `epic.tool_missing`, `epic.network_off`, `epic.busy`, `epic.too_many`, `epic.unknown_account`, `epic.account_busy` |
 | `epic.sign_in_cancel` (1.16, feature `epic_accounts`) | `{}` | `{}` | |
@@ -1380,6 +1382,7 @@ table in code with each key's type, default and allowed values):
 | `trailers.quality` | `"480"`, `"720"`, `"1080"` (1.10) | `"720"` | the daemon: the tallest trailer picture it takes, for the hero, the cards and the mosaic's previews, and where the media viewer starts; `game.trailer`'s own `quality` wins for that request (the viewer's switch) |
 | `trailers.download` | bool | `true` | the daemon: off, `game.trailer` answers only from the cache (a trailer downloaded whole before still plays, found by the URL a fresh store answer names or, once the answer has expired, by the file the request (game, movie, language, quality) was last bound to; anything else is `{}`, and a download under way is never handed out, neither as a partial file nor as `pending`; with a `movie`, anything else is `net.unavailable`) without asking the network, and a download under way stops at its next request (its views get their end); the window stops following downloads, as when a page closes |
 | `play.quiet_steam` | bool | `true` | the daemon: while a game runs, Steam's helper processes run in efficiency mode and are put back afterwards (`docs/spec/launch.md`, "Keeping Steam quiet"); off puts them back at once |
+| `installs.download` | bool | `true` | the daemon: the network switch of Asobia's own game downloads (D11), apart from `trailers.download`. Off, the engines that go online run nothing online: a running download ends `install.network_off` (retryable) and a new one ends so at its start; the window shows such a job as waiting for the switch and starts it again once the switch is back on and kept. Fails closed like `trailers.download` |
 
 `settings.get` without `keys` answers every key. A value is always
 there: the stored one, or the default when nothing (or nothing that

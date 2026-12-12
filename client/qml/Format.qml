@@ -136,8 +136,7 @@ QtObject {
         case "paused": return qsTrId("install.state.paused")
         //% "Paused while you play"
         case "held": return qsTrId("install.state.held")
-        //% "Didn't work"
-        case "failed": return qsTrId("install.state.failed")
+        case "failed": return failedState(job)
         case "running": break
         default: return ""
         }
@@ -177,6 +176,91 @@ QtObject {
             parts.push(timeAbout(job.eta))
         return parts.join(" · ")
     }
+    // ---- Waiting and failures (docs/spec/install.md, the plan's "Конец дела и ошибки"): a job
+    // that failed for a reason the user can fix says so in the words of waiting, with the one
+    // thing that fixes it (`jobFix`).
+
+    // The short word of a failed job: "Didn't work", or the waiting a reason means.
+    function failedState(job) {
+        switch (job ? job.error : "") {
+        //% "Waiting: game downloads are off"
+        case "install.network_off": return qsTrId("install.state.downloads_off")
+        //% "The store is quiet"
+        case "install.unreachable": return qsTrId("install.state.store_quiet")
+        case "install.no_space":
+            if (job.done > 0)
+                //% "Paused: the disk is full"
+                return qsTrId("install.state.disk_full")
+            break
+        }
+        //% "Didn't work"
+        return qsTrId("install.state.failed")
+    }
+    // A job that waits for the user rather than failed for good (its line stays in the
+    // waiting colour): the switch is off, or the disk filled up midway (what is downloaded
+    // stays).
+    function jobWaitsForFix(job) {
+        return job !== null && job !== undefined && job.state === "failed"
+               && (job.error === "install.network_off" || (job.error === "install.no_space" && job.done > 0))
+    }
+    // The one thing that fixes a failed job: { action, label }, or null. Actions (Main.qml
+    // `fixJob`): "downloads_on" (turns the games' switch on; waiting jobs go on), "pick_drive"
+    // (the Download dialog again; what is downloaded stays), "pick_folder", "sign_in",
+    // "retry".
+    function jobFix(job) {
+        if (!job || job.state !== "failed")
+            return null
+        switch (job.error) {
+        //% "Turn on"
+        case "install.network_off": return { action: "downloads_on", label: qsTrId("install.fix.turn_on") }
+        case "install.no_space": return { action: "pick_drive", label: qsTrId("install.pick_drive") }
+        //% "Pick a folder"
+        case "install.cannot_write": return { action: "pick_folder", label: qsTrId("install.fix.pick_folder") }
+        //% "Sign in again"
+        case "install.signed_out": return { action: "sign_in", label: qsTrId("install.fix.sign_in") }
+        //% "Try now"
+        case "install.unreachable": return { action: "retry", label: qsTrId("install.fix.try_now") }
+        case "install.not_owned":
+        case "install.not_ours":
+        case "install.files_left": return null
+        }
+        //% "Try again"
+        return { action: "retry", label: qsTrId("downloads.retry") }
+    }
+    // The Download dialog's size line: "I'll download 38.1 GB, it takes 45.2 GB on disk";
+    // "Takes 45.2 GB" when the two read the same; bytes -1 when not known.
+    function installSize(download, onDisk) {
+        if (download >= 0 && onDisk >= 0 && bytes(download) !== bytes(onDisk))
+            //% "I'll download %1, it takes %2 on disk"
+            return qsTrId("install.size").arg(bytes(download)).arg(bytes(onDisk))
+        if (onDisk >= 0)
+            //% "Takes %1"
+            return qsTrId("install.size_same").arg(bytes(onDisk))
+        if (download >= 0)
+            //% "I'll download %1"
+            return qsTrId("install.size_download").arg(bytes(download))
+        return ""
+    }
+    // Why the daemon will not install into a folder (the plan's `refused` word).
+    function folderRefused(word) {
+        let why
+        switch (word) {
+        //% "it's a folder of Windows"
+        case "system": why = qsTrId("install.refused.system"); break
+        //% "another store keeps its games here"
+        case "store": why = qsTrId("install.refused.store"); break
+        //% "my own data lives here"
+        case "asobia": why = qsTrId("install.refused.asobia"); break
+        //% "nothing can be written here"
+        case "not_writable": why = qsTrId("install.refused.not_writable"); break
+        case "": return ""
+        //% "this folder doesn't suit a game"
+        default: why = qsTrId("install.refused.other")
+        }
+        //% "I can't put games here: %1. Pick another folder."
+        return qsTrId("install.refused").arg(why)
+    }
+
     // A job that ended, said in the snackbar: done, cancelled, or why it failed. `name` is the
     // game's title.
     function jobEnded(job, name) {
@@ -188,6 +272,8 @@ QtObject {
         if (job.state === "cancelled")
             //% "I've stopped “%1”. I'll keep what's downloaded for next time."
             return qsTrId("install.cancelled").arg(name)
+        if (job.state === "failed" && job.error === "install.no_space" && job.done > 0)
+            return qsTrId("install.state.disk_full")
         if (job.state === "failed")
             return installError(job.error, name)
         if (job.state !== "done")
@@ -209,8 +295,8 @@ QtObject {
         switch (kind) {
         //% "There isn't enough room on the disk for “%1”."
         case "install.no_space": return qsTrId("install.error.no_space").arg(name)
-        //% "I can't write to the game's folder."
-        case "install.cannot_write": return qsTrId("install.error.cannot_write")
+        //% "I can't write to this folder. Pick another."
+        case "install.cannot_write": return qsTrId("install.error.cannot_write_folder")
         //% "The store doesn't answer. Try again a bit later."
         case "install.unreachable": return qsTrId("install.error.unreachable")
         //% "Something went wrong with “%1”. Try again."
@@ -235,8 +321,7 @@ QtObject {
         case "install.signed_out": return qsTrId("install.error.signed_out")
         //% "None of your Epic accounts has “%1”."
         case "install.not_owned": return qsTrId("install.error.not_owned").arg(name)
-        //% "Downloads from stores are off in the settings (“Pictures and trailers from stores”). Turn them on and try again."
-        case "install.network_off": return qsTrId("install.error.network_off")
+        case "install.network_off": return qsTrId("install.state.downloads_off")
         //% "Some of the files of “%1” stayed on the disk. Delete them from its folder by hand."
         case "install.files_left": return qsTrId("install.error.files_left").arg(name)
         }

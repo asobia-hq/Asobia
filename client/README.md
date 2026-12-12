@@ -65,6 +65,7 @@ client/
     SmokeInstallKit.qml     its walk through the kit's download parts, and their gallery (ASOBIA_PROBE=installkit)
     SmokeInstallUi.qml      pictures of the window's download surfaces in every state (ASOBIA_PROBE=installui)
     SmokeDownloads.qml      the downloads' pictures in the window: snackbar, pane, rail (ASOBIA_PROBE=downloads)
+    SmokeInstallDialog.qml  pictures of the Download dialog, the waiting states and the Epic card (ASOBIA_PROBE=installdialog)
     SmokeTabs.qml           its walk through the game page's tabs
     VideoBench.qml          the smoke test's scene of clipped videos (probes, bench)
     SmokeCovers.qml         its check of covers at every screen scale, on the GPU (scene: CoverBench.qml)
@@ -74,7 +75,10 @@ client/
     parts/SettingsState.qml the settings' values and what each one changes
     parts/SettingsNav.qml   the settings page's list of sections
     parts/SettingsEntry.qml one row of the settings page, made from its data
-    parts/EpicAccounts.qml  Epic accounts: legendary's question, the sign-in's steps, "Epic connected", sign-out
+    parts/EpicAccounts.qml  Epic accounts: the consent (and legendary's facts), the sign-in's steps, "Epic connected", sign-out
+    parts/EpicCard.qml      the settings' Epic card: Connect Epic, the wait, the account, a sign-in that went
+    parts/InstallDialog.qml "Download “X”?": the drives, the folder, the saves, Windows' parts (draft installs.plan)
+    parts/DriveCard.qml     one drive of the Download dialog (kit ChoiceCard with the drive's bar)
     parts/GameCard.qml      one card of the grid
     parts/GridScrollBar.qml the grid's scrollbar
     parts/FilterSheet.qml   the library's filters in a modal bottom sheet
@@ -284,7 +288,21 @@ Dismiss; a job the player stopped is seen at once. The card menu of a game Asobi
 installed (`GameSummary.installed_by`, `Backend.installedByOf`) has "Check files" and "Delete
 from disk"; the deletion asks first and says what happens to the saves (a copy first; what can
 be copied when some can't; none when nobody knows where they are or the game keeps none; after a
-copy that did not work, the next deletion offers to go without one). The fake
+copy that did not work, the next deletion offers to go without one). With a daemon that plans (the draft
+`installs.plan` and `installs.start`, feature `install_plan`; only the fake daemon so far),
+Download asks "Download “X”?" first (`parts/InstallDialog.qml`, `parts/DriveCard.qml`): what it
+downloads and takes on the disk, every drive as a card (one or two side by side, three and more
+one under another; a drive without room is greyed out, says how much more it needs and cannot
+be chosen), the folder from the drive's root with Change (the daemon's own folder dialog; a
+folder it refuses says why under it), the saves, Windows' parts, "Already on your disk? Find
+the game's folder" (the window's Add a game) and Download, or "Download next" while another
+game downloads. Enter on the chosen drive downloads. Without the feature Download queues at
+once, as before. "Download games" (`installs.download`, Trailers and network) is the games' own
+network switch: a job that ended `install.network_off` reads as waiting ("Waiting: game
+downloads are off", fix "Turn on"), and once the switch is kept on again the window starts
+those downloads again (`Main.resumeWaitingDownloads`). `Format.jobState`, `jobWaitsForFix` and
+`jobFix` give every surface the word, the waiting colour and the one fix of a failed job
+(`Main.fixJob` does it); the fake engine's jobs fail at their start while the switch is off. The fake
 daemon downloads its Epic game Zinnia Falls with the fake engine in about four seconds
 (`ASOBIA_FAKE_INSTALL_TICK_MS`, 100 by default, times 40 steps); its "Check files" fails as a
 store that does not answer, so the failure's words show. The smoke test walks all of it
@@ -295,16 +313,24 @@ download this game", `install_block: sign_in`).
 
 ### Epic accounts
 
-The settings' Library section lists "Epic accounts" (protocol 1.16, feature `epic_accounts`;
-`docs/spec/legendary.md`): each account with its games and how many are installed, Sign out
+The settings' Library section starts Epic with its card, "Epic games without the Epic launcher"
+(`parts/EpicCard.qml`): Connect Epic while no account is there, then, in the card itself, the
+wait for the sign-in (with Cancel), the account (its letter, its name, "I see 42 games", the
+letter pops in once), a band for a sign-in that went (Sign in again) and "Couldn't sign in"
+(Try again). Connect, Add and a game's Connect Epic (`Main.qml` `connectEpic`; the game's
+Download asks its question once connected) always ask first: "Connect Epic?", Epic's sign-in
+in a window of its own, the password never seen, only the sign-in kept, and "How it works",
+which opens About, "Other people's programs" (legendary, its licence and source). Once there
+is an account, "Epic accounts" lists (protocol 1.16, feature `epic_accounts`;
+`docs/spec/legendary.md`) each account with its games and how many are installed, Sign out
 (asked first), Sign in for one whose sign-in went, and "Add an Epic account". `epic_link.rs`
 reads `epic.accounts` at each load and follows `epic.changed` on the events thread;
 `Backend.epicState` is the whole state as one JSON object (a name cleaned, at most 64
 characters; the source link passed on only when it is legendary's own on GitHub). The dialogs
-are `parts/EpicAccounts.qml`, hosted by the shell: before legendary is downloaded, Add first
-says what legendary is (its version, its licence `GPL-3.0-or-later`, the source of exactly
-that version, that Epic sees it as its own launcher), and only Download sends
-`epic.sign_in {get_tool}`; then the dialog follows the daemon's steps (downloading legendary,
+are `parts/EpicAccounts.qml`, hosted by the shell: before legendary is downloaded, the consent
+also says what legendary is (its version, its licence `GPL-3.0-or-later`, the source of exactly
+that version, that Epic sees it as its own launcher), and only "Open Epic sign-in" sends
+`epic.sign_in {get_tool}`; from the card the dialog closes there and the card waits; then the dialog follows the daemon's steps (downloading legendary,
 waiting while legendary's own sign-in window is open, reading the account) and ends with "Epic
 connected": the account's letter on a circle that grows in on a spring, its name, its games
 and how many are installed. Cancel (or Esc) cancels the sign-in; a failure says why in words,
@@ -631,6 +657,16 @@ picture is the graphics API's (`Backend.smokeGrab`) at the exact size whatever t
 one picture per run (`ASOBIA_PROBE_ONLY`), as for `page`. Pictures of a hidden window are
 taken without its animations running, so a viewer or a dialog that opens with a motion is
 caught at its start: take those with the visible window.
+
+`ASOBIA_PROBE=installdialog` (`qml/SmokeInstallDialog.qml`, offscreen, the real window shown
+there) saves into `ASOBIA_GALLERY_DIR`: the Download dialog with one, two, three and five
+drives (dark and light, 1280x800; two and three also at 600x800, two at 1920x1080), with no
+drive that has room, a folder of Windows refused, "Download next", two accounts and saves found
+later, and the loading indicator while the room is checked; "Trailers and network" with
+"Download games"; every waiting or failed state of a job on a downloads-panel row and on Play,
+with its word, its reason and its fix (`Format.jobState`, `jobFix`); the Epic card in each
+state and the consent. The plans are made up there; the fake daemon's own plan is walked in
+`qml/SmokeInstalls.qml`.
 
 `ASOBIA_PROBE=installkit` is the gallery of the kit's download parts (`qml/SmokeInstallKit.qml`):
 in a window of its own (offscreen, never on a screen) it lays out every part in every state

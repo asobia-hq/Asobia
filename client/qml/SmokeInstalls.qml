@@ -8,23 +8,29 @@ import Asobia.App
 // one (asobia-install) with the fake engine, which downloads nothing (src/fake_install.rs).
 // Zinnia Falls is the Epic game it downloads.
 //
-// It checks: Download of Zinnia Falls queues a job (the snackbar says so) and asks nothing of
-// Zephyr Vale, which keeps no Download; the card says what happens and shows its line, its
-// quick button turns pause and stands above the line; the rail's Downloads comes, has a name
-// and a keyboard path; Ctrl+J opens the downloads pane with the focus on the game's row, Esc
-// closes it and gives the focus back, the rail's Downloads opens and closes it too; pause and
-// resume; the game page shows the job on Play itself (kit PlayPill) with resume and stop
-// beside it; the download ends installed by Asobia, the page's pill is Play again, the
-// snackbar says so with Play and hides by itself, and the rail's Downloads goes (the game's
-// page was open: seen); "Check files" fails in words (the fake store does not answer), the
-// card keeps "Didn't work" with Try again, its snackbar stays with Try again, the rail shows a
-// failure, the pane lists it under "Done" with Try again and Dismiss, and Dismiss takes it
-// away, from the card too; "Delete from disk" asks first, says it copies the saves and that
-// the files go for good, on the danger button, copies them; meanwhile the menu's Check files
-// and Delete are off and say why; Play is refused while the deletion is on its way (and says
-// why); once the files go its row has no pause and its Stop is off; then the game is not
-// installed again; Stop in a row's menu ends a download, the snackbar says what's downloaded
-// stays, and the game stays not installed.
+// It checks: Download of Zinnia Falls asks "Download “X”?" first (parts/InstallDialog.qml: the
+// fake daemon's plan, two drives side by side, D chosen and focused, C without room and not
+// to be chosen, the size, the folder, the saves, Windows' parts; Change picks a folder of
+// Windows, which keeps Download off and says why, and back), then queues a job (the snackbar
+// says so) and asks nothing of Zephyr Vale, which keeps no Download; the card says what
+// happens and shows its line, its quick button turns pause and stands above the line; the
+// rail's Downloads comes, has a name and a keyboard path; Ctrl+J opens the downloads pane with
+// the focus on the game's row, Esc closes it and gives the focus back, the rail's Downloads
+// opens and closes it too; pause and resume; the game page shows the job on Play itself (kit
+// PlayPill) with resume and stop beside it; the download ends installed by Asobia, the page's
+// pill is Play again, the snackbar says so with Play and hides by itself, and the rail's
+// Downloads goes (the game's page was open: seen); "Check files" fails in words (the fake
+// store does not answer), the card keeps "Didn't work" with Try again, its snackbar stays
+// with Try again, the rail shows a failure, the pane lists it under "Done" with Try again and
+// Dismiss, and Dismiss takes it away, from the card too; "Delete from disk" asks first, says
+// it copies the saves and that the files go for good, on the danger button, copies them;
+// meanwhile the menu's Check files and Delete are off and say why; Play is refused while the
+// deletion is on its way (and says why); once the files go its row has no pause and its Stop
+// is off; then the game is not installed again; Stop in a row's menu ends a download
+// (Download by Enter on the chosen drive), the snackbar says what's downloaded stays, and the
+// game stays not installed; with the games' switch off (`installs.download`, D11) a download
+// waits ("Waiting: game downloads are off", its fix "Turn on"), and the fix turns the switch
+// on and the download goes on by itself.
 Item {
     id: s
 
@@ -40,6 +46,30 @@ Item {
 
     function job() {
         return shell.jobOf(zinnia)
+    }
+    // The game's newest job that waits for a fix (failed with the switch off), or null.
+    function waiting() {
+        const jobs = shell.installJobs.filter(j => j.game === zinnia)
+        const last = jobs.length > 0 ? jobs[jobs.length - 1] : null
+        return last && Format.jobWaitsForFix(last) ? last : null
+    }
+    function dialog() {
+        return shell.installDialog
+    }
+    // The Download dialog's drive cards, in order.
+    function driveCards() {
+        const out = []
+        const kids = dialog().drives.children
+        for (let i = 0; i < kids.length; i++)
+            if (kids[i].disk !== undefined && kids[i].chosen !== undefined)
+                out.push(kids[i])
+        return out
+    }
+    function click(item) {
+        const p = item.mapToItem(null, item.width / 2, item.height / 2)
+        backend.smokePointer(0, p.x, p.y)
+        backend.smokePointer(1, p.x, p.y)
+        backend.smokePointer(2, p.x, p.y)
     }
     function card() {
         const row = backend.indexOf(zinnia)
@@ -74,7 +104,55 @@ Item {
                             backend.installBlockOf(zephyr) === "later")
                 smoke.check("downloads: no Downloads in the rail while the queue is empty",
                             !shell.navRail.jobsShown && !shell.downloads.open)
+                smoke.check("downloads: the fake daemon answers the Download dialog's questions", backend.canPlan)
                 shell.install(s.game())
+                return waitUntil(() => dialog().open && dialog().plan !== null && !dialog().planning, 5000)
+            },
+            300,
+            () => {
+                const d = dialog()
+                const cards = driveCards()
+                const onD = cards.find(c => c.disk.id === "D")
+                const onC = cards.find(c => c.disk.id === "C")
+                smoke.check("downloads: Download asks first, with the game's name (" + d.title + ")",
+                            d.open && d.title === qsTrId("install.dialog.title").arg(backend.gameName(zinnia)))
+                smoke.check("downloads: two drives side by side, D chosen, C without room and not to be chosen",
+                            cards.length === 2 && !d.drives.column && onD !== undefined && onC !== undefined
+                            && onD.selected && onD.available && !onC.available && onC.note !== ""
+                            && Math.abs(onD.y - onC.y) < 1)
+                smoke.check("downloads: the focus starts on the chosen drive", onD !== undefined && onD.activeFocus)
+                smoke.check("downloads: the size, the folder, the saves and Windows' parts are said",
+                            d.plan.download > 0 && d.plan.onDisk > 0 && d.plan.folder.indexOf("Zinnia Falls") >= 0
+                            && d.plan.saves !== "" && d.plan.windowsParts === true)
+                smoke.check("downloads: Download is on, as plain Download while nothing else downloads",
+                            d.downloadButton.visible && d.downloadButton.enabled
+                            && d.downloadButton.label === qsTrId("game.download"))
+                smoke.shot("-install-dialog")
+                if (onC)
+                    click(onC)
+            },
+            200,
+            () => {
+                const d = dialog()
+                smoke.check("downloads: a click on the drive without room changes nothing",
+                            !d.planning && d.disk === "D")
+                d.changeFolder()
+                return waitUntil(() => !dialog().planning, 3000)
+            },
+            () => {
+                const d = dialog()
+                smoke.check("downloads: a folder of Windows is refused right under it, Download off, the reason said ("
+                            + d.plan.refused + ")",
+                            d.plan.refused === "system" && !d.downloadButton.enabled && !d.canStart)
+                smoke.shot("-install-dialog-refused")
+                d.changeFolder()
+                return waitUntil(() => !dialog().planning, 3000)
+            },
+            () => {
+                const d = dialog()
+                smoke.check("downloads: another folder, and Download is on again",
+                            d.plan.refused === "" && d.downloadButton.enabled)
+                click(d.downloadButton)
                 return waitUntil(() => s.job() !== null, 5000)
             },
             () => {
@@ -86,8 +164,8 @@ Item {
                 smoke.check("downloads: the snackbar says it is in the downloads (" + shell.snackbar.message + ")",
                             shell.snackbar.shown && shell.snackbar.message === qsTrId("shell.queued").arg(backend.gameName(zinnia)))
                 const asked = backend.smokeInstallCalls().split(",")
-                smoke.check("downloads: Steam's dialog was not asked for it",
-                            asked.indexOf(zinnia) >= 0 && asked.indexOf(zephyr) < 0)
+                smoke.check("downloads: it went through the dialog's plan, and nothing was asked of Zephyr Vale",
+                            !dialog().open && asked.indexOf(zinnia) < 0 && asked.indexOf(zephyr) < 0)
                 return waitUntil(() => s.job() !== null && s.job().state === "running" && s.job().done > 0, 5000)
             },
             () => {
@@ -205,13 +283,14 @@ Item {
                             shell.snackbar.message === qsTrId("install.error.unreachable")
                             && backend.isInstalled(zinnia) === 1)
                 const f = s.card()
-                smoke.check("downloads: the card keeps the failure: Didn't work, the line in the error colour, Try again ("
+                // The fake store does not answer: "The store is quiet", and its fix is Try now.
+                smoke.check("downloads: the card keeps the failure in words, the line in the error colour, Try again ("
                             + (f ? f.fact + ", " + f.quickMode : "no card") + ")",
-                            f !== null && f.failed && f.fact === qsTrId("install.state.failed")
+                            f !== null && f.failed && f.fact === qsTrId("install.state.store_quiet")
                             && f.jobLine.failed && f.quickMode === "retry"
                             && f.quickHitItem.Accessible.name === qsTrId("card.retry_named").arg(f.name))
-                smoke.check("downloads: the failure stays in the snackbar with Try again, and in the rail",
-                            shell.snackbar.sticky && shell.snackbar.actionLabel === qsTrId("downloads.retry")
+                smoke.check("downloads: the failure stays in the snackbar with Try now, and in the rail",
+                            shell.snackbar.sticky && shell.snackbar.actionLabel === qsTrId("install.fix.try_now")
                             && shell.navRail.jobsShown && shell.navRail.jobsFailed === 1)
                 shell.openDownloads()
             },
@@ -219,17 +298,19 @@ Item {
             () => {
                 const d = shell.downloads
                 const row = d.endedRows.count > 0 ? d.endedRows.itemAt(0) : null
-                smoke.check("downloads: the pane lists it under Done with Try again and Dismiss",
+                smoke.check("downloads: the pane lists it under Done with Try now and Dismiss",
                             d.open && row !== null && row.failed && row.actionButton.visible
-                            && row.actionButton.label === qsTrId("downloads.retry") && row.dismissButton.visible)
+                            && row.actionButton.label === qsTrId("install.fix.try_now") && row.dismissButton.visible)
                 if (row)
                     row.dismissButton.clicked()
             },
             300,
             () => {
-                smoke.check("downloads: Dismiss takes the failure away (rail gone)",
+                const c = s.card()
+                smoke.check("downloads: Dismiss takes the failure away (rail gone, the card back to its fact)",
                             shell.unseenFailed === 0 && !shell.navRail.jobsShown
-                            && !shell.endedJobs.some(j => j.state === "failed"))
+                            && !shell.endedJobs.some(j => j.state === "failed")
+                            && c !== null && !c.failed && c.quickMode !== "retry")
                 shell.closeDownloads()
             },
             700,
@@ -302,8 +383,17 @@ Item {
             () => {
                 smoke.check("downloads: the snackbar says it is off the disk (" + shell.snackbar.message + ")",
                             shell.snackbar.message === qsTrId("install.done.uninstall").arg(backend.gameName(zinnia)))
-                // A cancelled download.
+                // A cancelled download, downloaded by Enter on the chosen drive.
                 shell.install(s.game())
+                return waitUntil(() => dialog().open && dialog().plan !== null && !dialog().planning, 5000)
+            },
+            300,
+            () => {
+                const onD = driveCards().find(c => c.selected)
+                smoke.check("downloads: the dialog asks again, the focus on the chosen drive",
+                            onD !== undefined && onD.activeFocus)
+                Theme.keyboard = true
+                backend.smokeKey(Qt.Key_Return, 0)
                 return waitUntil(() => s.job() !== null && s.job().state === "running", 5000)
             },
             () => {
@@ -322,6 +412,46 @@ Item {
             () => {
                 smoke.check("downloads: the snackbar says what's downloaded stays (" + shell.snackbar.message + ")",
                             shell.snackbar.message === qsTrId("install.cancelled").arg(backend.gameName(zinnia)))
+                // The games' switch off (D11): the download waits. Not where the daemon keeps
+                // no settings (`fail`): there the switch never reaches it.
+                if (smoke.fake === "fail") {
+                    steps = []
+                    s.done()
+                    return "wait"
+                }
+                shell.prefs.set("installs.download", false)
+                shell.install(s.game())
+                return waitUntil(() => dialog().open && dialog().plan !== null && !dialog().planning, 5000)
+            },
+            300,
+            () => {
+                click(dialog().downloadButton)
+                return waitUntil(() => s.waiting() !== null, 5000)
+            },
+            () => {
+                const w = s.waiting()
+                const fix = Format.jobFix(w)
+                smoke.check("downloads: with the switch off the download waits, in words, with Turn on ("
+                            + (w ? Format.jobState(w) : "none") + ")",
+                            w !== null && Format.jobState(w) === qsTrId("install.state.downloads_off")
+                            && Format.jobWaitsForFix(w) && fix !== null && fix.action === "downloads_on"
+                            && backend.isInstalled(zinnia) === 0)
+                smoke.check("downloads: the snackbar says it waits for the switch (" + shell.snackbar.message + ")",
+                            shell.snackbar.message === qsTrId("install.state.downloads_off"))
+                if (w)
+                    shell.fixJob(w, null)
+                return waitUntil(() => s.job() !== null && s.job().state === "running", 5000)
+            },
+            () => {
+                smoke.check("downloads: Turn on turns the switch on, and the download goes on by itself",
+                            shell.prefs.values["installs.download"] === true && s.job() !== null
+                            && s.job().state === "running")
+                const j = s.job()
+                if (j)
+                    shell.controlJob("cancel", j)
+                return waitUntil(() => s.job() === null, 5000)
+            },
+            () => {
                 s.done()
             }
         ]

@@ -213,8 +213,9 @@ Item {
     // window's colour: one of `options` and, for "My colour", the colour picker under the row
     // with the `seeds` as its quick picks),
     // "language" (a row that opens the dialog of `languages`), "account" (a store account
-    // shown or hidden), "epic_account" (an Epic account: Sign out, or Sign in again), "epic_add"
-    // (Add an Epic account), "cache", "note" (words only), "licence", "caption" (a label that
+    // shown or hidden), "epic_card" (Epic's card, parts/EpicCard.qml), "epic_account" (an Epic
+    // account: Sign out, or Sign in again), "epic_add" (Add an Epic account), "cache", "note"
+    // (words only), "licence", "caption" (a label that
     // starts a new group), "soon", "about".
     // Epic's accounts through legendary (protocol 1.16): the daemon's state as JSON
     // (src/epic_link.rs), {} without them.
@@ -228,13 +229,21 @@ Item {
     readonly property bool epicShown: page.backend.canEpic && page.epic.tool !== undefined
     readonly property string epicSignInState: page.epic.signIn ? page.epic.signIn.state : ""
     readonly property bool epicSigningIn: ["downloading", "waiting", "reading"].indexOf(epicSignInState) >= 0
-    // The rows of "Epic accounts": each account (its games, Sign out; a signed-out one: Sign
-    // in), then Add.
+    // The Epic rows: the card (parts/EpicCard.qml: connect, waiting, connected, a sign-in
+    // that went), then, once there is an account, "Epic accounts": each account (its games,
+    // Sign out; a signed-out one: Sign in), then Add.
     function epicRows() {
         if (!page.epicShown)
             return []
+        const card = {
+            kind: "epic_card", key: "epic:card",
+            title: qsTrId("epic.card.title"), supporting: qsTrId("epic.card.body"),
+            keywords: "epic account legendary connect sign in аккаунт эпик подключить войти"
+        }
+        if ((page.epic.accounts || []).length === 0)
+            return [card]
         //% "Epic accounts"
-        const rows = [{ kind: "caption", title: qsTrId("settings.epic"), keywords: "epic account legendary аккаунт эпик" }]
+        const rows = [card, { kind: "caption", title: qsTrId("settings.epic"), keywords: "epic account legendary аккаунт эпик" }]
         for (const a of (page.epic.accounts || [])) {
             //% "Epic account"
             const name = a.name !== "" ? a.name : qsTrId("settings.epic.unnamed")
@@ -394,12 +403,21 @@ Item {
                         keywords: "sound audio volume mute звук громкость"
                     },
                     {
-                        kind: "switch", key: "trailers.download", icon: "download",
+                        kind: "switch", key: "trailers.download", icon: "photo_library",
                         //% "Pictures and trailers from stores"
                         title: qsTrId("settings.trailers.download"),
-                        //% "I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer, and I download Epic games. Off: I download nothing from the stores, and Epic downloads stop."
-                        supporting: qsTrId("settings.trailers.download.body"),
+                        //% "I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer. Off: I fetch none of them."
+                        supporting: qsTrId("settings.trailers.download.pictures"),
                         keywords: "network internet online offline pictures covers images сеть интернет картинки обложки steam epic"
+                    },
+                    {
+                        // D11: the games' own switch (the daemon's `installs.download`).
+                        kind: "switch", key: "installs.download", icon: "download",
+                        //% "Download games"
+                        title: qsTrId("settings.installs.download"),
+                        //% "I download Epic games myself, without their launcher. Off: I download no game, and the downloads wait until you turn it back on."
+                        supporting: qsTrId("settings.installs.download.body"),
+                        keywords: "network internet online offline download games epic install сеть интернет скачивать игры загрузки эпик"
                     }
                 ].concat(page.backend.canTrailerQuality ? [
                     // The quality the service takes (protocol 1.10): for the cards, the game
@@ -498,17 +516,6 @@ Item {
                         keywords: "licence license icons material apache иконки лицензия"
                     },
                     {
-                        // legendary is not in Asobia's package: it is downloaded only when an
-                        // Epic account is added (docs/spec/legendary.md). Its version and its
-                        // source link are the daemon's, else the pinned ones.
-                        kind: "licence", icon: "download", licence: "GPL-3.0-or-later",
-                        title: "legendary " + ((page.epic.tool && page.epic.tool.version) || "0.21.1"),
-                        //% "Downloads Epic games. A program of its own, downloaded only when you add an Epic account, never changed. Its source: %1"
-                        supporting: qsTrId("settings.licence.legendary")
-                                    .arg((page.epic.tool && page.epic.tool.source) || "https://github.com/legendary-gl/legendary/tree/0.21.1"),
-                        keywords: "licence license legendary epic gpl лицензия"
-                    },
-                    {
                         kind: "licence", icon: "extension", licence: "MIT · Apache-2.0",
                         //% "Rust libraries"
                         title: qsTrId("settings.licence.crates"),
@@ -523,6 +530,25 @@ Item {
                         //% "The full texts come with the release package, which is not built yet."
                         supporting: qsTrId("settings.licence.texts.body"),
                         keywords: "licence license text лицензия"
+                    },
+                    {
+                        // Programs Asobia runs but does not contain (the Epic consent's "How
+                        // it works" leads here).
+                        kind: "caption",
+                        //% "Other people's programs"
+                        title: qsTrId("settings.other_programs"),
+                        keywords: "programs legendary epic gpl программы чужие"
+                    },
+                    {
+                        // legendary is not in Asobia's package: it is downloaded only when an
+                        // Epic account is added (docs/spec/legendary.md). Its version and its
+                        // source link are the daemon's, else the pinned ones.
+                        kind: "licence", icon: "download", licence: "GPL-3.0-or-later",
+                        title: "legendary " + ((page.epic.tool && page.epic.tool.version) || "0.21.1"),
+                        //% "Downloads Epic games. A program of its own, downloaded only when you add an Epic account, never changed. Its source: %1"
+                        supporting: qsTrId("settings.licence.legendary")
+                                    .arg((page.epic.tool && page.epic.tool.source) || "https://github.com/legendary-gl/legendary/tree/0.21.1"),
+                        keywords: "licence license legendary epic gpl лицензия"
                     }
                 ]
             }
@@ -895,7 +921,19 @@ Item {
                             width: sectionBox.width
                             sourceComponent: row.kind === "caption" ? captionRow
                                            : row.kind === "soon" ? soonRow
+                                           : row.kind === "epic_card" ? epicCardRow
                                            : row.kind === "about" ? aboutRow : settingRow
+
+                            Component {
+                                id: epicCardRow
+                                EpicCard {
+                                    page: page
+                                    shell: page.shell
+                                    backend: page.backend
+                                    first: entry.modelData.first
+                                    last: entry.modelData.last
+                                }
+                            }
 
                             Component {
                                 id: captionRow

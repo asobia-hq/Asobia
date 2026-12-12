@@ -173,9 +173,16 @@ Item {
     // page's PlayPill, menus, the deletion's question) in every state.
     SmokeInstallUi {
         id: installUi
+        smoke: smoke
+    }
     // ASOBIA_PROBE=downloads: the downloads' pictures in the real window (SmokeDownloads.qml).
     SmokeDownloads {
         id: downloadsShots
+        smoke: smoke
+    }
+    // ASOBIA_PROBE=installdialog: the Download dialog, the waiting states and the Epic card.
+    SmokeInstallDialog {
+        id: installDialogProbe
         smoke: smoke
     }
     // ASOBIA_PROBE=covers: covers at every screen scale, on the GPU.
@@ -1026,6 +1033,8 @@ Item {
                 installUi.pictures()
             if (smoke.probe === "downloads")
                 downloadsShots.pictures()
+            if (smoke.probe === "installdialog")
+                installDialogProbe.pictures()
             if (smoke.probe === "marquee")
                 marqueeProbe.start()
             if (smoke.probe === "picker")

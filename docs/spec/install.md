@@ -258,16 +258,23 @@ failed listing, a restart of the daemon mid-job.
   Epic games go to `Games` in the user's home folder (the daemon's
   `--epic-games-dir` only); legendary checks the free space first
   (`install.no_space`).
-- The network switch (D11) is the engine's (`install.network_off`, retryable,
-  `legendary.md`); the queue itself does not wait for the switch with words
-  of its own yet.
+- The games' own network switch (D11, the setting `installs.download`,
+  "Download games") reaches the engines that go online (legendary:
+  `install.network_off`, retryable). The queue itself does not wait for it:
+  the job fails, the window shows it as waiting with "Turn on", and starts it
+  again (a new job; what was downloaded stays) once the switch is kept on.
+- The Download dialog ("Download “X”?", `client/qml/parts/InstallDialog.qml`)
+  asks the draft `installs.plan` and starts with `installs.start` (`ipc.md`):
+  only the window's fake daemon answers them. With a daemon without them,
+  Download queues the job at once, as before.
 - More than one job per disk as a setting.
 - Owners lost with a file that cannot be read: a game Asobia installed then
   reads as `install.not_ours`. The real engine keeps its own list of what it
   installed (legendary's); with it the owners are found again.
-- A failed job is told once in the snackbar; its card and page keep it while
-  it is among the last 8 ended jobs of `installs.list`. There is no "seen" or
-  "dismiss" yet: a newer job of the game, or 8 newer ended jobs, end it.
+- A failed job's card and page keep it while it is among the last 8 ended
+  jobs of `installs.list` and the player did not dismiss it (the pane's
+  Dismiss, or its fix); the dismissal is the window's, for its run, like
+  "seen" below.
 - The game's size ("Not on disk · 45.2 GB", "This frees 45.2 GB") is not in
   the protocol yet: the window says it without the size.
 - Which ends were seen is the window's, for its run (`Main.jobsUnseen`): a

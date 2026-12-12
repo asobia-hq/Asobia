@@ -34,7 +34,7 @@ Window {
     // with QT_QUICK_BACKEND=rhi its pictures are then the graphics API's (Backend.smokeGrab), at
     // ASOBIA_WINDOW's size whatever the monitor, one per run (ASOBIA_PROBE_ONLY).
     visible: !(smoke && appBackend.env("ASOBIA_PROBE") !== "")
-             || (["layout", "overlay", "overlaywalk", "installui", "downloads"].indexOf(appBackend.env("ASOBIA_PROBE")) >= 0
+             || (["layout", "overlay", "overlaywalk", "installui", "downloads", "installdialog"].indexOf(appBackend.env("ASOBIA_PROBE")) >= 0
                  && Qt.platform.pluginName === "offscreen"
                  && !(["layout", "installui"].indexOf(appBackend.env("ASOBIA_PROBE")) >= 0 && appBackend.env("ASOBIA_PROBE_HIDDEN") === "1"))
     color: Theme.surfaceContainer
@@ -110,6 +110,7 @@ Window {
     // screen under it stays as it was.
     readonly property alias settingsPage: settingsPage
     readonly property alias epicAccounts: epicAccounts
+    readonly property alias installDialog: installDialog
     readonly property alias settingsSheet: settingsLayer
     readonly property alias prefs: prefs
     property bool settingsOpen: false
@@ -948,12 +949,19 @@ Window {
         })
     }
     // The store's own download (Steam: its install dialog), opened by the daemon. Only ever on
-    // the user's press: it starts the store's client.
-    function install(game) {
+    // the user's press: it starts the store's client. A game Asobia downloads itself asks
+    // "Download “X”?" first when the daemon can plan (parts/InstallDialog.qml); `from` gets
+    // the focus back when it closes.
+    function install(game, from) {
         if (!game)
             return
-        // No Download for this game (protocol 1.14): say why, ask the daemon nothing.
+        // No Download for this game (protocol 1.14): say why, ask the daemon nothing. An
+        // Epic game before Epic is connected: "Connect Epic" instead, then the question.
         const block = installBlockOf(game.gameId)
+        if (block === "sign_in" && appBackend.canEpic) {
+            connectEpic(game, from)
+            return
+        }
         if (block !== "") {
             notify(Format.installBlockText(block), "download")
             return
@@ -968,9 +976,65 @@ Window {
             openDownloads()
             return
         }
+        if (appBackend.canPlan && (game.provider || appBackend.gameProvider(game.gameId)) !== "steam") {
+            installDialog.ask(game, from || null, activeJobs.length > 0)
+            return
+        }
         // The answer says which it was: a job of Asobia's queue, or the store's own download
         // (onInstallFinished).
         appBackend.install(game.gameId)
+    }
+    // ---- The Download dialog, the games' switch and the fixes of failed jobs (the plan's
+    // 3.7 and 3.10). "Connect Epic" (the game page's Play in its connect mode, or Download of
+    // an Epic game before Epic is connected): the consent, then the sign-in; once an account
+    // is there, the game's Download asks its question.
+    property var gameAfterEpic: null
+    function connectEpic(game, from) {
+        gameAfterEpic = game || null
+        epicAccounts.add(from || null, false, gameAfterEpic !== null)
+    }
+    // The one thing that fixes a failed job (Format.jobFix): what its button does.
+    function fixJob(job, from) {
+        const fix = Format.jobFix(job)
+        if (!fix)
+            return
+        const game = { gameId: job.game, name: appBackend.gameName(job.game) }
+        switch (fix.action) {
+        case "downloads_on":
+            prefs.set("installs.download", true)
+            break
+        case "sign_in":
+            connectEpic(job.verb === "install" ? game : null, from)
+            break
+        default:
+            if (job.verb === "install")
+                install(game, from)
+            else if (job.verb === "update" || job.verb === "repair")
+                appBackend.installAct(job.verb, job.game, "required")
+        }
+    }
+    // The games' switch turned back on and the daemon keeps it: the downloads that waited
+    // for it go on (a new job each; what was downloaded stays, the engine goes on from it).
+    // Only once the daemon said it is kept, so the new job never meets the switch still off.
+    function resumeWaitingDownloads() {
+        const again = {}
+        for (const job of installJobs) {
+            if (job.state === "failed" && job.error === "install.network_off" && job.verb === "install"
+                    && jobOf(job.game) === null && appBackend.isInstalled(job.game) === 0) {
+                again[job.game] = true
+                // Its waiting is over: off the pane, the card and the page.
+                dismissJob(job.job)
+            }
+        }
+        for (const id of Object.keys(again))
+            appBackend.install(id)
+    }
+    Connections {
+        target: prefs
+        function onSaved(key, value) {
+            if (key === "installs.download" && value === true)
+                app.resumeWaitingDownloads()
+        }
     }
     // ---- Asobia's own downloads (protocol 1.15)
     function jobActive(job) {
@@ -1206,52 +1270,30 @@ Window {
         jobsCleared = cleared
         jobsUnseen = unseen
     }
-    // What helps a job that didn't work (install UI plan, 3.10): "sign_in" (the settings, where
-    // the Epic accounts are), "turn_on" (downloads from stores were off: on, then again),
-    // "open" (a deletion asks first: its page) or "retry".
-    function failAction(job) {
-        if (!job)
-            return "retry"
-        if (job.error === "install.signed_out" || job.error === "install.not_owned")
-            return "sign_in"
-        if (job.error === "install.network_off")
-            return "turn_on"
-        return job.verb === "uninstall" ? "open" : "retry"
-    }
+    // The one action that helps a job that didn't work, on the snackbar, the pane's row, the
+    // card and the game page alike (install UI plan, 3.10): its fix (Format.jobFix, done by
+    // `fixJob`), or for a deletion its page (it asks first there); "" when nothing helps
+    // (Dismiss is all that is left).
     function failActionLabel(job) {
-        switch (failAction(job)) {
-        //% "Sign in again"
-        case "sign_in": return qsTrId("downloads.sign_in_again")
-        //% "Turn on"
-        case "turn_on": return qsTrId("downloads.turn_on")
-        //% "Open the game's page"
-        case "open": return qsTrId("downloads.open_game")
-        }
-        //% "Try again"
-        return qsTrId("downloads.retry")
+        if (job && job.state === "failed" && job.verb === "uninstall")
+            return qsTrId("downloads.open_game")
+        const fix = Format.jobFix(job)
+        return fix ? fix.label : ""
     }
-    function retryJob(job) {
+    function retryJob(job, from) {
         if (!job)
             return
-        const action = failAction(job)
-        if (action === "sign_in") {
-            openSettings()
-            return
-        }
-        if (action === "open") {
+        if (job.state === "failed" && job.verb === "uninstall") {
             openGameById(job.game)
             return
         }
-        dismissJob(job.job)
-        if (action === "turn_on")
-            prefs.set("trailers.download", true)
-        const game = { gameId: job.game, name: appBackend.gameName(job.game) }
-        if (job.verb === "repair")
-            repair(game)
-        else if (job.verb === "update")
-            appBackend.installAct("update", job.game, "required")
-        else
-            install(game)
+        const fix = Format.jobFix(job)
+        if (!fix)
+            return
+        // Signing in again comes back to the game's Download; until then the failure stays.
+        if (fix.action !== "sign_in")
+            dismissJob(job.job)
+        fixJob(job, from || null)
     }
     // "Pause all", "Resume all" (the pane's head): each job asked on its own.
     function pauseAll() {
@@ -2001,6 +2043,23 @@ Window {
         // the question before a sign-out (parts/EpicAccounts.qml).
         EpicAccounts {
             id: epicAccounts
+            anchors.fill: parent
+            z: 68
+            shell: app
+            backend: appBackend
+            // Connected from a game's "Connect Epic": its Download asks its question next.
+            onConnected: {
+                const game = app.gameAfterEpic
+                app.gameAfterEpic = null
+                if (game)
+                    Qt.callLater(() => app.install(game, null))
+            }
+            onOpenChanged: if (!open && !connecting) app.gameAfterEpic = null
+        }
+
+        // "Download “X”?" (parts/InstallDialog.qml): the drives, the folder, the saves.
+        InstallDialog {
+            id: installDialog
             anchors.fill: parent
             z: 68
             shell: app

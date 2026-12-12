@@ -56,7 +56,7 @@ Item {
     // The quick button's tooltip for what it does now.
     readonly property string quickTip: quickMode === "pause" ? qsTrId("downloads.pause")
                                      : quickMode === "resume" ? qsTrId("downloads.resume")
-                                     : quickMode === "retry" ? qsTrId("downloads.retry")
+                                     : quickMode === "retry" ? shell.failActionLabel(lastJob)
                                      : Format.playLabel(playState, installed)
     // The size on screen over the laid-out size (1 at rest), and the cover art (the store's
     // picture, or the card drawn for a game without one: src/card_art/).
@@ -112,6 +112,9 @@ Item {
     readonly property bool failed: job === null && lastJob !== null && lastJob.state === "failed"
                                    && (lastJob.verb === "install" || lastJob.verb === "repair")
                                    && !(shell && shell.jobDismissed(lastJob))
+    // A failure that only waits for the player (the games' switch off, the disk full midway):
+    // its line stays in the waiting colour and its words are not red (Format.jobWaitsForFix).
+    readonly property bool failedForGood: failed && !Format.jobWaitsForFix(lastJob)
     // A job that ended done: its line runs to the end, holds Theme.jobDoneHold, then fades
     // with its shade (a deletion's does not: the game left the disk).
     property string _jobGame: ""
@@ -138,7 +141,8 @@ Item {
     property var shownJob: null
     onLineJobChanged: if (lineJob !== null) shownJob = lineJob
     readonly property bool jobWaiting: shownJob !== null
-                                       && (shownJob.state === "queued" || shownJob.state === "paused" || shownJob.state === "held")
+                                       && (shownJob.state === "queued" || shownJob.state === "paused" || shownJob.state === "held"
+                                           || Format.jobWaitsForFix(shownJob))
     readonly property real jobProgress: shownJob === null ? 0 : shownJob.state === "done" ? 1 : Format.jobProgress(shownJob)
     // Bumped when the job's bytes move: an unknown size's segment steps on it, never by itself.
     property int jobTick: 0
@@ -151,7 +155,7 @@ Item {
     }
     // What the quick button does: play (or download), pause, resume, try again, or nothing
     // (a deletion whose files already go ends by itself).
-    readonly property string quickMode: failed ? "retry"
+    readonly property string quickMode: failed && shell.failActionLabel(lastJob) !== "" ? "retry"
                                        : job === null ? "play"
                                        : job.going === true ? "none"
                                        : job.state === "paused" ? "resume" : "pause"
@@ -561,7 +565,7 @@ Item {
                     progress: card.jobProgress
                     tick: card.jobTick
                     waiting: card.jobWaiting
-                    failed: card.shownJob !== null && card.shownJob.state === "failed"
+                    failed: card.shownJob !== null && card.shownJob.state === "failed" && !Format.jobWaitsForFix(card.shownJob)
                     label: card.fact
                     // The card's own name says it (", Downloading · 34%"): the line adds no
                     // second stop for screen readers.
@@ -664,7 +668,7 @@ Item {
                 progress: card.jobProgress
                 tick: card.jobTick
                 waiting: card.jobWaiting
-                failed: card.failed
+                failed: card.failedForGood
             }
             Item {
                 id: quickHit
@@ -688,8 +692,12 @@ Item {
                     case "pause": return qsTrId("card.pause_named").arg(card.name)
                     //% "Resume: “%1”"
                     case "resume": return qsTrId("card.resume_named").arg(card.name)
-                    //% "Try again: “%1”"
-                    case "retry": return qsTrId("card.retry_named").arg(card.name)
+                    case "retry":
+                        // Try again, or the fix the failure asks for ("Turn on", "Sign in again").
+                        return Format.jobFix(card.lastJob) !== null && Format.jobFix(card.lastJob).action !== "retry"
+                               ? card.quickTip + ": " + card.name
+                               //% "Try again: “%1”"
+                               : qsTrId("card.retry_named").arg(card.name)
                     }
                     return card.playState !== "idle"
                            ? Format.playLabel(card.playState, true) + ", " + card.name
@@ -741,7 +749,7 @@ Item {
                 elide: Text.ElideRight
                 // Tabular digits: a percentage that moves does not shift the line.
                 font.features: ({ "tnum": 1 })
-                color: card.failed ? Theme.error
+                color: card.failedForGood ? Theme.error
                                    : Theme.over(Theme.contentSurfaceVariant, Theme.contentSecondaryContainer, Math.max(0, Math.min(1, tone.value)))
             }
         }
