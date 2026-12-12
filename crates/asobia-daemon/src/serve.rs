@@ -358,12 +358,18 @@ pub fn run_with_parts(
         let switch = Arc::clone(&trailers);
         Arc::new(move || switch.downloads_on())
     };
+    // The games' own switch (`installs.download`, D11): off, a download stops and a new one
+    // waits; the accounts' sign-ins and listings stay behind the trailers' switch.
+    let games_online: Arc<dyn Fn() -> bool + Send + Sync> = {
+        let switch = settings.games_switch();
+        Arc::new(move || switch.load(std::sync::atomic::Ordering::Acquire))
+    };
     let epic = legendary.as_ref().map(|legendary| {
         let games = crate::epic::games_folder(config.epic_games_dir.as_deref());
         engines.push(Arc::new(crate::epic::engine(
             legendary,
             games,
-            Arc::clone(&online),
+            games_online,
         )));
         Epic::new(
             Arc::clone(legendary),

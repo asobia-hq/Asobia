@@ -2,17 +2,19 @@
 //! (`setting` table), checked against the allowlist of the protocol
 //! (`asobia_rpc::methods::settings::SETTINGS`).
 //!
-//! The daemon acts on two of them itself ([`Settings::apply`]): `trailers.download`,
-//! the network switch of the trailer lookup, and `play.quiet_steam`, whether Steam's
-//! helpers are kept quiet while a game runs. The others belong to the window; the
-//! daemon only keeps them.
+//! The daemon acts on three of them itself ([`Settings::apply`]): `trailers.download`,
+//! the network switch of the trailer lookup, `installs.download`, the network switch of
+//! Asobia's own game downloads ([`Settings::games_switch`], read by the install engines
+//! that go online), and `play.quiet_steam`, whether Steam's helpers are kept quiet while
+//! a game runs. The others belong to the window; the daemon only keeps them.
 //!
-//! **The switch fails closed.** Storing a value and acting on it happen
+//! **Both network switches fail closed.** Storing a value and acting on it happen
 //! under one lock, so two changes at once can never leave the database
 //! saying off and the network on (red team). Off is acted on even when it
 //! cannot be stored; on only once it is stored. At start, a value that
 //! cannot be read, or one that is not a bool, is off.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use asobia_rpc::RpcError;
@@ -31,11 +33,17 @@ use crate::trailers::hls::Quality;
 /// default, D11), off when what is stored is not a bool or cannot be read (fail closed).
 /// The daemon reads it **before the first scan**, so nothing goes out meanwhile.
 pub fn stored_downloads_on(store: &Store, log: &Log) -> bool {
-    match store.read(|r| r.setting::<Value>(keys::TRAILERS_DOWNLOAD)) {
+    stored_switch_on(store, log, keys::TRAILERS_DOWNLOAD)
+}
+
+/// A stored network switch (`trailers.download`, `installs.download`): on when nothing is
+/// stored, off when what is stored is not a bool or cannot be read.
+fn stored_switch_on(store: &Store, log: &Log, key: &str) -> bool {
+    match store.read(|r| r.setting::<Value>(key)) {
         Ok(None) => true,
         Ok(Some(Value::Bool(on))) => on,
         Ok(Some(_)) => {
-            log.line("settings: the stored trailer download switch is not a bool");
+            log.line(&format!("settings: the stored switch {key} is not a bool"));
             false
         }
         Err(e) => {
@@ -50,6 +58,8 @@ pub struct Settings {
     trailers: Arc<Trailers>,
     quiet: Arc<QuietSteam>,
     log: Arc<Log>,
+    /// `installs.download`: while off, no game download goes online (D11).
+    games: Arc<AtomicBool>,
     /// Held while a value is stored and acted on.
     writing: Mutex<()>,
 }
@@ -66,8 +76,20 @@ impl Settings {
             trailers,
             quiet,
             log,
+            games: Arc::new(AtomicBool::new(true)),
             writing: Mutex::new(()),
         }
+    }
+
+    /// The network switch of Asobia's own game downloads (`installs.download`), for the
+    /// install engines that go online: on until a stored off is applied, off at once when
+    /// the user turns it off.
+    pub fn games_switch(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.games)
+    }
+
+    fn is_switch(key: &str) -> bool {
+        key == keys::TRAILERS_DOWNLOAD || key == keys::INSTALLS_DOWNLOAD
     }
 
     /// The values of `wanted` (every key when empty): stored, or default.
@@ -84,7 +106,7 @@ impl Settings {
         for spec in specs {
             let stored = self.stored(spec.key)?;
             let broken = stored.as_ref().is_some_and(|v| spec.canonical(v).is_none());
-            let value = if broken && spec.key == keys::TRAILERS_DOWNLOAD {
+            let value = if broken && Self::is_switch(spec.key) {
                 // As the daemon acts on it: a broken switch is off.
                 Value::Bool(false)
             } else {
@@ -101,7 +123,7 @@ impl Settings {
         let key = key.to_owned();
         let _writing = self.writing.lock().unwrap_or_else(|p| p.into_inner());
         // Turning the network off never waits for the database.
-        let closes = key == keys::TRAILERS_DOWNLOAD && value == Value::Bool(false);
+        let closes = Self::is_switch(&key) && value == Value::Bool(false);
         if closes {
             self.apply(&key, &value);
         }
@@ -142,6 +164,14 @@ impl Settings {
             );
         } else if key == keys::PLAY_QUIET_STEAM {
             self.quiet.set_enabled(value.as_bool().unwrap_or(true));
+        } else if key == keys::INSTALLS_DOWNLOAD {
+            let on = value.as_bool().unwrap_or(false);
+            self.games.store(on, Ordering::Release);
+            self.log.line(if on {
+                "settings: game downloads on"
+            } else {
+                "settings: game downloads off"
+            });
         }
     }
 
@@ -152,6 +182,11 @@ impl Settings {
         self.trailers.set_downloads(on);
         if !on {
             self.log.line("settings: trailer downloads off");
+        }
+        let games = stored_switch_on(&self.store, &self.log, keys::INSTALLS_DOWNLOAD);
+        self.games.store(games, Ordering::Release);
+        if !games {
+            self.log.line("settings: game downloads off");
         }
         // A stored quality that is not one of the three (or nothing) is the default.
         let quality = self
@@ -414,6 +449,41 @@ mod tests {
             keeper.is_enabled(),
             "a value that does not fit starts as the default"
         );
+    }
+
+    /// D11: the game downloads' own switch, apart from the trailers'. On by default, off at
+    /// once, kept, read back at the next start, and a stored value that is not a bool is off.
+    #[test]
+    fn the_game_download_switch_is_its_own_and_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, trailers) = settings(dir.path());
+        let games = s.games_switch();
+        assert!(games.load(Ordering::Acquire));
+        assert_eq!(s.get(&[]).unwrap()["installs.download"], json!(true));
+        s.set("installs.download", &json!(false)).unwrap();
+        assert!(!games.load(Ordering::Acquire));
+        assert!(
+            trailers.downloads_on(),
+            "the trailers' switch is another one"
+        );
+        assert_eq!(
+            s.set("installs.download", &json!("off")).unwrap_err().kind,
+            "settings.invalid_value"
+        );
+        drop(s);
+        let (s, _) = settings(dir.path());
+        let games = s.games_switch();
+        assert!(games.load(Ordering::Acquire), "on until applied");
+        s.apply_stored();
+        assert!(!games.load(Ordering::Acquire));
+        s.set("installs.download", &json!(true)).unwrap();
+        assert!(games.load(Ordering::Acquire));
+        s.store
+            .write(|w| w.set_setting("installs.download", &json!(1), Timestamp::now()))
+            .unwrap();
+        s.apply_stored();
+        assert!(!games.load(Ordering::Acquire));
+        assert_eq!(s.get(&[]).unwrap()["installs.download"], json!(false));
     }
 
     #[test]

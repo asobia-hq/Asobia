@@ -24,6 +24,7 @@
 //! | `trailers.download` | bool | `true` | the daemon: off, `game.trailer` asks the network for nothing |
 //! | `trailers.quality` | `"480"`, `"720"`, `"1080"` | `"720"` | the daemon (1.10): the tallest trailer picture taken, for the hero, the cards and the mosaic, and where the media viewer starts |
 //! | `play.quiet_steam` | bool | `true` | the daemon: while a game runs, Steam's helper processes run in efficiency mode |
+//! | `installs.download` | bool | `true` | the daemon: off, Asobia's own downloads of games go nowhere online (D11): a running one stops, a new one waits (`install.network_off`) |
 //!
 //! A value an older version stored under a name a key no longer has is read
 //! as the name it became: `ui.color_source` `"brand"` (the launcher has no
@@ -98,6 +99,7 @@ pub mod keys {
     pub const TRAILERS_DOWNLOAD: &str = "trailers.download";
     pub const TRAILERS_QUALITY: &str = "trailers.quality";
     pub const PLAY_QUIET_STEAM: &str = "play.quiet_steam";
+    pub const INSTALLS_DOWNLOAD: &str = "installs.download";
 }
 
 /// The type of a key, with its default.
@@ -217,6 +219,10 @@ pub const SETTINGS: &[Spec] = &[
     },
     Spec {
         key: keys::PLAY_QUIET_STEAM,
+        kind: Kind::Bool { default: true },
+    },
+    Spec {
+        key: keys::INSTALLS_DOWNLOAD,
         kind: Kind::Bool { default: true },
     },
 ];
