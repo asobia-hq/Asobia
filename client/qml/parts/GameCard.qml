@@ -52,12 +52,20 @@ Item {
     readonly property Item titleItem: titleMarquee.label
     readonly property alias titleMarquee: titleMarquee
     readonly property alias quickItem: quick
+    readonly property alias factItem: factText
+    // The quick button's tooltip for what it does now.
+    readonly property string quickTip: quickMode === "pause" ? qsTrId("downloads.pause")
+                                     : quickMode === "resume" ? qsTrId("downloads.resume")
+                                     : quickMode === "retry" ? qsTrId("downloads.retry")
+                                     : Format.playLabel(playState, installed)
     // The size on screen over the laid-out size (1 at rest), and the cover art (the store's
     // picture, or the card drawn for a game without one: src/card_art/).
     readonly property real shownScale: resize.value * fluidScale
     readonly property Item coverArt: coverLoader.item
     readonly property alias previewItem: preview
-    readonly property alias jobBar: jobBar
+    readonly property alias jobLine: jobLine
+    readonly property alias jobRing: jobRing
+    readonly property alias quickHitItem: quickHit
 
     // ---- trailer preview: once the card has been lit for Theme.trailerDelay (skimming the
     // grid starts nothing), until it goes dark. Off in the Feather mode and with reduced
@@ -81,21 +89,104 @@ Item {
     // menu plainly belongs to it; it plays no trailer and shows no play button meanwhile.
     readonly property bool menuOpen: shell.gameMenu.openId === gameId
     readonly property bool lit: active || menuOpen
-    // Asobia's own download of the game while it is on its way (protocol 1.15), else null:
-    // the line under the title says what happens, and a bar on the cover how far.
+    // ---- Asobia's own work on the game (protocol 1.15, the install UI's plan 3.3): the job on
+    // its way, else null. The line under the title says what happens; a line along the cover's
+    // bottom edge (over a soft shade) says how far, and the quick button above it becomes the
+    // job's pause or resume, with a ring of the same progress around it.
     readonly property var job: shell ? shell.jobOf(gameId) : null
+    // The game's newest job in the queue's list, ended ones too (the daemon keeps the last 8).
+    readonly property var lastJob: newestJob()
+    function newestJob() {
+        const jobs = shell ? shell.installJobs : []
+        let last = null
+        for (let i = 0; i < jobs.length; i++) {
+            if (jobs[i].game === gameId)
+                last = jobs[i]
+        }
+        return last
+    }
+    // A download or a check of the files that did not work stays on the card ("Didn't work",
+    // the line in the error colour where it stopped, Try again on the button) until the player
+    // tries again; a deletion that did not work leaves the game as it was (the snackbar said
+    // why).
+    readonly property bool failed: job === null && lastJob !== null && lastJob.state === "failed"
+                                   && (lastJob.verb === "install" || lastJob.verb === "repair")
+    // A job that ended done: its line runs to the end, holds Theme.jobDoneHold, then fades
+    // with its shade (a deletion's does not: the game left the disk).
+    property string _jobGame: ""
+    onJobChanged: {
+        if (job !== null) {
+            _jobGame = gameId
+            doneHold.stop()
+            return
+        }
+        const last = newestJob()
+        if (_jobGame === gameId && last !== null && last.state === "done" && last.verb !== "uninstall") {
+            lastDone = last
+            doneHold.restart()
+        }
+        _jobGame = ""
+    }
+    property var lastDone: null
+    Timer {
+        id: doneHold
+        interval: Theme.jobDoneHold
+    }
+    // The job the cover's line shows now, and the one it showed last (kept while it fades).
+    readonly property var lineJob: job !== null ? job : failed ? lastJob : doneHold.running ? lastDone : null
+    property var shownJob: null
+    onLineJobChanged: if (lineJob !== null) shownJob = lineJob
+    readonly property bool jobWaiting: shownJob !== null
+                                       && (shownJob.state === "queued" || shownJob.state === "paused" || shownJob.state === "held")
+    readonly property real jobProgress: shownJob === null ? 0 : shownJob.state === "done" ? 1 : Format.jobProgress(shownJob)
+    // Bumped when the job's bytes move: an unknown size's segment steps on it, never by itself.
+    property int jobTick: 0
+    property real _jobDone: -1
+    onShownJobChanged: {
+        const done = shownJob ? shownJob.done : -1
+        if (done !== _jobDone)
+            jobTick += 1
+        _jobDone = done
+    }
+    // What the quick button does: play (or download), pause, resume, try again, or nothing
+    // (a deletion whose files already go ends by itself).
+    readonly property string quickMode: failed ? "retry"
+                                       : job === null ? "play"
+                                       : job.going === true ? "none"
+                                       : job.state === "paused" ? "resume" : "pause"
+    function quickPress() {
+        switch (quickMode) {
+        case "pause":
+        case "resume":
+            shell.controlJob(quickMode, job)
+            break
+        case "retry":
+            if (lastJob.verb === "repair")
+                shell.repair({ gameId: gameId, name: name })
+            else
+                shell.install({ gameId: gameId, name: name })
+            break
+        case "play":
+            shell.play({ gameId: gameId, name: name })
+            break
+        }
+    }
     readonly property string fact: job !== null
                                    ? Format.jobState(job)
+                                   : failed
+                                   ? Format.jobState(lastJob)
                                    : hidden
                                    //% "Hidden"
                                    ? qsTrId("card.hidden")
+                                   : !installed
+                                   // The daemon tells no size yet (installs.plan, the install
+                                   // UI's plan 6): "Not on disk" alone until it does.
+                                   ? Format.notOnDisk(0)
                                    : playtime > 0
                                    //% "%1 played"
                                    ? qsTrId("card.played").arg(Format.playtime(playtime))
                                    //% "Installed"
-                                   : (installed ? qsTrId("card.installed")
-                                                //% "Not launched yet"
-                                                : qsTrId("card.never_launched"))
+                                   : qsTrId("card.installed")
 
     width: cardWidth
     height: cardHeight
@@ -230,6 +321,13 @@ Item {
     onTrailerChanged: previewing = false
 
     GridView.onAdd: playEnter(1)
+    // A card handed to another game forgets the job it showed.
+    onGameIdChanged: {
+        doneHold.stop()
+        _jobGame = job !== null ? gameId : ""
+        shownJob = lineJob
+        lineIn.snap()
+    }
     GridView.onPooled: {
         enterDelay.stop()
         entered = true
@@ -428,17 +526,49 @@ Item {
                 radius: corner.value
                 active: card.previewing
             }
-            // How far its download is (Asobia's own, protocol 1.15).
-            DownloadBar {
-                id: jobBar
-                visible: card.job !== null
+            // How far its job is (Asobia's own, protocol 1.15): a soft shade up from the
+            // cover's bottom edge (from `scrim` to clear, so the line reads on any art; the
+            // cover itself never dims: dimmed, it looked broken), the line on it. Fades in and
+            // out together on effectsSlow.
+            Spring {
+                id: lineIn
+                motion: "effectsSlow"
+                epsilon: 0.005
+                target: card.lineJob !== null ? 1 : 0
+            }
+            Item {
+                id: jobArea
                 z: 2
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                anchors.margins: Theme.space150
-                progress: Format.jobProgress(card.job)
-                waiting: card.job !== null && card.job.state !== "running"
+                anchors.fill: parent
+                opacity: Math.max(0, Math.min(1, lineIn.value))
+                visible: opacity > 0.005 && card.shownJob !== null
+                // The cover's own corner at the bottom; the top of the shade is clear.
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: Theme.jobScrimHeight + radius
+                    radius: corner.value
+                    gradient: Gradient {
+                        GradientStop { position: 0; color: Theme.alpha(Theme.scrim, 0) }
+                        GradientStop { position: 1; color: Theme.alpha(Theme.scrim, Theme.jobScrimOpacity) }
+                    }
+                }
+                ProgressLine {
+                    id: jobLine
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    anchors.margins: Theme.space150
+                    progress: card.jobProgress
+                    tick: card.jobTick
+                    waiting: card.jobWaiting
+                    failed: card.shownJob !== null && card.shownJob.state === "failed"
+                    label: card.fact
+                    // The card's own name says it (", Downloading · 34%"): the line adds no
+                    // second stop for screen readers.
+                    Accessible.ignored: true
+                }
             }
 
             // Quick play: a circle that pops in, then morphs into a cookie under the pointer.
@@ -450,7 +580,11 @@ Item {
                 height: 48
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
-                anchors.margins: 10
+                anchors.rightMargin: Theme.space150
+                // Above the job's line, never over it.
+                anchors.bottomMargin: card.lineJob !== null || jobArea.visible
+                                      ? Theme.space150 + Theme.downloadBarHeight + Theme.space100
+                                      : Theme.space150
                 scale: Math.max(0, pop.value)
                 visible: scale > 0.01
                 readonly property bool hot: quickHover.hovered
@@ -472,8 +606,13 @@ Item {
                     anchors.fill: parent
                     active: quick.visible
                     sourceComponent: Item {
+                        // While a job is on (or failed), the ring of its progress goes round
+                        // the button, which steps in to make room for it.
+                        readonly property bool ringed: card.lineJob !== null
+                        readonly property real inset: ringed ? Theme.downloadBarHeight + Theme.progressGap : 0
                         RectangularShadow {
                             anchors.fill: parent
+                            anchors.margins: parent.inset
                             radius: width / 2
                             offset.y: 3
                             blur: 12
@@ -481,6 +620,7 @@ Item {
                         }
                         MorphShape {
                             anchors.fill: parent
+                            anchors.margins: parent.inset
                             from: quickMorph.value <= 1 ? "circle" : "cookie9"
                             to: quickMorph.value <= 1 ? "cookie9" : "sunny"
                             progress: Math.max(0, quickMorph.value <= 1 ? quickMorph.value : quickMorph.value - 1)
@@ -488,16 +628,21 @@ Item {
                             color: Theme.primaryContainer
                         }
                         // Download instead of Play for a game that is not installed (the shell's play
-                        // opens the store's download then).
+                        // opens the store's download then); during a job pause, or download to
+                        // resume (never Play: the game is not there yet); after a failure Try
+                        // again.
                         Icon {
                             anchors.centerIn: parent
-                            name: Format.playIcon(card.playState, card.installed)
+                            name: card.quickMode === "pause" ? "pause"
+                                : card.quickMode === "resume" ? "download"
+                                : card.quickMode === "retry" ? "refresh"
+                                : Format.playIcon(card.playState, card.installed)
                             filled: true
-                            size: Theme.iconPlay
+                            size: parent.ringed ? Theme.iconMedium : Theme.iconPlay
                             color: Theme.contentPrimaryContainer
                         }
                         Tooltip {
-                            text: Format.playLabel(card.playState, card.installed)
+                            text: card.quickTip
                             shown: quick.hot
                         }
                     }
@@ -506,6 +651,23 @@ Item {
             // What the pointer hits: the button's resting circle, which neither pops nor
             // morphs. Were it the drawn button, the pop's overshoot would move its edge back and
             // forth under a pointer that stands still, and the hover with it.
+            // The job's progress around the button (it only draws: the button says what it is).
+            CircularProgress {
+                id: jobRing
+                z: 3
+                x: quick.x
+                y: quick.y
+                size: quick.width
+                width: quick.width
+                height: quick.height
+                scale: quick.scale
+                visible: quick.visible && card.lineJob !== null
+                standalone: false
+                progress: card.jobProgress
+                tick: card.jobTick
+                waiting: card.jobWaiting
+                failed: card.failed
+            }
             Item {
                 id: quickHit
                 z: 4
@@ -513,7 +675,8 @@ Item {
                 y: quick.y
                 width: quick.width
                 height: quick.height
-                visible: card.active
+                visible: card.active && card.quickMode !== "none"
+                enabled: !card.shell.jobWaits(card.job)
                 containmentMask: QtObject {
                     function contains(point: point): bool {
                         return Math.hypot(point.x - quickHit.width / 2, point.y - quickHit.height / 2) <= quickHit.width / 2
@@ -521,14 +684,24 @@ Item {
                 }
                 // Reachable without a mouse: Ctrl+Enter on the card, or Play on its page.
                 Accessible.role: Accessible.Button
-                Accessible.name: card.playState !== "idle"
-                                 ? Format.playLabel(card.playState, true) + ", " + card.name
-                                 : card.installed
-                                   //% "Play %1"
-                                   ? qsTrId("card.play_named").arg(card.name)
-                                   //% "Download %1"
-                                   : qsTrId("card.download_named").arg(card.name)
-                Accessible.onPressAction: card.shell.play({ gameId: card.gameId, name: card.name })
+                Accessible.name: {
+                    switch (card.quickMode) {
+                    //% "Pause: “%1”"
+                    case "pause": return qsTrId("card.pause_named").arg(card.name)
+                    //% "Resume: “%1”"
+                    case "resume": return qsTrId("card.resume_named").arg(card.name)
+                    //% "Try again: “%1”"
+                    case "retry": return qsTrId("card.retry_named").arg(card.name)
+                    }
+                    return card.playState !== "idle"
+                           ? Format.playLabel(card.playState, true) + ", " + card.name
+                           : card.installed
+                             //% "Play %1"
+                             ? qsTrId("card.play_named").arg(card.name)
+                             //% "Download %1"
+                             : qsTrId("card.download_named").arg(card.name)
+                }
+                Accessible.onPressAction: card.quickPress()
                 HoverHandler {
                     id: quickHover
                     cursorShape: Qt.PointingHandCursor
@@ -538,7 +711,7 @@ Item {
                     // Takes the press for itself (the default policy only watches it), so a
                     // click on Play does not also reach the card's handler and open the page.
                     gesturePolicy: TapHandler.ReleaseWithinBounds
-                    onTapped: card.shell.play({ gameId: card.gameId, name: card.name })
+                    onTapped: card.quickPress()
                 }
             }
         }
@@ -563,11 +736,15 @@ Item {
                 color: Theme.over(Theme.contentSurface, Theme.contentSecondaryContainer, Math.max(0, Math.min(1, tone.value)))
             }
             M3Text {
+                id: factText
                 width: parent.width
                 role: "bodySmall"
                 text: card.fact
                 elide: Text.ElideRight
-                color: Theme.over(Theme.contentSurfaceVariant, Theme.contentSecondaryContainer, Math.max(0, Math.min(1, tone.value)))
+                // Tabular digits: a percentage that moves does not shift the line.
+                font.features: ({ "tnum": 1 })
+                color: card.failed ? Theme.error
+                                   : Theme.over(Theme.contentSurfaceVariant, Theme.contentSecondaryContainer, Math.max(0, Math.min(1, tone.value)))
             }
         }
     }

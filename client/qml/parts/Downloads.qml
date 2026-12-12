@@ -265,7 +265,7 @@ Item {
                             tip: row.canPause
                                  //% "Pause"
                                  ? qsTrId("downloads.pause")
-                                 //% "Go on"
+                                 //% "Resume"
                                  : qsTrId("downloads.resume")
                             Keys.onEscapePressed: downloads.closeList()
                             onClicked: downloads.shell.controlJob(row.canPause ? "pause" : "resume", row.job)

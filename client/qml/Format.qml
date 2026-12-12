@@ -105,24 +105,33 @@ QtObject {
         //% "%1%"
         return qsTrId("format.percent").arg(Math.floor(Math.max(0, Math.min(1, fraction)) * 100))
     }
-    // Seconds left as "less than a minute", "12 min left", "2.5 h left".
-    function timeLeft(seconds) {
+    // Seconds left of a job as "about 24 min", "about 2.5 h"; under a minute "almost done".
+    function timeAbout(seconds) {
         if (seconds < 0)
             return ""
         if (seconds < 60)
-            //% "less than a minute left"
-            return qsTrId("install.left_moment")
-        //% "%1 left"
-        return qsTrId("install.left").arg(playtime(seconds))
+            //% "almost done"
+            return qsTrId("install.almost_done")
+        //% "about %1"
+        return qsTrId("install.about").arg(playtime(seconds))
+    }
+    // A game that is not on the disk, with its size when the daemon knows it ("Not on disk ·
+    // 45.2 GB"; `size` in bytes, 0 or less for not known).
+    function notOnDisk(size) {
+        if (size > 0)
+            //% "Not on disk · %1"
+            return qsTrId("card.not_on_disk_size").arg(bytes(size))
+        //% "Not on disk"
+        return qsTrId("card.not_on_disk")
     }
     // What a job does now, short (the card's line, the queue's pill): "Downloading · 34%",
-    // "In the queue", "Paused while you play".
+    // "Waiting my turn", "Paused while you play".
     function jobState(job) {
         if (!job)
             return ""
         switch (job.state) {
-        //% "In the queue"
-        case "queued": return qsTrId("install.state.queued")
+        //% "Waiting my turn"
+        case "queued": return qsTrId("install.waiting_turn")
         //% "Paused"
         case "paused": return qsTrId("install.state.paused")
         //% "Paused while you play"
@@ -148,9 +157,11 @@ QtObject {
         //% "Downloading"
         return qsTrId("install.state.downloading") + along
     }
-    // The longer line of a running job: "1.2 GB of 3.4 GB · 18 MB/s · 12 min left"; with a
-    // size not known yet, the bytes so far ("312 MB · 18 MB/s"), so it never reads as stuck.
-    function jobDetail(job) {
+    // The longer line of a running job: "1.2 GB of 3.4 GB · 18 MB/s · about 12 min", at the
+    // very end "almost done"; with a size not known yet, the bytes so far ("312 MB · 18 MB/s"),
+    // so it never reads as stuck. `withTime` false leaves the time out (the game page's first
+    // seconds, while the estimate still jumps: Theme.etaSettle).
+    function jobDetail(job, withTime) {
         if (!job || job.state !== "running" || job.stage === "saves" || job.verb === "uninstall")
             return ""
         const parts = []
@@ -162,8 +173,8 @@ QtObject {
         if (job.rate > 0)
             //% "%1/s"
             parts.push(qsTrId("format.per_second").arg(bytes(job.rate)))
-        if (job.eta >= 0)
-            parts.push(timeLeft(job.eta))
+        if (job.eta >= 0 && withTime !== false)
+            parts.push(timeAbout(job.eta))
         return parts.join(" · ")
     }
     // A job that ended, said in the snackbar: done, cancelled, or why it failed. `name` is the
