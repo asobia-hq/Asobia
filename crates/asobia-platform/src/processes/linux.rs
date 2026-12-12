@@ -217,6 +217,35 @@ impl PluginChild {
         done == 0 && unsafe { info.si_pid() } != 0
     }
 
+    /// The exit code once the leader ended, **without** reaping it (see
+    /// `leader_ended`): its own code, or 128 plus the signal that ended it.
+    pub(super) fn exit_code(&self) -> Option<i32> {
+        if self.reaped {
+            return None;
+        }
+        // SAFETY: as in `leader_ended`.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let pid = self.group as libc::id_t;
+        let done = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        // SAFETY: the fields are set by waitid for an exited child.
+        if done != 0 || unsafe { info.si_pid() } == 0 {
+            return None;
+        }
+        let status = unsafe { info.si_status() };
+        Some(if info.si_code == libc::CLD_EXITED {
+            status
+        } else {
+            128 + status
+        })
+    }
+
     /// Ends the group now. Does not wait (the process is reaped on drop).
     pub(super) fn kill(&mut self) {
         if self.reaped {
@@ -354,6 +383,68 @@ pub(super) fn spawn_plugin(
         reaped: false,
     };
     Ok((plugin, input, output))
+}
+
+/// Starts an outside tool (`processes::tool`) as the leader of its own
+/// process group, with Asobia's environment and the caller's changes, its
+/// input none and its two outputs piped. No limits on Linux yet.
+pub(super) fn spawn_tool(
+    program: &Path,
+    args: &[OsString],
+    env: &[(OsString, Option<OsString>)],
+    current_dir: Option<&Path>,
+    _processes: u32,
+    _memory_limit: usize,
+) -> Result<
+    (
+        PluginChild,
+        std::process::ChildStdout,
+        std::process::ChildStderr,
+    ),
+    ProcessError,
+> {
+    let mut command = std::process::Command::new(program);
+    command
+        .args(args)
+        .env_clear()
+        .envs(super::tool::environment(env))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .process_group(0);
+    if let Some(dir) = current_dir {
+        command.current_dir(dir);
+    }
+    let reaper = reaper().ok_or_else(|| {
+        ProcessError::Spawn(io::Error::other(
+            "the thread that reaps tools could not start",
+        ))
+    })?;
+    let mut child = {
+        let _inheriting = super::inherit_lock();
+        command.spawn().map_err(ProcessError::Spawn)?
+    };
+    let group = i32::try_from(child.id()).map_err(|_| {
+        ProcessError::Spawn(io::Error::other("a process id beyond the system's range"))
+    })?;
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        drop(PluginChild {
+            child: Some(child),
+            reaper,
+            group,
+            reaped: false,
+        });
+        return Err(ProcessError::Spawn(io::Error::other(
+            "the tool's pipes were not made",
+        )));
+    };
+    let tool = PluginChild {
+        child: Some(child),
+        reaper,
+        group,
+        reaped: false,
+    };
+    Ok((tool, stdout, stderr))
 }
 
 /// Linux has no jobs that end their processes when the launcher exits.

@@ -109,6 +109,7 @@ Window {
     // The page is a sheet that slides in over the current screen (see openSettings); the
     // screen under it stays as it was.
     readonly property alias settingsPage: settingsPage
+    readonly property alias epicAccounts: epicAccounts
     readonly property alias settingsSheet: settingsLayer
     readonly property alias prefs: prefs
     property bool settingsOpen: false
@@ -666,6 +667,18 @@ Window {
         languageSheet.returnFocus = from
         languageSheet.begin()
         languageSheet.open = true
+    }
+    // The settings' "Epic accounts" rows open their dialogs (parts/EpicAccounts.qml, protocol
+    // 1.16): Add, Sign in again, Sign out. The row's button is handed over, so the focus comes
+    // back to it.
+    function epicAdd(from) {
+        epicAccounts.add(from)
+    }
+    function epicSignInAgain(account, from) {
+        epicAccounts.signInAgain(account, from)
+    }
+    function epicSignOut(account, name, from) {
+        epicAccounts.signOut(account, name, from)
     }
 
     // ---- game page ("Растущая 2.0", pages/Game.qml): the pressed cover sinks for a moment,
@@ -1622,6 +1635,16 @@ Window {
             prefs: prefs
             page: settingsPage
             languages: settingsPage.languages
+        }
+
+        // Epic accounts' dialogs: legendary's question, the sign-in's steps, "Epic connected",
+        // the question before a sign-out (parts/EpicAccounts.qml).
+        EpicAccounts {
+            id: epicAccounts
+            anchors.fill: parent
+            z: 68
+            shell: app
+            backend: appBackend
         }
 
         // The menu of a library card: hide the game, say it has no saves, remove one added by

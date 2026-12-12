@@ -48,6 +48,10 @@
 //! | `game.about` (1.7) | [`tabs::GameAboutParams`] | [`tabs::GameAboutResult`] |
 //! | `game.open_folder` (1.7) | [`GameRef`] | [`NoResult`](crate::method::NoResult) |
 //! | `game.media` (1.8; 1.9: `retry`) | [`tabs::GameMediaParams`] | [`tabs::GameMediaResult`] |
+//! | `epic.accounts` (1.16) | [`NoParams`](crate::method::NoParams) | [`epic::EpicState`] |
+//! | `epic.sign_in` (1.16) | [`epic::EpicSignInParams`] | [`NoResult`](crate::method::NoResult) |
+//! | `epic.sign_in_cancel` (1.16) | [`NoParams`](crate::method::NoParams) | [`NoResult`](crate::method::NoResult) |
+//! | `epic.sign_out` (1.16) | [`epic::EpicAccountRef`] | [`NoResult`](crate::method::NoResult) |
 //! | `saves.pin` (1.6) | [`saves::PinParams`] | [`NoResult`](crate::method::NoResult) |
 //!
 //! | Event | Payload |
@@ -56,10 +60,12 @@
 //! | `game.state` | [`events::GameStateChanged`] |
 //! | `library.changed` (1.11) | [`events::LibraryChanged`] |
 //! | `install.changed` (1.15) | [`installs::InstallJob`] |
+//! | `epic.changed` (1.16) | [`epic::EpicState`] |
 
 use serde::{Deserialize, Serialize};
 
 pub mod add;
+pub mod epic;
 pub mod events;
 pub mod handshake;
 pub mod installs;
@@ -74,7 +80,7 @@ pub mod tabs;
 /// The protocol version this crate speaks. See `core.hello`.
 pub const PROTOCOL_VERSION: handshake::ProtocolVersion = handshake::ProtocolVersion {
     major: 1,
-    minor: 15,
+    minor: 16,
 };
 
 /// A game of the library: the vault's game key, such as `steam-1245620`

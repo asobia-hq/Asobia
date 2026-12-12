@@ -724,6 +724,7 @@ pub fn install_block_name(block: InstallBlock) -> &'static str {
         InstallBlock::FolderMissing => "folder_missing",
         InstallBlock::Unfinished => "unfinished",
         InstallBlock::StoreMissing => "store_missing",
+        InstallBlock::SignIn => "sign_in",
         InstallBlock::Other => "other",
     }
 }

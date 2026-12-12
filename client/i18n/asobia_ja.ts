@@ -2092,5 +2092,207 @@
             <source>I can't read my list of downloads right now, so I'm not taking new ones. Restart Asobia, or update it if you went back to an older version.</source>
             <translation>今はダウンロードの一覧を読めないので、新しいダウンロードは受け付けていません。Asobia を再起動するか、古いバージョンに戻したなら更新してください。</translation>
         </message>
+        <message id="settings.epic">
+            <source>Epic accounts</source>
+            <translation>Epic アカウント</translation>
+        </message>
+        <message id="settings.epic.unnamed">
+            <source>Epic account</source>
+            <translation>Epic アカウント</translation>
+        </message>
+        <message id="settings.epic.add">
+            <source>Add an Epic account</source>
+            <translation>Epic アカウントを追加</translation>
+        </message>
+        <message id="settings.epic.unsupported">
+            <source>I can download Epic games only on Windows for now.</source>
+            <translation>今のところ、Epic のゲームをダウンロードできるのは Windows だけです。</translation>
+        </message>
+        <message id="settings.epic.signing_in">
+            <source>Waiting for you to sign in to Epic…</source>
+            <translation>Epic へのサインインを待っています…</translation>
+        </message>
+        <message id="settings.epic.add.body">
+            <source>You sign in in Epic's own window. I'll download Epic games through legendary.</source>
+            <translation>サインインは Epic 自身のウィンドウで行います。Epic のゲームは legendary でダウンロードします。</translation>
+        </message>
+        <message id="settings.licence.legendary">
+            <source>Downloads Epic games. A program of its own, downloaded only when you add an Epic account, never changed. Its source: %1</source>
+            <translation>Epic のゲームをダウンロードします。独立したプログラムで、Epic アカウントを追加したときだけダウンロードされ、変更はしません。ソース: %1</translation>
+        </message>
+        <message id="settings.epic.add_button">
+            <source>Add</source>
+            <translation>追加</translation>
+        </message>
+        <message id="settings.epic.sign_out">
+            <source>Sign out</source>
+            <translation>サインアウト</translation>
+        </message>
+        <message id="settings.epic.sign_in">
+            <source>Sign in</source>
+            <translation>サインイン</translation>
+        </message>
+        <message id="game.install_sign_in">
+            <source>Sign in to Epic in the settings, and I'll download this game.</source>
+            <translation>設定で Epic にサインインすれば、このゲームをダウンロードします。</translation>
+        </message>
+        <message id="install.error.signed_out">
+            <source>The Epic sign-in doesn't work any more. Sign in again in the settings.</source>
+            <translation>Epic のサインインが使えなくなりました。設定でもう一度サインインしてください。</translation>
+        </message>
+        <message id="install.error.not_owned">
+            <source>None of your Epic accounts has “%1”.</source>
+            <translation>どの Epic アカウントにも「%1」はありません。</translation>
+        </message>
+        <message id="install.error.network_off">
+            <source>Downloads from stores are off in the settings. Turn them on, and I'll go on.</source>
+            <translation>設定でストアからのダウンロードがオフになっています。オンにすれば続けます。</translation>
+        </message>
+        <message id="settings.epic.installed" numerus="yes">
+            <source>%n installed</source>
+            <translation>
+                <numerusform>%n 本インストール済み</numerusform>
+            </translation>
+        </message>
+        <message id="settings.epic.signed_out">
+            <source>Signed out</source>
+            <translation>サインアウト済み</translation>
+        </message>
+        <message id="settings.epic.games" numerus="yes">
+            <source>%n game(s)</source>
+            <translation>
+                <numerusform>%n本のゲーム</numerusform>
+            </translation>
+        </message>
+        <message id="epic.error.sign_in_failed">
+            <source>The sign-in didn't finish. Try again.</source>
+            <translation>サインインが完了しませんでした。もう一度試してください。</translation>
+        </message>
+        <message id="epic.error.unreachable">
+            <source>Epic doesn't answer. Try again a bit later.</source>
+            <translation>Epic が応答しません。少し後でもう一度試してください。</translation>
+        </message>
+        <message id="epic.error.tool_bad">
+            <source>The legendary I downloaded is not the one it should be, so I won't run it. Try again.</source>
+            <translation>ダウンロードした legendary が正しいものではないため、実行しません。もう一度試してください。</translation>
+        </message>
+        <message id="epic.error.tool_download_failed">
+            <source>I couldn't download legendary. Check the internet and try again.</source>
+            <translation>legendary をダウンロードできませんでした。インターネット接続を確認して、もう一度試してください。</translation>
+        </message>
+        <message id="epic.error.network_off">
+            <source>Downloads from stores are off in the settings (“Pictures and trailers from stores”). Turn them on to sign in.</source>
+            <translation>設定でストアからのダウンロードがオフになっています（「ストアの画像とトレーラー」）。サインインするにはオンにしてください。</translation>
+        </message>
+        <message id="epic.error.busy">
+            <source>I'm already waiting for an Epic sign-in.</source>
+            <translation>すでに Epic のサインインを待っています。</translation>
+        </message>
+        <message id="epic.error.too_many">
+            <source>That's as many Epic accounts as I can keep. Sign out of one first.</source>
+            <translation>これ以上 Epic アカウントを保持できません。先にどれかからサインアウトしてください。</translation>
+        </message>
+        <message id="epic.error.unknown_account">
+            <source>I can't find this account any more.</source>
+            <translation>このアカウントが見つかりません。</translation>
+        </message>
+        <message id="epic.error.account_busy">
+            <source>I'm downloading or updating a game of this account. Sign out when I'm done.</source>
+            <translation>このアカウントのゲームをダウンロードまたは更新しています。終わってからサインアウトしてください。</translation>
+        </message>
+        <message id="epic.ask.title">
+            <source>Download legendary?</source>
+            <translation>legendary をダウンロードしますか？</translation>
+        </message>
+        <message id="epic.progress.downloading">
+            <source>Downloading legendary</source>
+            <translation>legendary をダウンロード中</translation>
+        </message>
+        <message id="epic.progress.reading">
+            <source>Getting your Epic games</source>
+            <translation>Epic のゲームを取得中</translation>
+        </message>
+        <message id="epic.progress.waiting">
+            <source>Sign in to Epic</source>
+            <translation>Epic にサインイン</translation>
+        </message>
+        <message id="epic.connected.title">
+            <source>Epic connected</source>
+            <translation>Epic に接続しました</translation>
+        </message>
+        <message id="epic.failed.title">
+            <source>Epic isn't connected</source>
+            <translation>Epic に接続できていません</translation>
+        </message>
+        <message id="epic.sign_out.title">
+            <source>Sign out of “%1”?</source>
+            <translation>「%1」からサインアウトしますか？</translation>
+        </message>
+        <message id="epic.ask.body">
+            <source>To download Epic games, I'll download legendary (%1) from GitHub. It's a separate open program; I run it as it is, without changes. Then Epic's own sign-in window opens.</source>
+            <translation>Epic のゲームをダウンロードするために、GitHub から legendary（%1）をダウンロードします。独立したオープンなプログラムで、変更せずにそのまま実行します。その後、Epic 自身のサインイン画面が開きます。</translation>
+        </message>
+        <message id="epic.ask.honest">
+            <source>Epic will see it as its own launcher. Heroic and others work this way, but Epic never officially allowed it.</source>
+            <translation>Epic はこれを自社のランチャーとして認識します。Heroic なども同じ仕組みですが、Epic は公式には許可していません。</translation>
+        </message>
+        <message id="epic.ask.source">
+            <source>The source of this version: %1</source>
+            <translation>このバージョンのソース: %1</translation>
+        </message>
+        <message id="epic.progress.bytes">
+            <source>%1 of %2</source>
+            <translation>%1 / %2</translation>
+        </message>
+        <message id="epic.progress.reading.body">
+            <source>I'm looking at which games your account has.</source>
+            <translation>アカウントにどのゲームがあるか確認しています。</translation>
+        </message>
+        <message id="epic.progress.waiting.body">
+            <source>Epic's sign-in window is open. Sign in there, and it closes by itself.</source>
+            <translation>Epic のサインイン画面が開いています。そこでサインインすれば、自動で閉じます。</translation>
+        </message>
+        <message id="epic.connected.already">
+            <source>This account was here already.</source>
+            <translation>このアカウントはすでに追加されています。</translation>
+        </message>
+        <message id="epic.connected.later">
+            <source>I'll show its games a bit later.</source>
+            <translation>ゲームは少し後で表示します。</translation>
+        </message>
+        <message id="epic.connected.games" numerus="yes">
+            <source>I found %n game(s)</source>
+            <translation>
+                <numerusform>%n本のゲームが見つかりました</numerusform>
+            </translation>
+        </message>
+        <message id="epic.sign_out.body">
+            <source>I'll forget the sign-in of this account. Games already installed stay on the disk.</source>
+            <translation>このアカウントのサインイン情報を削除します。インストール済みのゲームはディスクに残ります。</translation>
+        </message>
+        <message id="epic.ask.not_now">
+            <source>Not now</source>
+            <translation>今はしない</translation>
+        </message>
+        <message id="epic.failed.close">
+            <source>Close</source>
+            <translation>閉じる</translation>
+        </message>
+        <message id="epic.cancel">
+            <source>Cancel</source>
+            <translation>キャンセル</translation>
+        </message>
+        <message id="epic.ask.download">
+            <source>Download</source>
+            <translation>ダウンロード</translation>
+        </message>
+        <message id="epic.connected.done">
+            <source>Done</source>
+            <translation>完了</translation>
+        </message>
+        <message id="epic.failed.again">
+            <source>Try again</source>
+            <translation>もう一度試す</translation>
+        </message>
     </context>
 </TS>

@@ -73,6 +73,12 @@ pub mod qobject {
         // (`install_link::to_json`: job, game, verb, state, stage, done, total, rate, eta,
         // error). "[]" without them.
         #[qproperty(QString, install_jobs, cxx_name = "installJobs")]
+        // The daemon signs Epic accounts in through legendary (protocol 1.16, feature
+        // `epic_accounts`): the settings' "Epic accounts".
+        #[qproperty(bool, can_epic, cxx_name = "canEpic")]
+        // Epic's accounts, legendary and the last sign-in as one JSON object
+        // (`epic_link::to_json`); "{}" without them.
+        #[qproperty(QString, epic_state, cxx_name = "epicState")]
         // The daemon looks trailers up online (`game.trailer`, protocol 1.1).
         #[qproperty(bool, can_trailers, cxx_name = "canTrailers")]
         // The daemon answers `game.get` with the game page's pictures (protocol 1.3).
@@ -263,6 +269,13 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "installActed"]
         fn install_acted(self: Pin<&mut Backend>, id: QString, verb: QString, error_kind: QString);
+
+        /// The answer to an Epic account call (`action`: `sign_in`, `cancel`, `sign_out`):
+        /// `error_kind` is "" when the daemon took it, else the machine key the window
+        /// translates.
+        #[qsignal]
+        #[cxx_name = "epicActed"]
+        fn epic_acted(self: Pin<&mut Backend>, action: QString, error_kind: QString);
 
         /// The answer to `installControl` (`action`: `pause`, `resume`, `cancel`).
         #[qsignal]
@@ -540,6 +553,30 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "installControl"]
         fn install_control(self: Pin<&mut Backend>, action: &QString, job: &QString);
+
+        /// Reads the Epic accounts again (`epic.accounts`) into `epicState`.
+        #[qinvokable]
+        #[cxx_name = "epicRefresh"]
+        fn epic_refresh(self: Pin<&mut Backend>);
+
+        /// Starts an Epic sign-in (`epic.sign_in`): `get_tool` once the user agreed to
+        /// download legendary; `account` signs an account in again ("" for a new one). Ends
+        /// with `epicActed("sign_in", ...)`; its steps come in `epicState`. Only on the
+        /// user's press.
+        #[qinvokable]
+        #[cxx_name = "epicSignIn"]
+        fn epic_sign_in(self: Pin<&mut Backend>, get_tool: bool, account: &QString);
+
+        /// Cancels the Epic sign-in on its way; ends with `epicActed("cancel", ...)`.
+        #[qinvokable]
+        #[cxx_name = "epicSignInCancel"]
+        fn epic_sign_in_cancel(self: Pin<&mut Backend>);
+
+        /// Signs an Epic account out (`epic.sign_out`); ends with `epicActed("sign_out",
+        /// ...)`. Only after the user said yes.
+        #[qinvokable]
+        #[cxx_name = "epicSignOut"]
+        fn epic_sign_out(self: Pin<&mut Backend>, account: &QString);
 
         /// Shows the game's install folder in the file manager (`game.open_folder`); ends with
         /// `folderOpened`, also when it cannot ask. Only on the user's press.
@@ -1062,7 +1099,8 @@ use serde_json::{Map, Value};
 use crate::add_game;
 use crate::card_art;
 use crate::cover_seed::{self, SeedWorker};
-use crate::daemon_link::{self, Link, TrailerState};
+use crate::daemon_link::{self, Link, LinkError, TrailerState};
+use crate::epic_link;
 use crate::hero_shade;
 use crate::install_link;
 use crate::launch_link::{self, News};
@@ -1149,6 +1187,8 @@ pub struct BackendRust {
     can_install: bool,
     can_queue: bool,
     install_jobs: QString,
+    can_epic: bool,
+    epic_state: QString,
     /// The queue's jobs behind `install_jobs`: the newest listing and the news over it
     /// (`install_link::Jobs`).
     jobs: install_link::Jobs,
@@ -1246,6 +1286,8 @@ impl Default for BackendRust {
             can_install: false,
             can_queue: false,
             install_jobs: QString::from("[]"),
+            can_epic: false,
+            epic_state: QString::from("{}"),
             jobs: install_link::Jobs::default(),
             can_trailers: false,
             can_details: false,
@@ -1787,6 +1829,10 @@ impl qobject::Backend {
             .link
             .as_ref()
             .is_some_and(|link| !link.client.is_closed() && install_link::can_queue(link));
+        let can_epic = self
+            .link
+            .as_ref()
+            .is_some_and(|link| !link.client.is_closed() && epic_link::can_epic(link));
         let can_add_games = self.add_link().is_some();
         let can_saves = self
             .link
@@ -1849,8 +1895,18 @@ impl qobject::Backend {
         self.as_mut().set_can_trailer_cache(can_trailer_cache);
         self.as_mut().set_can_launch(can_launch);
         self.as_mut().set_can_queue(can_queue);
-        if let Some(link) = self.link.clone().filter(|_| can_launch || can_queue) {
+        self.as_mut().set_can_epic(can_epic);
+        if let Some(link) = self
+            .link
+            .clone()
+            .filter(|_| can_launch || can_queue || can_epic)
+        {
             self.as_mut().follow_events(&link);
+        }
+        if can_epic {
+            self.as_mut().epic_refresh();
+        } else {
+            self.as_mut().set_epic_state(QString::from("{}"));
         }
         match self.link.clone().filter(|_| can_queue) {
             Some(link) => self.as_mut().list_jobs(&link),
@@ -2509,6 +2565,83 @@ impl qobject::Backend {
         }
     }
 
+    pub fn epic_refresh(self: Pin<&mut Self>) {
+        let Some(link) = self
+            .link
+            .clone()
+            .filter(|link| !link.client.is_closed() && self.can_epic)
+        else {
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("epic accounts".into())
+            .spawn(move || match epic_link::state(&link) {
+                Ok(state) => {
+                    let json = epic_link::to_json(&state);
+                    let _ = qt.queue(move |this| this.set_epic_state(QString::from(&json)));
+                }
+                Err(e) => crate::log(&format!("epic accounts failed: {}", e.kind())),
+            });
+        if spawned.is_err() {
+            crate::log("epic accounts: the thread could not start");
+        }
+    }
+
+    pub fn epic_sign_in(self: Pin<&mut Self>, get_tool: bool, account: &QString) {
+        let account = account.to_string();
+        self.epic_call("sign_in", move |link| {
+            epic_link::sign_in(link, get_tool, &account)
+        });
+    }
+
+    pub fn epic_sign_in_cancel(self: Pin<&mut Self>) {
+        self.epic_call("cancel", epic_link::cancel);
+    }
+
+    pub fn epic_sign_out(self: Pin<&mut Self>, account: &QString) {
+        let account = account.to_string();
+        self.epic_call("sign_out", move |link| epic_link::sign_out(link, &account));
+    }
+
+    /// One Epic account call on a thread; ends with `epicActed(action, kind)`, then the state
+    /// is read again (the events bring the steps; this catches a daemon whose event was lost).
+    fn epic_call(
+        self: Pin<&mut Self>,
+        action: &'static str,
+        call: impl FnOnce(&Link) -> Result<(), LinkError> + Send + 'static,
+    ) {
+        let link = self
+            .link
+            .clone()
+            .filter(|link| !link.client.is_closed() && self.can_epic);
+        let Some(link) = link else {
+            self.epic_acted(QString::from(action), QString::from("link.unsupported"));
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("epic call".into())
+            .spawn(move || {
+                let kind = match call(&link) {
+                    Ok(()) => String::new(),
+                    Err(e) => e.kind(),
+                };
+                if !kind.is_empty() {
+                    // The machine key only: no account, no name.
+                    crate::log(&format!("epic {action} refused: {kind}"));
+                }
+                let _ = qt.queue(move |mut this| {
+                    this.as_mut()
+                        .epic_acted(QString::from(action), QString::from(&kind));
+                    this.epic_refresh();
+                });
+            });
+        if spawned.is_err() {
+            crate::log("epic call: the thread could not start");
+        }
+    }
+
     pub fn install_control(self: Pin<&mut Self>, action: &QString, job: &QString) {
         let (qjob, qaction) = (job.clone(), action.clone());
         let action = action.to_string();
@@ -2753,6 +2886,17 @@ impl qobject::Backend {
                             // The daemon's scan found the games changed (1.11): list again.
                             if library_rows::is_library_changed(&event) {
                                 if qt.queue(|this| this.refresh_library()).is_err() {
+                                    return;
+                                }
+                                continue;
+                            }
+                            // Epic's accounts or the sign-in changed (1.16).
+                            if let Some(state) = epic_link::news(&event) {
+                                let json = epic_link::to_json(&state);
+                                let applied = qt.queue(move |this| {
+                                    this.set_epic_state(QString::from(&json));
+                                });
+                                if applied.is_err() {
                                     return;
                                 }
                                 continue;

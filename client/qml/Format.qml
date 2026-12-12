@@ -83,6 +83,8 @@ QtObject {
         case "unfinished": return qsTrId("game.install_unfinished")
         //% "I can't find Epic on this computer right now, so I can't start this game."
         case "store_missing": return qsTrId("game.install_store_missing")
+        //% "Sign in to Epic in the settings, and I'll download this game."
+        case "sign_in": return qsTrId("game.install_sign_in")
         case "": return ""
         }
         //% "I can't download this game from here yet."
@@ -218,6 +220,12 @@ QtObject {
         case "install.files_going": return qsTrId("install.error.files_going")
         //% "I can't read my list of downloads right now, so I'm not taking new ones. Restart Asobia, or update it if you went back to an older version."
         case "install.queue_unavailable": return qsTrId("install.error.queue_unavailable")
+        //% "The Epic sign-in doesn't work any more. Sign in again in the settings."
+        case "install.signed_out": return qsTrId("install.error.signed_out")
+        //% "None of your Epic accounts has “%1”."
+        case "install.not_owned": return qsTrId("install.error.not_owned").arg(name)
+        //% "Downloads from stores are off in the settings. Turn them on, and I'll go on."
+        case "install.network_off": return qsTrId("install.error.network_off")
         }
         if (kind.startsWith("saves.") || kind === "launch.pre_snapshot_incomplete")
             //% "I couldn't copy all the saves, so I left the game on the disk. Delete it again to go without a copy."
@@ -477,6 +485,46 @@ QtObject {
         //% "Something went wrong."
         default: return qsTrId("error.unknown")
         }
+    }
+
+    // An Epic account's line in the settings (protocol 1.16): "12 games · 2 installed", or
+    // "Signed out · 2 installed". `games` -1: not known yet.
+    function epicAccountLine(signedIn, games, installed) {
+        //% "%n installed"
+        const there = qsTrId("settings.epic.installed", installed)
+        if (!signedIn)
+            //% "Signed out"
+            return qsTrId("settings.epic.signed_out") + " · " + there
+        if (games < 0)
+            return there
+        //% "%n game(s)"
+        return qsTrId("settings.epic.games", games) + " · " + there
+    }
+
+    // Why an Epic sign-in did not work, in the window's words (parts/EpicAccounts.qml).
+    function epicError(kind) {
+        switch (kind) {
+        //% "The sign-in didn't finish. Try again."
+        case "epic.sign_in_failed": return qsTrId("epic.error.sign_in_failed")
+        //% "Epic doesn't answer. Try again a bit later."
+        case "epic.unreachable": return qsTrId("epic.error.unreachable")
+        //% "The legendary I downloaded is not the one it should be, so I won't run it. Try again."
+        case "epic.tool_bad": return qsTrId("epic.error.tool_bad")
+        //% "I couldn't download legendary. Check the internet and try again."
+        case "epic.tool_download_failed": return qsTrId("epic.error.tool_download_failed")
+        //% "Downloads from stores are off in the settings (“Pictures and trailers from stores”). Turn them on to sign in."
+        case "epic.network_off": return qsTrId("epic.error.network_off")
+        //% "I'm already waiting for an Epic sign-in."
+        case "epic.busy": return qsTrId("epic.error.busy")
+        //% "That's as many Epic accounts as I can keep. Sign out of one first."
+        case "epic.too_many": return qsTrId("epic.error.too_many")
+        case "epic.unsupported": return qsTrId("settings.epic.unsupported")
+        //% "I can't find this account any more."
+        case "epic.unknown_account": return qsTrId("epic.error.unknown_account")
+        //% "I'm downloading or updating a game of this account. Sign out when I'm done."
+        case "epic.account_busy": return qsTrId("epic.error.account_busy")
+        }
+        return errorKind(kind)
     }
 
     // A store account on the game page: "Kitsune · 61 h", "Mori · not played yet". The name is

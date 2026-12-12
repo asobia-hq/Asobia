@@ -25,11 +25,13 @@ client/
     daemon_link.rs          connect (or start the daemon), hello, library.list (plain Rust)
     launch_link.rs          Play: game.launch, and the daemon's events a launch is followed by
     install_link.rs         Asobia's own downloads: the queue's methods and install.changed (plain Rust)
+    epic_link.rs            Epic accounts: epic.accounts, sign-in and sign-out, epic.changed (plain Rust)
     fake_daemon.rs          the stand-in daemon with made-up games (smoke test, development)
     fake_add.rs             its library.inspect and library.add: made-up answers by the path's text
     add_game.rs             adding a game of your own: what a drag carries, inspect, add (plain Rust)
     fake_launch.rs          its made-up launches (nothing is ever started)
     fake_install.rs         its queue of downloads: the real queue with the fake engine (nothing is downloaded)
+    fake_epic.rs            its Epic accounts: a made-up legendary and sign-in (no program, no window)
     saves_link.rs           the Saves page: the 1.6 saves.* methods it may call, restore ends (plain Rust)
     fake_saves.rs           the fake daemon's copies, places, pins and restores (nothing on disk)
     library_rows.rs         rows of the grid: search, filters, sort, the stores (plain Rust)
@@ -69,6 +71,7 @@ client/
     parts/SettingsState.qml the settings' values and what each one changes
     parts/SettingsNav.qml   the settings page's list of sections
     parts/SettingsEntry.qml one row of the settings page, made from its data
+    parts/EpicAccounts.qml  Epic accounts: legendary's question, the sign-in's steps, "Epic connected", sign-out
     parts/GameCard.qml      one card of the grid
     parts/GridScrollBar.qml the grid's scrollbar
     parts/FilterSheet.qml   the library's filters in a modal bottom sheet
@@ -251,7 +254,31 @@ copy that did not work, the next deletion offers to go without one). The fake
 daemon downloads its Epic game Zinnia Falls with the fake engine in about four seconds
 (`ASOBIA_FAKE_INSTALL_TICK_MS`, 100 by default, times 40 steps); its "Check files" fails as a
 store that does not answer, so the failure's words show. The smoke test walks all of it
-(`qml/SmokeInstalls.qml`). No real daemon has an engine yet.
+(`qml/SmokeInstalls.qml`). A real daemon downloads Epic games through legendary once an Epic
+account is signed in (protocol 1.16, `docs/spec/legendary.md`); before that an Epic game that
+is not installed says why it has no Download ("Sign in to Epic in the settings, and I'll
+download this game", `install_block: sign_in`).
+
+### Epic accounts
+
+The settings' Library section lists "Epic accounts" (protocol 1.16, feature `epic_accounts`;
+`docs/spec/legendary.md`): each account with its games and how many are installed, Sign out
+(asked first), Sign in for one whose sign-in went, and "Add an Epic account". `epic_link.rs`
+reads `epic.accounts` at each load and follows `epic.changed` on the events thread;
+`Backend.epicState` is the whole state as one JSON object (a name cleaned, at most 64
+characters; the source link passed on only when it is legendary's own on GitHub). The dialogs
+are `parts/EpicAccounts.qml`, hosted by the shell: before legendary is downloaded, Add first
+says what legendary is (its version, its licence `GPL-3.0-or-later`, the source of exactly
+that version, that Epic sees it as its own launcher), and only Download sends
+`epic.sign_in {get_tool}`; then the dialog follows the daemon's steps (downloading legendary,
+waiting while legendary's own sign-in window is open, reading the account) and ends with "Epic
+connected": the account's letter on a circle that grows in on a spring, its name, its games
+and how many are installed. Cancel (or Esc) cancels the sign-in; a failure says why in words,
+with Try again. "About" names legendary with its licence and source. The fake daemon's
+legendary (`fake_epic.rs`) "downloads" and "signs in" in a few steps
+(`ASOBIA_FAKE_EPIC_STEP_MS`, 400 by default); the `fail` mode fails the first sign-in, the
+`hostile` mode has an account with a 5000-character name full of markup. The smoke test walks
+it at the start of the settings walk (`qml/SmokeSettings.qml`).
 ### Adding a game of your own
 
 A program (`.exe`) or its shortcut (`.lnk`) dropped anywhere on the window, or picked with the

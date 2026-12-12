@@ -213,8 +213,58 @@ Item {
     // window's colour: one of `options` and, for "My colour", the colour picker under the row
     // with the `seeds` as its quick picks),
     // "language" (a row that opens the dialog of `languages`), "account" (a store account
-    // shown or hidden), "cache", "note" (words only), "licence", "caption" (a label that
+    // shown or hidden), "epic_account" (an Epic account: Sign out, or Sign in again), "epic_add"
+    // (Add an Epic account), "cache", "note" (words only), "licence", "caption" (a label that
     // starts a new group), "soon", "about".
+    // Epic's accounts through legendary (protocol 1.16): the daemon's state as JSON
+    // (src/epic_link.rs), {} without them.
+    readonly property var epic: {
+        try {
+            return JSON.parse(page.backend.epicState)
+        } catch (e) {
+            return {}
+        }
+    }
+    readonly property bool epicShown: page.backend.canEpic && page.epic.tool !== undefined
+    readonly property string epicSignInState: page.epic.signIn ? page.epic.signIn.state : ""
+    readonly property bool epicSigningIn: ["downloading", "waiting", "reading"].indexOf(epicSignInState) >= 0
+    // The rows of "Epic accounts": each account (its games, Sign out; a signed-out one: Sign
+    // in), then Add.
+    function epicRows() {
+        if (!page.epicShown)
+            return []
+        //% "Epic accounts"
+        const rows = [{ kind: "caption", title: qsTrId("settings.epic"), keywords: "epic account legendary аккаунт эпик" }]
+        for (const a of (page.epic.accounts || [])) {
+            //% "Epic account"
+            const name = a.name !== "" ? a.name : qsTrId("settings.epic.unnamed")
+            rows.push({
+                kind: "epic_account", key: "epic:" + a.account, account: a.account,
+                signedIn: a.signedIn === true, title: name,
+                monogram: page.firstLetter(name), tone: "tertiary",
+                supporting: Format.epicAccountLine(a.signedIn === true, a.games, a.installed),
+                keywords: "epic account legendary аккаунт эпик"
+            })
+        }
+        const unsupported = page.epic.tool.state === "unsupported"
+        rows.push({
+            kind: "epic_add", icon: "person_add", tone: "tertiary",
+            //% "Add an Epic account"
+            title: qsTrId("settings.epic.add"),
+            supporting: unsupported
+                        //% "I can download Epic games only on Windows for now."
+                        ? qsTrId("settings.epic.unsupported")
+                        : page.epicSigningIn
+                          //% "Waiting for you to sign in to Epic…"
+                          ? qsTrId("settings.epic.signing_in")
+                          //% "You sign in in Epic's own window. I'll download Epic games through legendary."
+                          : qsTrId("settings.epic.add.body"),
+            unsupported: unsupported,
+            keywords: "epic account legendary add sign in аккаунт эпик добавить войти"
+        })
+        return rows
+    }
+
     readonly property var sections: {
         const accounts = page.backend.accounts
         const accountRows = []
@@ -318,7 +368,7 @@ Item {
                         title: qsTrId("settings.accounts"),
                         keywords: "account steam аккаунт"
                     }
-                ].concat(accountRows)
+                ].concat(accountRows).concat(page.epicRows())
             },
             {
                 id: "trailers", icon: "movie", shape: "clover4",
@@ -446,6 +496,17 @@ Item {
                         //% "The icons, and the shapes of buttons and badges"
                         supporting: qsTrId("settings.licence.material"),
                         keywords: "licence license icons material apache иконки лицензия"
+                    },
+                    {
+                        // legendary is not in Asobia's package: it is downloaded only when an
+                        // Epic account is added (docs/spec/legendary.md). Its version and its
+                        // source link are the daemon's, else the pinned ones.
+                        kind: "licence", icon: "download", licence: "GPL-3.0-or-later",
+                        title: "legendary " + ((page.epic.tool && page.epic.tool.version) || "0.21.1"),
+                        //% "Downloads Epic games. A program of its own, downloaded only when you add an Epic account, never changed. Its source: %1"
+                        supporting: qsTrId("settings.licence.legendary")
+                                    .arg((page.epic.tool && page.epic.tool.source) || "https://github.com/legendary-gl/legendary/tree/0.21.1"),
+                        keywords: "licence license legendary epic gpl лицензия"
                     },
                     {
                         kind: "licence", icon: "extension", licence: "MIT · Apache-2.0",

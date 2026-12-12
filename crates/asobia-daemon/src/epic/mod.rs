@@ -1,0 +1,535 @@
+//! Epic accounts (protocol 1.16, feature `epic_accounts`): `epic.accounts`,
+//! `epic.sign_in`, `epic.sign_in_cancel`, `epic.sign_out` and the `epic.changed` event,
+//! over legendary (`asobia-legendary`, `docs/spec/legendary.md`).
+//!
+//! ```text
+//! epic.sign_in {get_tool?, account?} -> checks at once (pinned, network on, not busy, room,
+//!     legendary there or get_tool), then a thread:
+//!     legendary missing or not the pinned one -> downloading (GitHub, one pinned redirect,
+//!         behind the network switch; size and SHA-256 checked) -> waiting (legendary's own
+//!         sign-in window) -> reading (status, list) -> done | failed | cancelled
+//!     each step: epic.changed (the whole state); done: the stores' Download worked out
+//!     again (Installs::providers_changed) and library.changed
+//! epic.sign_out {account} -> auth --delete, the token file deleted; epic.changed
+//! ```
+//!
+//! The daemon's log gets the command's name, exit code and time of each legendary run
+//! (`asobia-legendary`), and here the step a sign-in ended in. Never an account's name,
+//! key or anything legendary printed.
+
+mod spawn;
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime};
+
+use asobia_legendary::pin::{self, DOWNLOAD_HOST, REDIRECT_HOST};
+use asobia_legendary::{
+    AccountKey, BasePath, Legendary, LegendaryEngine, SignInError, SignInStep, Spawner, Tool,
+    ToolError, ToolState,
+};
+use asobia_net::{Fetch, HttpsUrl};
+use asobia_rpc::error::codes;
+use asobia_rpc::methods::epic::{
+    EpicAccount, EpicChangedEvent, EpicSignInParams, EpicSignInPhase, EpicSignInState, EpicState,
+    EpicTool, EpicToolState,
+};
+use asobia_rpc::{EventBus, RpcError};
+
+pub use spawn::PlatformSpawner;
+
+use crate::install::Installs;
+use crate::log::Log;
+
+/// How the daemon gets legendary this run.
+pub enum Tooling {
+    /// None: no Epic accounts, no legendary engine (`EpicRuns::Off`, most tests).
+    Off,
+    /// The pinned program for this computer, started as a process.
+    System,
+    /// A given program and a given way to start it (tests: the fake legendary).
+    Given {
+        tool: Tool,
+        spawner: Arc<dyn Spawner>,
+    },
+}
+
+/// legendary for this run, if any: the program, its accounts, the log.
+pub fn legendary(tooling: Tooling, data_dir: &Path, log: &Arc<Log>) -> Option<Arc<Legendary>> {
+    let (tool, spawner): (Tool, Arc<dyn Spawner>) = match tooling {
+        Tooling::Off => return None,
+        Tooling::System => (
+            Tool::new(data_dir, pin::for_this_computer()),
+            Arc::new(PlatformSpawner),
+        ),
+        Tooling::Given { tool, spawner } => (tool, spawner),
+    };
+    // No run is on its way yet: what earlier runs unpacked goes.
+    tool.clean_temp();
+    let sink = Arc::clone(log);
+    Some(Arc::new(Legendary::new(
+        data_dir,
+        tool,
+        spawner,
+        Box::new(move |line| sink.line(line)),
+    )))
+}
+
+/// The folder Epic games go to: the configured one, else `Games` in the user's home.
+pub fn games_folder(configured: Option<&Path>) -> Option<BasePath> {
+    let folder = match configured {
+        Some(dir) => dir.to_path_buf(),
+        None => asobia_platform::known_folders().home?.join("Games"),
+    };
+    BasePath::new(&folder)
+}
+
+/// The engine of Epic games over `legendary`, behind the network switch `online`.
+pub fn engine(
+    legendary: &Arc<Legendary>,
+    games: Option<BasePath>,
+    online: Arc<dyn Fn() -> bool + Send + Sync>,
+) -> LegendaryEngine {
+    LegendaryEngine::new(Arc::clone(legendary), games, online)
+}
+
+/// The state of a run without Epic (`EpicRuns::Off`): nothing to sign in to.
+pub fn unsupported() -> EpicState {
+    EpicState {
+        tool: EpicTool {
+            state: EpicToolState::Unsupported,
+            program: "legendary".to_owned(),
+            version: pin::VERSION.to_owned(),
+            license: pin::LICENSE.to_owned(),
+            source: pin::SOURCE_URL.to_owned(),
+            size_bytes: 0,
+        },
+        accounts: Vec::new(),
+        sign_in: None,
+    }
+}
+
+/// The sign-in slot: one at a time.
+#[derive(Default)]
+struct Slot {
+    view: Option<EpicSignInState>,
+    running: bool,
+    downloading: bool,
+    cancel: Arc<AtomicBool>,
+}
+
+/// The tool's state as last checked, with what the file was like then: checked again
+/// only when the file changed (a run checks it every time itself).
+#[derive(Default)]
+struct Checked {
+    seen: Option<(u64, Option<SystemTime>)>,
+    state: Option<ToolState>,
+}
+
+/// The Epic accounts of this run; see the module docs.
+pub struct Epic {
+    legendary: Arc<Legendary>,
+    /// Behind the network switch.
+    fetch: Arc<dyn Fetch>,
+    online: Arc<dyn Fn() -> bool + Send + Sync>,
+    log: Arc<Log>,
+    events: OnceLock<EventBus>,
+    installs: OnceLock<Weak<Installs>>,
+    slot: Mutex<Slot>,
+    checked: Mutex<Checked>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Epic {
+    pub fn new(
+        legendary: Arc<Legendary>,
+        fetch: Arc<dyn Fetch>,
+        online: Arc<dyn Fn() -> bool + Send + Sync>,
+        log: Arc<Log>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            legendary,
+            fetch,
+            online,
+            log,
+            events: OnceLock::new(),
+            installs: OnceLock::new(),
+            slot: Mutex::new(Slot::default()),
+            checked: Mutex::new(Checked::default()),
+            thread: Mutex::new(None),
+        })
+    }
+
+    pub fn set_events(&self, events: EventBus) {
+        let _ = self.events.set(events);
+    }
+
+    /// The downloads, told when accounts change (which stores get Download).
+    pub fn set_installs(&self, installs: &Arc<Installs>) {
+        let _ = self.installs.set(Arc::downgrade(installs));
+    }
+
+    /// `epic.accounts`.
+    pub fn state(&self) -> EpicState {
+        let slot = self.slot();
+        let downloading = slot.downloading;
+        let sign_in = slot.view.clone();
+        drop(slot);
+        let pin = self.legendary.tool().pin();
+        let state = if downloading {
+            EpicToolState::Downloading
+        } else {
+            match self.tool_state() {
+                ToolState::Unsupported => EpicToolState::Unsupported,
+                ToolState::Missing => EpicToolState::Missing,
+                ToolState::Ready => EpicToolState::Ready,
+                ToolState::Bad => EpicToolState::Bad,
+            }
+        };
+        let accounts = self.legendary.accounts();
+        EpicState {
+            tool: EpicTool {
+                state,
+                program: "legendary".to_owned(),
+                version: pin.map_or_else(|| pin::VERSION.to_owned(), |p| p.version.clone()),
+                license: pin::LICENSE.to_owned(),
+                source: pin::SOURCE_URL.to_owned(),
+                size_bytes: pin.map_or(0, |p| p.size),
+            },
+            accounts: accounts
+                .list()
+                .into_iter()
+                .map(|a| EpicAccount {
+                    signed_in: accounts.signed_in(&a.key),
+                    installed: u32::try_from(accounts.installed(&a.key).len()).unwrap_or(u32::MAX),
+                    account: a.key.as_str().to_owned(),
+                    name: a.name,
+                    games: a.games,
+                })
+                .collect(),
+            sign_in,
+        }
+    }
+
+    /// `epic.sign_in`: the checks that answer at once, then the sign-in on a thread.
+    pub fn sign_in(self: &Arc<Self>, params: &EpicSignInParams) -> Result<(), RpcError> {
+        if self.legendary.tool().pin().is_none() {
+            return Err(RpcError::new(codes::EPIC_UNSUPPORTED));
+        }
+        let again = match &params.account {
+            Some(text) => {
+                let key = AccountKey::new(text)
+                    .filter(|k| self.legendary.accounts().get(k).is_some())
+                    .ok_or_else(|| RpcError::new(codes::EPIC_UNKNOWN_ACCOUNT))?;
+                Some(key)
+            }
+            None => None,
+        };
+        if again.is_none() && !self.legendary.accounts().has_room() {
+            return Err(RpcError::new(codes::EPIC_TOO_MANY));
+        }
+        if !(self.online)() {
+            return Err(RpcError::new(codes::EPIC_NETWORK_OFF));
+        }
+        let needs_tool = self.tool_state() != ToolState::Ready;
+        if needs_tool && !params.get_tool {
+            return Err(RpcError::new(codes::EPIC_TOOL_MISSING));
+        }
+        let cancel = {
+            let mut slot = self.slot();
+            if slot.running {
+                return Err(RpcError::new(codes::EPIC_BUSY));
+            }
+            slot.running = true;
+            slot.downloading = needs_tool;
+            slot.cancel = Arc::new(AtomicBool::new(false));
+            slot.view = Some(phase(if needs_tool {
+                EpicSignInPhase::Downloading
+            } else {
+                EpicSignInPhase::Waiting
+            }));
+            Arc::clone(&slot.cancel)
+        };
+        self.emit();
+        let me = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("epic sign-in".into())
+            .spawn(move || me.run_sign_in(again, needs_tool, &cancel));
+        match spawned {
+            Ok(handle) => {
+                // The one before has ended (only one sign-in runs at a time).
+                let old = self.thread().replace(handle);
+                if let Some(old) = old {
+                    let _ = old.join();
+                }
+                Ok(())
+            }
+            Err(_) => {
+                self.end(failed(&codes::EPIC_SIGN_IN_FAILED));
+                Err(RpcError::internal())
+            }
+        }
+    }
+
+    /// `epic.sign_in_cancel`: legendary's window closes, the sign-in ends `cancelled`.
+    pub fn cancel(&self) {
+        self.slot().cancel.store(true, Ordering::Release);
+    }
+
+    /// `epic.sign_out`.
+    pub fn sign_out(&self, account: &str) -> Result<(), RpcError> {
+        let key =
+            AccountKey::new(account).ok_or_else(|| RpcError::new(codes::EPIC_UNKNOWN_ACCOUNT))?;
+        let result = self.legendary.sign_out(&key);
+        match result {
+            Ok(()) => {
+                self.log.line("epic: an account signed out");
+                self.emit();
+                self.providers_changed();
+                Ok(())
+            }
+            Err(asobia_legendary::SignOutError::Unknown) => {
+                Err(RpcError::new(codes::EPIC_UNKNOWN_ACCOUNT))
+            }
+            Err(asobia_legendary::SignOutError::Busy) => {
+                Err(RpcError::new(codes::EPIC_ACCOUNT_BUSY))
+            }
+            Err(asobia_legendary::SignOutError::Io) => {
+                self.log
+                    .line("epic: a sign-out could not delete the account's files");
+                Err(RpcError::internal())
+            }
+        }
+    }
+
+    /// Whether a sign-in is on its way: the daemon stays meanwhile, window or not.
+    pub fn busy(&self) -> bool {
+        self.slot().running
+    }
+
+    /// The daemon stops: a sign-in on its way is cancelled and waited for.
+    pub fn shutdown(&self) {
+        self.cancel();
+        let handle = self.thread().take();
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+    }
+
+    // ----- inside -----------------------------------------------------------------
+
+    fn run_sign_in(&self, again: Option<AccountKey>, needs_tool: bool, cancel: &AtomicBool) {
+        if needs_tool {
+            if let Err(error) = self.download_tool(cancel) {
+                self.end(error);
+                return;
+            }
+            self.slot().downloading = false;
+            self.set_phase(EpicSignInPhase::Waiting);
+        }
+        let result = self.legendary.sign_in(
+            again.as_ref(),
+            &|step| {
+                self.set_phase(match step {
+                    SignInStep::Waiting => EpicSignInPhase::Waiting,
+                    SignInStep::Reading => EpicSignInPhase::Reading,
+                });
+            },
+            &|| cancel.load(Ordering::Acquire),
+        );
+        let view = match result {
+            Ok(signed) => {
+                self.log.line(if signed.already {
+                    "epic: a sign-in found an account that was there already"
+                } else {
+                    "epic: an account signed in"
+                });
+                EpicSignInState {
+                    state: EpicSignInPhase::Done,
+                    account: Some(signed.key.as_str().to_owned()),
+                    already: signed.already,
+                    error: None,
+                    done_bytes: None,
+                }
+            }
+            Err(e) => {
+                let (view, word) = match e {
+                    SignInError::Cancelled => (phase(EpicSignInPhase::Cancelled), "cancelled"),
+                    SignInError::Unreachable => (failed(&codes::EPIC_UNREACHABLE), "unreachable"),
+                    SignInError::TooMany => (failed(&codes::EPIC_TOO_MANY), "too many"),
+                    SignInError::Tool(ToolError::Bad) => {
+                        (failed(&codes::EPIC_TOOL_BAD), "tool bad")
+                    }
+                    SignInError::Tool(_) => (failed(&codes::EPIC_TOOL_MISSING), "tool missing"),
+                    SignInError::TimedOut => (failed(&codes::EPIC_SIGN_IN_FAILED), "timed out"),
+                    SignInError::Failed | SignInError::Io => {
+                        (failed(&codes::EPIC_SIGN_IN_FAILED), "failed")
+                    }
+                };
+                self.log.line(&format!("epic: a sign-in ended: {word}"));
+                view
+            }
+        };
+        let done = view.state == EpicSignInPhase::Done;
+        self.end(view);
+        if done {
+            self.providers_changed();
+        }
+    }
+
+    /// Downloads legendary through the network switch: GitHub, one redirect to its file
+    /// host, the pinned size and SHA-256.
+    fn download_tool(&self, cancel: &AtomicBool) -> Result<(), EpicSignInState> {
+        let Some(pin) = self.legendary.tool().pin().cloned() else {
+            return Err(failed(&codes::EPIC_UNSUPPORTED));
+        };
+        let Some(url) = HttpsUrl::new(&pin.url, &[DOWNLOAD_HOST]) else {
+            return Err(failed(&codes::EPIC_TOOL_DOWNLOAD_FAILED));
+        };
+        self.log.line("epic: downloading legendary");
+        let mut last = Instant::now();
+        let result = self.legendary.tool().install(&mut |sink| {
+            let mut counting = Progress {
+                sink,
+                done: 0,
+                cancel,
+                report: &mut |done| {
+                    if last.elapsed() >= Duration::from_millis(250) {
+                        last = Instant::now();
+                        self.set_download(done);
+                    }
+                },
+            };
+            self.fetch
+                .get_into_redirected(&url, &[REDIRECT_HOST], pin.size, &mut counting)
+                .map_err(|e| e.key().to_owned())
+        });
+        self.forget_tool_check();
+        match result {
+            Ok(_) => {
+                self.log.line("epic: legendary downloaded and checked");
+                Ok(())
+            }
+            Err(e) => {
+                self.log
+                    .line(&format!("epic: legendary not downloaded: {}", e.key()));
+                Err(match e {
+                    _ if cancel.load(Ordering::Acquire) => phase(EpicSignInPhase::Cancelled),
+                    ToolError::Bad => failed(&codes::EPIC_TOOL_BAD),
+                    ToolError::Download(key) if key == "net.switched_off" => {
+                        failed(&codes::EPIC_NETWORK_OFF)
+                    }
+                    _ => failed(&codes::EPIC_TOOL_DOWNLOAD_FAILED),
+                })
+            }
+        }
+    }
+
+    fn tool_state(&self) -> ToolState {
+        let tool = self.legendary.tool();
+        let Some(program) = tool.program() else {
+            return ToolState::Unsupported;
+        };
+        let seen = std::fs::metadata(program)
+            .ok()
+            .map(|m| (m.len(), m.modified().ok()));
+        let mut checked = self.checked.lock().unwrap_or_else(|p| p.into_inner());
+        if let (Some(state), true) = (checked.state, checked.seen == seen) {
+            return state;
+        }
+        let state = tool.state();
+        checked.seen = seen;
+        checked.state = Some(state);
+        state
+    }
+
+    fn forget_tool_check(&self) {
+        *self.checked.lock().unwrap_or_else(|p| p.into_inner()) = Checked::default();
+    }
+
+    fn set_phase(&self, state: EpicSignInPhase) {
+        self.slot().view = Some(phase(state));
+        self.emit();
+    }
+
+    fn set_download(&self, done: u64) {
+        self.slot().view = Some(EpicSignInState {
+            done_bytes: Some(done),
+            ..phase(EpicSignInPhase::Downloading)
+        });
+        self.emit();
+    }
+
+    fn end(&self, view: EpicSignInState) {
+        {
+            let mut slot = self.slot();
+            slot.view = Some(view);
+            slot.running = false;
+            slot.downloading = false;
+        }
+        self.emit();
+    }
+
+    fn emit(&self) {
+        if let Some(bus) = self.events.get() {
+            let _ = bus.emit::<EpicChangedEvent>(self.state());
+        }
+    }
+
+    fn providers_changed(&self) {
+        if let Some(installs) = self.installs.get().and_then(Weak::upgrade) {
+            installs.providers_changed();
+        }
+    }
+
+    fn slot(&self) -> MutexGuard<'_, Slot> {
+        self.slot.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn thread(&self) -> MutexGuard<'_, Option<JoinHandle<()>>> {
+        self.thread.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+fn phase(state: EpicSignInPhase) -> EpicSignInState {
+    EpicSignInState {
+        state,
+        account: None,
+        already: false,
+        error: None,
+        done_bytes: None,
+    }
+}
+
+fn failed(code: &asobia_rpc::error::Code) -> EpicSignInState {
+    EpicSignInState {
+        error: Some(RpcError::new(*code)),
+        ..phase(EpicSignInPhase::Failed)
+    }
+}
+
+/// A sink that counts what passes, says so, and stops when the sign-in is cancelled.
+struct Progress<'a> {
+    sink: &'a mut dyn std::io::Write,
+    done: u64,
+    cancel: &'a AtomicBool,
+    report: &'a mut dyn FnMut(u64),
+}
+
+impl std::io::Write for Progress<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.cancel.load(Ordering::Acquire) {
+            return Err(std::io::Error::other("cancelled"));
+        }
+        let n = self.sink.write(buf)?;
+        self.done = self.done.saturating_add(n as u64);
+        (self.report)(self.done);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.sink.flush()
+    }
+}

@@ -2092,5 +2092,207 @@
             <source>I can't read my list of downloads right now, so I'm not taking new ones. Restart Asobia, or update it if you went back to an older version.</source>
             <translation>지금은 다운로드 목록을 읽을 수 없어서 새 다운로드를 받지 않아요. Asobia를 다시 시작하거나, 예전 버전으로 돌아갔다면 업데이트해 주세요.</translation>
         </message>
+        <message id="settings.epic">
+            <source>Epic accounts</source>
+            <translation>Epic 계정</translation>
+        </message>
+        <message id="settings.epic.unnamed">
+            <source>Epic account</source>
+            <translation>Epic 계정</translation>
+        </message>
+        <message id="settings.epic.add">
+            <source>Add an Epic account</source>
+            <translation>Epic 계정 추가</translation>
+        </message>
+        <message id="settings.epic.unsupported">
+            <source>I can download Epic games only on Windows for now.</source>
+            <translation>지금은 Windows에서만 Epic 게임을 다운로드할 수 있어요.</translation>
+        </message>
+        <message id="settings.epic.signing_in">
+            <source>Waiting for you to sign in to Epic…</source>
+            <translation>Epic 로그인을 기다리고 있어요…</translation>
+        </message>
+        <message id="settings.epic.add.body">
+            <source>You sign in in Epic's own window. I'll download Epic games through legendary.</source>
+            <translation>로그인은 Epic 자체 창에서 해요. Epic 게임은 legendary로 다운로드할게요.</translation>
+        </message>
+        <message id="settings.licence.legendary">
+            <source>Downloads Epic games. A program of its own, downloaded only when you add an Epic account, never changed. Its source: %1</source>
+            <translation>Epic 게임을 다운로드해요. 별도의 프로그램으로, Epic 계정을 추가할 때만 다운로드되고 절대 수정하지 않아요. 소스: %1</translation>
+        </message>
+        <message id="settings.epic.add_button">
+            <source>Add</source>
+            <translation>추가</translation>
+        </message>
+        <message id="settings.epic.sign_out">
+            <source>Sign out</source>
+            <translation>로그아웃</translation>
+        </message>
+        <message id="settings.epic.sign_in">
+            <source>Sign in</source>
+            <translation>로그인</translation>
+        </message>
+        <message id="game.install_sign_in">
+            <source>Sign in to Epic in the settings, and I'll download this game.</source>
+            <translation>설정에서 Epic에 로그인하면 이 게임을 다운로드할게요.</translation>
+        </message>
+        <message id="install.error.signed_out">
+            <source>The Epic sign-in doesn't work any more. Sign in again in the settings.</source>
+            <translation>Epic 로그인이 더 이상 유효하지 않아요. 설정에서 다시 로그인해 주세요.</translation>
+        </message>
+        <message id="install.error.not_owned">
+            <source>None of your Epic accounts has “%1”.</source>
+            <translation>어떤 Epic 계정에도 “%1”이(가) 없어요.</translation>
+        </message>
+        <message id="install.error.network_off">
+            <source>Downloads from stores are off in the settings. Turn them on, and I'll go on.</source>
+            <translation>설정에서 스토어 다운로드가 꺼져 있어요. 켜면 계속할게요.</translation>
+        </message>
+        <message id="settings.epic.installed" numerus="yes">
+            <source>%n installed</source>
+            <translation>
+                <numerusform>%n개 설치됨</numerusform>
+            </translation>
+        </message>
+        <message id="settings.epic.signed_out">
+            <source>Signed out</source>
+            <translation>로그아웃됨</translation>
+        </message>
+        <message id="settings.epic.games" numerus="yes">
+            <source>%n game(s)</source>
+            <translation>
+                <numerusform>게임 %n개</numerusform>
+            </translation>
+        </message>
+        <message id="epic.error.sign_in_failed">
+            <source>The sign-in didn't finish. Try again.</source>
+            <translation>로그인이 끝나지 않았어요. 다시 시도해 주세요.</translation>
+        </message>
+        <message id="epic.error.unreachable">
+            <source>Epic doesn't answer. Try again a bit later.</source>
+            <translation>Epic이 응답하지 않아요. 잠시 후 다시 시도해 주세요.</translation>
+        </message>
+        <message id="epic.error.tool_bad">
+            <source>The legendary I downloaded is not the one it should be, so I won't run it. Try again.</source>
+            <translation>다운로드한 legendary가 올바른 파일이 아니라서 실행하지 않아요. 다시 시도해 주세요.</translation>
+        </message>
+        <message id="epic.error.tool_download_failed">
+            <source>I couldn't download legendary. Check the internet and try again.</source>
+            <translation>legendary를 다운로드하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.</translation>
+        </message>
+        <message id="epic.error.network_off">
+            <source>Downloads from stores are off in the settings (“Pictures and trailers from stores”). Turn them on to sign in.</source>
+            <translation>설정에서 스토어 다운로드가 꺼져 있어요(“스토어의 이미지와 트레일러”). 로그인하려면 켜 주세요.</translation>
+        </message>
+        <message id="epic.error.busy">
+            <source>I'm already waiting for an Epic sign-in.</source>
+            <translation>이미 Epic 로그인을 기다리고 있어요.</translation>
+        </message>
+        <message id="epic.error.too_many">
+            <source>That's as many Epic accounts as I can keep. Sign out of one first.</source>
+            <translation>Epic 계정을 더 이상 보관할 수 없어요. 먼저 하나에서 로그아웃해 주세요.</translation>
+        </message>
+        <message id="epic.error.unknown_account">
+            <source>I can't find this account any more.</source>
+            <translation>이 계정을 더 이상 찾을 수 없어요.</translation>
+        </message>
+        <message id="epic.error.account_busy">
+            <source>I'm downloading or updating a game of this account. Sign out when I'm done.</source>
+            <translation>이 계정의 게임을 다운로드하거나 업데이트하고 있어요. 끝나면 로그아웃해 주세요.</translation>
+        </message>
+        <message id="epic.ask.title">
+            <source>Download legendary?</source>
+            <translation>legendary를 다운로드할까요?</translation>
+        </message>
+        <message id="epic.progress.downloading">
+            <source>Downloading legendary</source>
+            <translation>legendary 다운로드 중</translation>
+        </message>
+        <message id="epic.progress.reading">
+            <source>Getting your Epic games</source>
+            <translation>Epic 게임을 가져오는 중</translation>
+        </message>
+        <message id="epic.progress.waiting">
+            <source>Sign in to Epic</source>
+            <translation>Epic에 로그인</translation>
+        </message>
+        <message id="epic.connected.title">
+            <source>Epic connected</source>
+            <translation>Epic 연결됨</translation>
+        </message>
+        <message id="epic.failed.title">
+            <source>Epic isn't connected</source>
+            <translation>Epic이 연결되지 않았어요</translation>
+        </message>
+        <message id="epic.sign_out.title">
+            <source>Sign out of “%1”?</source>
+            <translation>“%1”에서 로그아웃할까요?</translation>
+        </message>
+        <message id="epic.ask.body">
+            <source>To download Epic games, I'll download legendary (%1) from GitHub. It's a separate open program; I run it as it is, without changes. Then Epic's own sign-in window opens.</source>
+            <translation>Epic 게임을 다운로드하려고 GitHub에서 legendary(%1)를 다운로드할게요. 별도의 오픈 프로그램이고, 수정 없이 그대로 실행해요. 그다음 Epic 자체 로그인 창이 열려요.</translation>
+        </message>
+        <message id="epic.ask.honest">
+            <source>Epic will see it as its own launcher. Heroic and others work this way, but Epic never officially allowed it.</source>
+            <translation>Epic은 이것을 자체 런처로 인식해요. Heroic 등도 이렇게 동작하지만, Epic이 공식적으로 허용한 적은 없어요.</translation>
+        </message>
+        <message id="epic.ask.source">
+            <source>The source of this version: %1</source>
+            <translation>이 버전의 소스: %1</translation>
+        </message>
+        <message id="epic.progress.bytes">
+            <source>%1 of %2</source>
+            <translation>%1 / %2</translation>
+        </message>
+        <message id="epic.progress.reading.body">
+            <source>I'm looking at which games your account has.</source>
+            <translation>계정에 어떤 게임이 있는지 확인하고 있어요.</translation>
+        </message>
+        <message id="epic.progress.waiting.body">
+            <source>Epic's sign-in window is open. Sign in there, and it closes by itself.</source>
+            <translation>Epic 로그인 창이 열려 있어요. 거기서 로그인하면 저절로 닫혀요.</translation>
+        </message>
+        <message id="epic.connected.already">
+            <source>This account was here already.</source>
+            <translation>이 계정은 이미 추가되어 있어요.</translation>
+        </message>
+        <message id="epic.connected.later">
+            <source>I'll show its games a bit later.</source>
+            <translation>게임은 조금 뒤에 보여 줄게요.</translation>
+        </message>
+        <message id="epic.connected.games" numerus="yes">
+            <source>I found %n game(s)</source>
+            <translation>
+                <numerusform>게임 %n개를 찾았어요</numerusform>
+            </translation>
+        </message>
+        <message id="epic.sign_out.body">
+            <source>I'll forget the sign-in of this account. Games already installed stay on the disk.</source>
+            <translation>이 계정의 로그인 정보를 지울게요. 이미 설치된 게임은 디스크에 남아요.</translation>
+        </message>
+        <message id="epic.ask.not_now">
+            <source>Not now</source>
+            <translation>나중에</translation>
+        </message>
+        <message id="epic.failed.close">
+            <source>Close</source>
+            <translation>닫기</translation>
+        </message>
+        <message id="epic.cancel">
+            <source>Cancel</source>
+            <translation>취소</translation>
+        </message>
+        <message id="epic.ask.download">
+            <source>Download</source>
+            <translation>다운로드</translation>
+        </message>
+        <message id="epic.connected.done">
+            <source>Done</source>
+            <translation>완료</translation>
+        </message>
+        <message id="epic.failed.again">
+            <source>Try again</source>
+            <translation>다시 시도</translation>
+        </message>
     </context>
 </TS>

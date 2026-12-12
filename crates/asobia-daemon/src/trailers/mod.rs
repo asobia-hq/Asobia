@@ -255,6 +255,18 @@ impl Fetch for Gate {
         self.bound()?
             .get_into_if_changed(url, max_bytes, known, sink)
     }
+
+    // The one redirect of a release download (legendary, `epic/tool.rs`), cut as the rest.
+    fn get_into_redirected(
+        &self,
+        url: &HttpsUrl,
+        redirect_hosts: &[&str],
+        max_bytes: u64,
+        sink: &mut dyn std::io::Write,
+    ) -> Result<u64, NetError> {
+        self.bound()?
+            .get_into_redirected(url, redirect_hosts, max_bytes, sink)
+    }
 }
 
 impl Trailers {

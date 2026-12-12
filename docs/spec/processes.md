@@ -16,6 +16,7 @@ there. The types may move to `asobia-api` once the core uses them.
 | `InstallDirMatcher` | Which of them belong to a game, by install folder | Lexical match of the image path, part by part |
 | `TrackedTree` | Which processes we started, or anything they started, still run | Windows: Job Object. Linux: process group |
 | `ExitDetector` | Running, exiting or exited | A grace period over the poll answers |
+| `ToolProcess` | An outside tool Asobia runs as a program of its own (legendary, `legendary.md`): its two outputs, its exit code, kill | Windows: created inside its own Job Object (ends with the daemon, a process and memory limit per command, no console), its environment changed (names without case). Linux: process group, no limits yet |
 
 ## Words
 

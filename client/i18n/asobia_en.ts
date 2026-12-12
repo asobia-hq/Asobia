@@ -2113,5 +2113,210 @@
             <source>I can't read my list of downloads right now, so I'm not taking new ones. Restart Asobia, or update it if you went back to an older version.</source>
             <translation>I can't read my list of downloads right now, so I'm not taking new ones. Restart Asobia, or update it if you went back to an older version.</translation>
         </message>
+        <message id="settings.epic">
+            <source>Epic accounts</source>
+            <translation>Epic accounts</translation>
+        </message>
+        <message id="settings.epic.unnamed">
+            <source>Epic account</source>
+            <translation>Epic account</translation>
+        </message>
+        <message id="settings.epic.add">
+            <source>Add an Epic account</source>
+            <translation>Add an Epic account</translation>
+        </message>
+        <message id="settings.epic.unsupported">
+            <source>I can download Epic games only on Windows for now.</source>
+            <translation>I can download Epic games only on Windows for now.</translation>
+        </message>
+        <message id="settings.epic.signing_in">
+            <source>Waiting for you to sign in to Epic…</source>
+            <translation>Waiting for you to sign in to Epic…</translation>
+        </message>
+        <message id="settings.epic.add.body">
+            <source>You sign in in Epic's own window. I'll download Epic games through legendary.</source>
+            <translation>You sign in in Epic's own window. I'll download Epic games through legendary.</translation>
+        </message>
+        <message id="settings.licence.legendary">
+            <source>Downloads Epic games. A program of its own, downloaded only when you add an Epic account, never changed. Its source: %1</source>
+            <translation>Downloads Epic games. A program of its own, downloaded only when you add an Epic account, never changed. Its source: %1</translation>
+        </message>
+        <message id="settings.epic.add_button">
+            <source>Add</source>
+            <translation>Add</translation>
+        </message>
+        <message id="settings.epic.sign_out">
+            <source>Sign out</source>
+            <translation>Sign out</translation>
+        </message>
+        <message id="settings.epic.sign_in">
+            <source>Sign in</source>
+            <translation>Sign in</translation>
+        </message>
+        <message id="game.install_sign_in">
+            <source>Sign in to Epic in the settings, and I'll download this game.</source>
+            <translation>Sign in to Epic in the settings, and I'll download this game.</translation>
+        </message>
+        <message id="install.error.signed_out">
+            <source>The Epic sign-in doesn't work any more. Sign in again in the settings.</source>
+            <translation>The Epic sign-in doesn't work any more. Sign in again in the settings.</translation>
+        </message>
+        <message id="install.error.not_owned">
+            <source>None of your Epic accounts has “%1”.</source>
+            <translation>None of your Epic accounts has “%1”.</translation>
+        </message>
+        <message id="install.error.network_off">
+            <source>Downloads from stores are off in the settings. Turn them on, and I'll go on.</source>
+            <translation>Downloads from stores are off in the settings. Turn them on, and I'll go on.</translation>
+        </message>
+        <message id="settings.epic.installed" numerus="yes">
+            <source>%n installed</source>
+            <translation>
+                <numerusform>%n installed</numerusform>
+                <numerusform>%n installed</numerusform>
+            </translation>
+        </message>
+        <message id="settings.epic.signed_out">
+            <source>Signed out</source>
+            <translation>Signed out</translation>
+        </message>
+        <message id="settings.epic.games" numerus="yes">
+            <source>%n game(s)</source>
+            <translation>
+                <numerusform>%n game</numerusform>
+                <numerusform>%n games</numerusform>
+            </translation>
+        </message>
+        <message id="epic.error.sign_in_failed">
+            <source>The sign-in didn't finish. Try again.</source>
+            <translation>The sign-in didn't finish. Try again.</translation>
+        </message>
+        <message id="epic.error.unreachable">
+            <source>Epic doesn't answer. Try again a bit later.</source>
+            <translation>Epic doesn't answer. Try again a bit later.</translation>
+        </message>
+        <message id="epic.error.tool_bad">
+            <source>The legendary I downloaded is not the one it should be, so I won't run it. Try again.</source>
+            <translation>The legendary I downloaded is not the one it should be, so I won't run it. Try again.</translation>
+        </message>
+        <message id="epic.error.tool_download_failed">
+            <source>I couldn't download legendary. Check the internet and try again.</source>
+            <translation>I couldn't download legendary. Check the internet and try again.</translation>
+        </message>
+        <message id="epic.error.network_off">
+            <source>Downloads from stores are off in the settings (“Pictures and trailers from stores”). Turn them on to sign in.</source>
+            <translation>Downloads from stores are off in the settings (“Pictures and trailers from stores”). Turn them on to sign in.</translation>
+        </message>
+        <message id="epic.error.busy">
+            <source>I'm already waiting for an Epic sign-in.</source>
+            <translation>I'm already waiting for an Epic sign-in.</translation>
+        </message>
+        <message id="epic.error.too_many">
+            <source>That's as many Epic accounts as I can keep. Sign out of one first.</source>
+            <translation>That's as many Epic accounts as I can keep. Sign out of one first.</translation>
+        </message>
+        <message id="epic.error.unknown_account">
+            <source>I can't find this account any more.</source>
+            <translation>I can't find this account any more.</translation>
+        </message>
+        <message id="epic.error.account_busy">
+            <source>I'm downloading or updating a game of this account. Sign out when I'm done.</source>
+            <translation>I'm downloading or updating a game of this account. Sign out when I'm done.</translation>
+        </message>
+        <message id="epic.ask.title">
+            <source>Download legendary?</source>
+            <translation>Download legendary?</translation>
+        </message>
+        <message id="epic.progress.downloading">
+            <source>Downloading legendary</source>
+            <translation>Downloading legendary</translation>
+        </message>
+        <message id="epic.progress.reading">
+            <source>Getting your Epic games</source>
+            <translation>Getting your Epic games</translation>
+        </message>
+        <message id="epic.progress.waiting">
+            <source>Sign in to Epic</source>
+            <translation>Sign in to Epic</translation>
+        </message>
+        <message id="epic.connected.title">
+            <source>Epic connected</source>
+            <translation>Epic connected</translation>
+        </message>
+        <message id="epic.failed.title">
+            <source>Epic isn't connected</source>
+            <translation>Epic isn't connected</translation>
+        </message>
+        <message id="epic.sign_out.title">
+            <source>Sign out of “%1”?</source>
+            <translation>Sign out of “%1”?</translation>
+        </message>
+        <message id="epic.ask.body">
+            <source>To download Epic games, I'll download legendary (%1) from GitHub. It's a separate open program; I run it as it is, without changes. Then Epic's own sign-in window opens.</source>
+            <translation>To download Epic games, I'll download legendary (%1) from GitHub. It's a separate open program; I run it as it is, without changes. Then Epic's own sign-in window opens.</translation>
+        </message>
+        <message id="epic.ask.honest">
+            <source>Epic will see it as its own launcher. Heroic and others work this way, but Epic never officially allowed it.</source>
+            <translation>Epic will see it as its own launcher. Heroic and others work this way, but Epic never officially allowed it.</translation>
+        </message>
+        <message id="epic.ask.source">
+            <source>The source of this version: %1</source>
+            <translation>The source of this version: %1</translation>
+        </message>
+        <message id="epic.progress.bytes">
+            <source>%1 of %2</source>
+            <translation>%1 of %2</translation>
+        </message>
+        <message id="epic.progress.reading.body">
+            <source>I'm looking at which games your account has.</source>
+            <translation>I'm looking at which games your account has.</translation>
+        </message>
+        <message id="epic.progress.waiting.body">
+            <source>Epic's sign-in window is open. Sign in there, and it closes by itself.</source>
+            <translation>Epic's sign-in window is open. Sign in there, and it closes by itself.</translation>
+        </message>
+        <message id="epic.connected.already">
+            <source>This account was here already.</source>
+            <translation>This account was here already.</translation>
+        </message>
+        <message id="epic.connected.later">
+            <source>I'll show its games a bit later.</source>
+            <translation>I'll show its games a bit later.</translation>
+        </message>
+        <message id="epic.connected.games" numerus="yes">
+            <source>I found %n game(s)</source>
+            <translation>
+                <numerusform>I found %n game</numerusform>
+                <numerusform>I found %n games</numerusform>
+            </translation>
+        </message>
+        <message id="epic.sign_out.body">
+            <source>I'll forget the sign-in of this account. Games already installed stay on the disk.</source>
+            <translation>I'll forget the sign-in of this account. Games already installed stay on the disk.</translation>
+        </message>
+        <message id="epic.ask.not_now">
+            <source>Not now</source>
+            <translation>Not now</translation>
+        </message>
+        <message id="epic.failed.close">
+            <source>Close</source>
+            <translation>Close</translation>
+        </message>
+        <message id="epic.cancel">
+            <source>Cancel</source>
+            <translation>Cancel</translation>
+        </message>
+        <message id="epic.ask.download">
+            <source>Download</source>
+            <translation>Download</translation>
+        </message>
+        <message id="epic.connected.done">
+            <source>Done</source>
+            <translation>Done</translation>
+        </message>
+        <message id="epic.failed.again">
+            <source>Try again</source>
+            <translation>Try again</translation>
+        </message>
     </context>
 </TS>

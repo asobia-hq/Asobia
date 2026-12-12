@@ -38,6 +38,7 @@ use asobia_rpc::{Limits, Server, ServerInfo, StreamTransport};
 use asobia_store::Store;
 
 use crate::config::Config;
+use crate::epic::{Epic, Tooling};
 use crate::install::{InstallSetup, Installs};
 use crate::launch::{LaunchSetup, LaunchWorld, Launcher, Providers, default_vault_dir};
 use crate::library::{Library, sync_steam, sync_store};
@@ -124,7 +125,8 @@ pub fn run_with(
 }
 
 /// [`run_with`] with the launches' clocks and processes given too (tests: a fast clock
-/// and processes that start nothing).
+/// and processes that start nothing). legendary is the pinned program for this computer
+/// (none with `EpicRuns::Off`).
 pub fn run_with_launch(
     config: &Config,
     log_to_stderr: bool,
@@ -132,11 +134,24 @@ pub fn run_with_launch(
     outside: Outside,
     world: LaunchWorld,
 ) -> Outcome {
-    run_with_installs(config, log_to_stderr, stop, outside, world, Vec::new())
+    let tooling = if config.epic_runs == crate::config::EpicRuns::Off {
+        Tooling::Off
+    } else {
+        Tooling::System
+    };
+    run_with_parts(
+        config,
+        log_to_stderr,
+        stop,
+        outside,
+        world,
+        Vec::new(),
+        tooling,
+    )
 }
 
-/// [`run_with_launch`] with the install engines given (`install/`). A normal run has none
-/// yet; tests hand in the fake engine.
+/// [`run_with_launch`] with the install engines given (`install/`) and no legendary: tests
+/// hand in the fake engine.
 pub fn run_with_installs(
     config: &Config,
     log_to_stderr: bool,
@@ -144,6 +159,28 @@ pub fn run_with_installs(
     outside: Outside,
     world: LaunchWorld,
     engines: Vec<Arc<dyn InstallEngine>>,
+) -> Outcome {
+    run_with_parts(
+        config,
+        log_to_stderr,
+        stop,
+        outside,
+        world,
+        engines,
+        Tooling::Off,
+    )
+}
+
+/// [`run_with_installs`] with legendary given too (tests: the fake legendary), whose engine
+/// comes after the given ones.
+pub fn run_with_parts(
+    config: &Config,
+    log_to_stderr: bool,
+    stop: &AtomicBool,
+    outside: Outside,
+    world: LaunchWorld,
+    mut engines: Vec<Arc<dyn InstallEngine>>,
+    tooling: Tooling,
 ) -> Outcome {
     let (listener, moved) = match take_channel(config) {
         Ok(taken) => taken,
@@ -315,6 +352,26 @@ pub fn run_with_installs(
     settings.apply_stored();
     let playing = Arc::clone(&launcher);
     quiet.start(move || playing.running_games());
+    // legendary, the engine of Epic games behind the network switch, and Epic's accounts.
+    let legendary = crate::epic::legendary(tooling, &config.data_dir, &log);
+    let online: Arc<dyn Fn() -> bool + Send + Sync> = {
+        let switch = Arc::clone(&trailers);
+        Arc::new(move || switch.downloads_on())
+    };
+    let epic = legendary.as_ref().map(|legendary| {
+        let games = crate::epic::games_folder(config.epic_games_dir.as_deref());
+        engines.push(Arc::new(crate::epic::engine(
+            legendary,
+            games,
+            Arc::clone(&online),
+        )));
+        Epic::new(
+            Arc::clone(legendary),
+            trailers.gated_fetch(),
+            Arc::clone(&online),
+            Arc::clone(&log),
+        )
+    });
     let installs = Installs::new(InstallSetup {
         library: Arc::clone(&library),
         launcher: Arc::clone(&launcher),
@@ -326,7 +383,11 @@ pub fn run_with_installs(
     if let Err(e) = library.refresh() {
         log.line(&format!("cannot read the library: {}", e.key()));
     }
+    if let Some(epic) = &epic {
+        epic.set_installs(&installs);
+    }
     let services = Services {
+        epic: epic.clone(),
         installs: Arc::clone(&installs),
         opener: outside.opener,
         trailers,
@@ -354,6 +415,9 @@ pub fn run_with_installs(
     // `library.changed`.
     let events = server.events();
     installs.set_events(events.clone());
+    if let Some(epic) = &epic {
+        epic.set_events(events.clone());
+    }
     installs.start();
     let announced = events.clone();
     store_media.set_announce(Arc::new(move || {
@@ -395,6 +459,9 @@ pub fn run_with_installs(
         log.line("cannot start the accept thread");
         quiet.shutdown();
         store_media.shutdown();
+        if let Some(epic) = &epic {
+            epic.shutdown();
+        }
         installs.shutdown(CLOSE_WAIT);
         for plugin in steam_plugin.iter().chain(&other_plugins) {
             plugin.shutdown();
@@ -407,7 +474,7 @@ pub fn run_with_installs(
     };
 
     watch(config, &connections, &log, stop, &|| {
-        launcher.busy() || installs.busy()
+        launcher.busy() || installs.busy() || epic.as_ref().is_some_and(|e| e.busy())
     });
 
     stopper.stop();
@@ -433,6 +500,10 @@ pub fn run_with_installs(
     }
     // Downloads stop to go on at the next start; an uninstall that copies saves holds the
     // game's lock, so before the launches.
+    // A sign-in on its way: legendary's window closes, the account is not kept.
+    if let Some(epic) = &epic {
+        epic.shutdown();
+    }
     if !installs.shutdown(CLOSE_WAIT.min(left())) {
         log.line("stopping while a download did not stop in time; it goes on at the next start");
     }

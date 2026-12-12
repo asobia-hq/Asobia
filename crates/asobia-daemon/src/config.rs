@@ -10,6 +10,7 @@
 //! | | `ASOBIA_STEAM_PROVIDER` | `plugin`: the Steam provider runs in its own process (`asobia-plugin-steam`, `docs/spec/plugins.md`); `in-process`: inside the daemon, as before |
 //! | `--epic-provider <mode>` | `ASOBIA_EPIC_PROVIDER` | `plugin`: Epic's installed games come from `asobia-plugin-epic` when Epic's data folder is on this computer; `in-process`: the same provider inside the daemon; `off`: no Epic |
 //! | | `ASOBIA_PLUGIN_DIR` | the daemon's own folder: where plugin programs are |
+//! | `--epic-games-dir <folder>` | `ASOBIA_EPIC_GAMES_DIR` | `Games` in the user's home: where Asobia downloads Epic games (legendary's `--base-path`), until the window asks for a folder |
 //!
 //! Options win over variables. The window passes `--channel` only when it
 //! was given a channel of its own; the variables reach the daemon because
@@ -44,8 +45,11 @@ pub struct Config {
     pub max_connections: usize,
     /// Where the Steam provider runs.
     pub steam_runs: SteamRuns,
-    /// Whether and where the Epic provider runs.
+    /// Whether and where the Epic provider runs. `Off` also leaves out legendary and the
+    /// Epic accounts.
     pub epic_runs: EpicRuns,
+    /// Where Epic games are downloaded; `None`: `Games` in the user's home.
+    pub epic_games_dir: Option<PathBuf>,
 }
 
 /// Whether and where the Epic provider runs (`ASOBIA_EPIC_PROVIDER`). In
@@ -104,6 +108,7 @@ impl Config {
         let mut data_dir = None;
         let mut steam_dir = None;
         let mut epic_provider = None;
+        let mut epic_games_dir = None;
         let mut linger = DEFAULT_LINGER;
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
@@ -113,6 +118,7 @@ impl Config {
                 Some("--data-dir") => data_dir = Some(value()?),
                 Some("--steam-dir") => steam_dir = Some(value()?),
                 Some("--epic-provider") => epic_provider = Some(value()?),
+                Some("--epic-games-dir") => epic_games_dir = Some(value()?),
                 Some("--linger-ms") => {
                     let ms: u64 = value()?
                         .to_str()
@@ -164,6 +170,11 @@ impl Config {
             Some("off") => EpicRuns::Off,
             Some(_) => return Err(ConfigError::BadEpicProvider),
         };
+        let epic_games_dir = epic_games_dir
+            .or_else(|| env("ASOBIA_EPIC_GAMES_DIR"))
+            .filter(|dir| !dir.is_empty())
+            .map(|dir| absolute(dir, "--epic-games-dir"))
+            .transpose()?;
         Ok(Config {
             channel,
             data_dir,
@@ -174,6 +185,7 @@ impl Config {
             max_connections: MAX_CONNECTIONS,
             steam_runs,
             epic_runs,
+            epic_games_dir,
         })
     }
 }

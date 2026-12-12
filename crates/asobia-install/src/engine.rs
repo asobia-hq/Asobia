@@ -46,6 +46,13 @@ pub trait InstallEngine: Send + Sync {
     /// installed get Download in the window.
     fn stores(&self) -> Vec<String>;
 
+    /// The providers it would download the games of once an account of theirs is signed
+    /// in (Epic through legendary): their games say "sign in" instead of Download meanwhile.
+    /// None by default.
+    fn stores_after_sign_in(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Whether it can do `verb` for this game at all (its store, its kind).
     fn can(&self, target: &Target, verb: Verb) -> bool;
 

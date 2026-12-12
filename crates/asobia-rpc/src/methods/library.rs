@@ -221,6 +221,9 @@ pub enum InstallBlock {
     /// served this run (its launcher is gone from this computer, or turned
     /// off): the game can neither start nor be downloaded from here now.
     StoreMissing,
+    /// (1.16) Asobia downloads this store's games itself, once an account of the store is
+    /// signed in (Epic: in the settings, "Epic accounts").
+    SignIn,
     /// A reason of a newer daemon: still no Download.
     #[serde(other)]
     Other,

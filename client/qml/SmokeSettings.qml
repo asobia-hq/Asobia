@@ -17,13 +17,16 @@ import Asobia.App
 // search filters, Down reaches the list, Enter picks, Esc closes, the focus returns to the
 // row) and switches the words live and back; the keyboard: the list of sections moves with
 // the arrows and scrolls the page, Tab reaches a switch and Space toggles it; the trailer
-// cache: its size, Clear asks first, Esc keeps it, Delete clears it; the narrow layout (one
+// cache: its size, Clear asks first, Esc keeps it, Delete clears it; the Epic accounts: Add,
+// legendary's question, the sign-in's steps, "Epic connected", Sign out, Cancel; the narrow layout (one
 // column); Esc and the rail leave the page (the sheet over the screen: SmokeOverlay.qml);
 // twenty openings leave memory flat and the open page renders nothing while it rests.
 //
 // Scenarios: `fail` has no settings in the daemon (the defaults, the calm note, a change that
 // still applies but is not kept); `hostile` sends values of the wrong types (read as the
-// defaults). Screenshots (ASOBIA_SMOKE_SHOT): "-settings", "-settings-search",
+// defaults); Epic accounts: `fail` fails the first sign-in (Try again works), `hostile` has an
+// account with a name full of markup. Screenshots (ASOBIA_SMOKE_SHOT): "-settings",
+// "-epic-ask", "-epic-waiting", "-epic-failed", "-epic-connected", "-settings-search",
 // "-settings-light", "-colour-invalid", "-colour-picker", "-colour-picker-light",
 // "-colour-picker-narrow", "-settings-confirm", "-settings-narrow".
 Item {
@@ -47,6 +50,8 @@ Item {
     // must follow a language switch too (Qt.locale(Format.localeName)).
     readonly property string monthWitness: Qt.locale(Format.localeName).standaloneMonthName(8, Locale.ShortFormat)
     property string monthBefore: ""
+    // Epic accounts before the walk's own (the hostile daemon has one already).
+    property int epicBefore: 0
 
     Connections {
         target: s.prefs
@@ -94,6 +99,14 @@ Item {
     }
     function entryOfKind(kind) {
         return entries().find(e => e.kind === kind) || null
+    }
+    // Scrolls the page so `item` (a row's control) is in view: a click lands where it shows.
+    function reveal(item) {
+        const view = page.view
+        const y = item.mapToItem(view.contentItem, 0, 0).y
+        if (y >= view.contentY + 80 && y + item.height <= view.contentY + view.height - 80)
+            return
+        view.contentY = Math.max(0, Math.min(y - view.height / 2, view.contentHeight - view.height))
     }
     function railButton(name) {
         const part = shell.navRail.shownParts().find(p => p.name === name)
@@ -174,6 +187,128 @@ Item {
                 }
             },
             400,
+            // ---- Epic accounts (protocol 1.16, parts/EpicAccounts.qml; the fake daemon's
+            // legendary, src/fake_epic.rs): Add asks first, "downloads" legendary, waits for the
+            // sign-in, says "Epic connected"; the account's row signs out after a question; a
+            // second Add goes straight to the sign-in, and Cancel ends it.
+            () => {
+                const add = entryOfKind("epic_add")
+                smoke.check("epic: the Add row stands with its button",
+                            add !== null && add.epicButton.visible && add.epicButton.enabled)
+                s.epicBefore = entries().filter(e => e.kind === "epic_account").length
+                if (smoke.fake === "hostile") {
+                    const evil = entries().find(e => e.kind === "epic_account")
+                    smoke.check("epic: a hostile account name is cut down and shows no control character",
+                                evil !== undefined && evil.title.length <= 64 && !/[\u0000-\u001f]/.test(evil.title))
+                }
+                if (add)
+                    reveal(add.epicButton)
+            },
+            100,
+            () => {
+                const add = entryOfKind("epic_add")
+                if (add)
+                    click(add.epicButton)
+            },
+            300,
+            () => {
+                const d = shell.epicAccounts
+                // The hostile daemon names another site as the source: the window shows none.
+                const sourceOk = smoke.fake === "hostile"
+                                 ? d.tool.source === ""
+                                 : d.tool.source.indexOf("github.com/legendary-gl/legendary/tree/0.21.1") >= 0
+                smoke.check("epic: legendary is not here yet, so the question comes first, with its version, licence and source ("
+                            + d.mode + ")",
+                            d.open && d.mode === "ask" && d.tool.version === "0.21.1"
+                            && d.tool.license === "GPL-3.0-or-later" && sourceOk)
+                smoke.check("epic: nothing was asked of the daemon before the yes", d.phase === "")
+                smoke.shot("-epic-ask")
+                click(d.mainButton)
+            },
+            () => waitUntil(() => shell.epicAccounts.phase === "waiting", 6000),
+            () => {
+                const d = shell.epicAccounts
+                smoke.check("epic: legendary came, then the wait for the sign-in in Epic's window",
+                            d.open && d.mode === "progress" && d.phase === "waiting" && d.tool.state === "ready")
+                const add = entryOfKind("epic_add")
+                smoke.check("epic: Add waits while a sign-in is on its way", add !== null && !add.epicButton.enabled)
+                smoke.shot("-epic-waiting")
+            },
+            () => waitUntil(() => ["connected", "failed"].indexOf(shell.epicAccounts.mode) >= 0, 15000),
+            () => {
+                const d = shell.epicAccounts
+                if (smoke.fake !== "fail")
+                    return
+                smoke.check("epic: a sign-in that did not work says so in words, with Try again",
+                            d.mode === "failed" && d.errorKind === "epic.sign_in_failed" && d.mainButton.visible)
+                smoke.shot("-epic-failed")
+                click(d.mainButton)
+                return waitUntil(() => shell.epicAccounts.mode === "connected", 15000)
+            },
+            () => {
+                const d = shell.epicAccounts
+                smoke.check("epic: \u201cEpic connected\u201d with the account's name and its games",
+                            d.mode === "connected" && d.signedAccount !== null
+                            && d.signedAccount.name === "Fake Player" && d.signedAccount.games === 12)
+            },
+            600,
+            () => {
+                smoke.shot("-epic-connected")
+                click(shell.epicAccounts.mainButton)
+            },
+            400,
+            () => {
+                const rows = entries().filter(e => e.kind === "epic_account")
+                const mine = rows.find(e => e.title === "Fake Player")
+                smoke.check("epic: the dialog closed and the account has its row with its games and Sign out ("
+                            + rows.length + ")",
+                            !shell.epicAccounts.open && rows.length === s.epicBefore + 1 && mine !== undefined
+                            && mine.supporting.indexOf("12") >= 0 && mine.epicButton.visible)
+                if (mine)
+                    reveal(mine.epicButton)
+            },
+            100,
+            () => {
+                const mine = entries().find(e => e.kind === "epic_account" && e.title === "Fake Player")
+                if (mine)
+                    click(mine.epicButton)
+            },
+            300,
+            () => {
+                const d = shell.epicAccounts
+                smoke.check("epic: Sign out asks first", d.open && d.mode === "sign_out" && d.title.indexOf("Fake Player") >= 0)
+                click(d.mainButton)
+            },
+            () => waitUntil(() => entries().filter(e => e.kind === "epic_account").length === s.epicBefore, 4000),
+            () => {
+                smoke.check("epic: signed out, the account's row is gone",
+                            entries().filter(e => e.kind === "epic_account").length === s.epicBefore)
+                // legendary is here now: Add goes straight to the sign-in.
+                const add = entryOfKind("epic_add")
+                if (add)
+                    reveal(add.epicButton)
+            },
+            100,
+            () => {
+                const add = entryOfKind("epic_add")
+                if (add)
+                    click(add.epicButton)
+            },
+            () => waitUntil(() => shell.epicAccounts.phase === "waiting", 4000),
+            () => {
+                const d = shell.epicAccounts
+                smoke.check("epic: with legendary here, Add asks nothing and waits for the sign-in",
+                            d.open && d.mode === "progress" && d.phase === "waiting" && d.secondButton.visible)
+                click(d.secondButton)
+            },
+            () => waitUntil(() => !shell.epicAccounts.open && shell.epicAccounts.phase === "cancelled", 4000),
+            () => {
+                smoke.check("epic: Cancel ends the sign-in and adds no account",
+                            !shell.epicAccounts.open && shell.epicAccounts.phase === "cancelled"
+                            && entries().filter(e => e.kind === "epic_account").length === s.epicBefore)
+                page.view.contentY = 0
+            },
+            300,
             // ---- the rail opens while the sheet stands beside the screen: a window just wide
             // enough for it beside the collapsed rail but not beside the expanded one. The sheet
             // grows to the whole pane on a spring, not in one frame (the author, 06.12.2026).

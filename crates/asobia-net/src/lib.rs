@@ -10,7 +10,7 @@
 //! |---|---|
 //! | scheme | `https` only; plain `http` is never sent |
 //! | host | exactly one of the hosts the [`HttpsUrl`] was made for, no port, no user part |
-//! | redirects | none followed (a 3xx is an error) |
+//! | redirects | none followed (a 3xx is an error), but in [`Fetch::get_into_redirected`]: one, to an `https` URL on hosts the caller pins for it ([`redirect_target`]) |
 //! | connect | at most [`CONNECT_TIMEOUT`] |
 //! | whole request | at most [`REQUEST_TIMEOUT`], body included; a streamed body ([`Fetch::get_into`]) at most [`STREAM_TIMEOUT`] and on average at least [`MIN_BODY_RATE`] after [`BODY_RATE_GRACE`] (the answer still within [`REQUEST_TIMEOUT`]) |
 //! | body | at most the caller's limit, refused beyond (`net.too_large`) |
@@ -267,6 +267,44 @@ pub trait Fetch: Send + Sync {
             validators: Validators::default(),
         })
     }
+
+    /// [`Fetch::get_into`] of a large body behind **one** redirect, as a release
+    /// download is (its host answers with the address of the file on another host): a
+    /// `301`, `302`, `303`, `307` or `308` whose `Location` is an `https` URL on one of
+    /// `redirect_hosts` ([`redirect_target`]) is followed once, and that answer must be a
+    /// `200`. Any other redirect, or a second one, is [`NetError::RefusedUrl`]. A `200`
+    /// right away is taken as well. The body: up to [`LARGE_STREAM_TIMEOUT`] at
+    /// [`MIN_BODY_RATE`].
+    ///
+    /// The default ignores `redirect_hosts` and goes through [`Fetch::get_into`] (fakes in
+    /// tests).
+    fn get_into_redirected(
+        &self,
+        url: &HttpsUrl,
+        redirect_hosts: &[&str],
+        max_bytes: u64,
+        sink: &mut dyn std::io::Write,
+    ) -> Result<u64, NetError> {
+        let _ = redirect_hosts;
+        self.get_into(url, max_bytes, sink)
+    }
+}
+
+/// Where a redirect answer may lead: `location` when `status` is a redirect and it is an
+/// `https` URL on one of `hosts` (checked as [`HttpsUrl::new`]). A relative `location`, one
+/// on another host or with a port, and any status that is no redirect are
+/// [`NetError::RefusedUrl`].
+pub fn redirect_target(
+    status: u16,
+    location: Option<&str>,
+    hosts: &[&str],
+) -> Result<HttpsUrl, NetError> {
+    if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+        return Err(NetError::Status(status));
+    }
+    location
+        .and_then(|l| HttpsUrl::new(l, hosts))
+        .ok_or(NetError::RefusedUrl)
 }
 
 /// What a cached copy of a body is known by, sent back to ask "changed since?"
@@ -499,6 +537,64 @@ impl Fetch for HttpsClient {
         let bytes = copy_capped(&mut body, max_bytes, sink, &|| started.elapsed())?;
         Ok(Freshness::Changed { bytes, validators })
     }
+
+    fn get_into_redirected(
+        &self,
+        url: &HttpsUrl,
+        redirect_hosts: &[&str],
+        max_bytes: u64,
+        sink: &mut dyn std::io::Write,
+    ) -> Result<u64, NetError> {
+        let started = Instant::now();
+        let response = self
+            .large_agent
+            .get(url.as_str())
+            .call()
+            .map_err(error_of)?;
+        let status = response.status().as_u16();
+        if status == 200 {
+            return self.large_body(response, max_bytes, sink, started);
+        }
+        let location = response
+            .headers()
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let next = redirect_target(status, location.as_deref(), redirect_hosts)?;
+        drop(response);
+        let response = self
+            .large_agent
+            .get(next.as_str())
+            .call()
+            .map_err(error_of)?;
+        match response.status().as_u16() {
+            200 => self.large_body(response, max_bytes, sink, started),
+            // A second redirect is never followed.
+            301 | 302 | 303 | 307 | 308 => Err(NetError::RefusedUrl),
+            status => Err(NetError::Status(status)),
+        }
+    }
+}
+
+impl HttpsClient {
+    /// One `GET` with [`LARGE_STREAM_TIMEOUT`]: a `200` streams the body to `sink`.
+    fn large_body(
+        &self,
+        mut response: ureq::http::Response<ureq::Body>,
+        max_bytes: u64,
+        sink: &mut dyn std::io::Write,
+        started: Instant,
+    ) -> Result<u64, NetError> {
+        if declared_too_large(response.body().content_length(), max_bytes) {
+            return Err(NetError::TooLarge);
+        }
+        let mut body = response
+            .body_mut()
+            .with_config()
+            .limit(max_bytes.saturating_add(1))
+            .reader();
+        copy_capped(&mut body, max_bytes, sink, &|| started.elapsed())
+    }
 }
 
 /// ureq's error as a key. Its text is dropped: it can quote the URL.
@@ -561,6 +657,45 @@ impl RateLimit {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_redirect_leads_only_to_an_https_url_on_its_pinned_hosts() {
+        let hosts = ["files.example.org"];
+        assert!(
+            redirect_target(
+                302,
+                Some("https://files.example.org/a/b?sig=x%3D&t=1"),
+                &hosts
+            )
+            .is_ok()
+        );
+        for status in [301, 303, 307, 308] {
+            assert!(redirect_target(status, Some("https://files.example.org/a"), &hosts).is_ok());
+        }
+        for bad in [
+            None,
+            Some("/relative/path"),
+            Some("http://files.example.org/a"),
+            Some("https://other.example.org/a"),
+            Some("https://files.example.org:8443/a"),
+            Some("https://user@files.example.org/a"),
+            Some("https://files.example.org.evil.example/a"),
+        ] {
+            assert_eq!(
+                redirect_target(302, bad, &hosts),
+                Err(NetError::RefusedUrl),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(
+            redirect_target(200, Some("https://files.example.org/a"), &hosts),
+            Err(NetError::Status(200))
+        );
+        assert_eq!(
+            redirect_target(404, Some("https://files.example.org/a"), &hosts),
+            Err(NetError::Status(404))
+        );
+    }
+
     use super::*;
 
     const HOSTS: &[&str] = &["store.example.com", "video.example.com"];

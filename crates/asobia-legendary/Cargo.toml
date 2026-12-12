@@ -1,0 +1,30 @@
+[package]
+name = "asobia-legendary"
+description = "legendary, run as a program of its own behind Asobia's install engine: a closed table of commands, one configuration folder per Epic account, the pinned program, its output read strictly and scrubbed of tokens, and a fake legendary for tests."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+asobia-install.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+# The real process runner, for the tests that run the fake legendary as a program.
+asobia-platform.workspace = true
+tempfile.workspace = true
+
+[[bin]]
+# A stand-in for legendary in tests (src/fake.rs): it prints what legendary prints and
+# writes what it writes, and never goes online. Never shipped.
+name = "fake-legendary"
+path = "src/bin/fake-legendary.rs"
+test = false

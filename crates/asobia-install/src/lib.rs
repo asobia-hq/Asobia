@@ -51,4 +51,10 @@ pub mod kinds {
     pub const UNREACHABLE: &str = "install.unreachable";
     /// Anything else the engine could not do (retryable).
     pub const FAILED: &str = "install.failed";
+    /// The store account the engine needs is signed out, or its sign-in no longer works.
+    pub const SIGNED_OUT: &str = "install.signed_out";
+    /// No signed-in account owns the game.
+    pub const NOT_OWNED: &str = "install.not_owned";
+    /// The network switch is off (retryable: once it is on again).
+    pub const NETWORK_OFF: &str = "install.network_off";
 }

@@ -5,8 +5,8 @@ import Asobia.App
 
 // One row of the settings page (pages/Settings.qml), made from its data: a switch, a choice,
 // a colour (a choice plus, for "My colour", the colour picker), a language (a dialog the page
-// opens), a store account, the trailer cache with its in-row confirmation, a licence or words
-// only.
+// opens), a store account, an Epic account and its Add (dialogs the shell hosts), the trailer
+// cache with its in-row confirmation, a licence or words only.
 // The values come from the settings (parts/SettingsState.qml) and changes go back there.
 SettingRow {
     id: e
@@ -137,6 +137,39 @@ SettingRow {
         onClicked: e.page.chooseLanguage()
     }
 
+    // An Epic account (kind "epic_account", protocol 1.16): Sign out, or Sign in again for one
+    // whose sign-in went; Add (kind "epic_add") starts a sign-in. The shell hosts the dialogs
+    // (parts/EpicAccounts.qml); the button is handed over, so the focus comes back to it.
+    Button {
+        id: epicButton
+        visible: e.kind === "epic_account" || e.kind === "epic_add"
+        width: visible ? implicitWidth : 0
+        height: visible ? implicitHeight : 0
+        variant: e.kind === "epic_account" && e.row.signedIn ? "text" : "tonal"
+        icon: e.kind === "epic_add" ? "add" : ""
+        label: {
+            if (e.kind === "epic_add")
+                //% "Add"
+                return qsTrId("settings.epic.add_button")
+            return e.row.signedIn
+                   //% "Sign out"
+                   ? qsTrId("settings.epic.sign_out")
+                   //% "Sign in"
+                   : qsTrId("settings.epic.sign_in")
+        }
+        enabled: e.kind === "epic_add" ? !e.row.unsupported && !e.page.epicSigningIn
+                                       : !e.page.epicSigningIn
+        Accessible.name: label + ": " + e.title
+        onClicked: {
+            if (e.kind === "epic_add")
+                e.page.shell.epicAdd(epicButton)
+            else if (e.row.signedIn)
+                e.page.shell.epicSignOut(e.row.account, e.title, epicButton)
+            else
+                e.page.shell.epicSignInAgain(e.row.account, epicButton)
+        }
+    }
+
     // ---- under the row: the cache's question, or the colour picker of "My colour"
     below: Item {
         width: parent ? parent.width : 0
@@ -232,4 +265,5 @@ SettingRow {
     readonly property alias choiceItem: choice
     readonly property alias colourPicker: colourPicker
     readonly property alias languageButton: languageButton
+    readonly property alias epicButton: epicButton
 }

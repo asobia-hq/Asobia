@@ -1,0 +1,374 @@
+//! The Epic accounts Asobia signed in through legendary: one legendary configuration
+//! folder per account (`<data>/epic/<key>/`, given to legendary as
+//! `LEGENDARY_CONFIG_PATH`), so every account is signed in at once and switching is
+//! instant. legendary keeps one sign-in per folder and has no command to switch.
+//!
+//! ```text
+//! <data>/epic/
+//!   accounts.json        the list: key, name (personal: to the window only), games, added
+//!   prerequisites.json   Windows components games listed, kept for later
+//!   <key>/               legendary's own folder for this account
+//!     config.ini         written by Asobia: no update checks, no update notice
+//!     user.json          legendary's tokens: never read by Asobia, only looked for and
+//!                        deleted on sign-out
+//!     installed.json     the games legendary installed for this account (read: names)
+//! ```
+//!
+//! The key is Asobia's own ([`AccountKey`]), never Epic's id. The folder is in the
+//! daemon's data folder, which belongs to the user only; it is outside the copies of
+//! saves, the logs and any report.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+use serde::{Deserialize, Serialize};
+
+use crate::ids::{AccountKey, AppName};
+use crate::output::installed_apps;
+
+/// The file of legendary's tokens. Asobia never opens it: it only asks whether it is
+/// there (signed in) and deletes it on sign-out.
+pub const CREDENTIALS_FILE: &str = "user.json";
+
+/// legendary's list of installed games in an account's folder.
+pub const INSTALLED_FILE: &str = "installed.json";
+
+/// The list of accounts.
+pub const ACCOUNTS_FILE: &str = "accounts.json";
+
+/// The most accounts kept.
+pub const MAX_ACCOUNTS: usize = 8;
+
+/// The largest `installed.json` read.
+pub const MAX_INSTALLED_BYTES: u64 = 16 * 1024 * 1024;
+
+/// What Asobia writes into an account's `config.ini`: legendary asks its own server for
+/// news of its versions otherwise, and prints a notice about them.
+pub const CONFIG_INI: &str =
+    "[Legendary]\ndisable_update_check = true\ndisable_update_notice = true\n";
+
+/// One account.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    pub key: AccountKey,
+    /// The account's display name, as legendary's status said it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// How many games the account owns, as the last listing said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub games: Option<u32>,
+    /// When it was added (Unix seconds); the order of the accounts.
+    #[serde(default)]
+    pub added: u64,
+}
+
+// Not derived: the name is personal.
+impl std::fmt::Debug for Account {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Account")
+            .field("key", &self.key)
+            .field("name", &self.name.is_some())
+            .field("games", &self.games)
+            .finish()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct File {
+    version: u32,
+    accounts: Vec<Account>,
+}
+
+impl<'de> Deserialize<'de> for AccountKey {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        AccountKey::new(&text).ok_or_else(|| serde::de::Error::custom("not an account key"))
+    }
+}
+
+impl Serialize for AccountKey {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+/// The accounts; see the module docs.
+pub struct Accounts {
+    root: PathBuf,
+    list: Mutex<Vec<Account>>,
+}
+
+impl Accounts {
+    /// The accounts kept in `root` (`<data>/epic`). A list that cannot be read is put
+    /// aside (`accounts.json.bad`) and the list starts empty; the folders stay.
+    pub fn open(root: &Path) -> Self {
+        let path = root.join(ACCOUNTS_FILE);
+        let list = match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<File>(&bytes) {
+                Ok(file) if file.version == 1 => {
+                    let mut list = file.accounts;
+                    list.truncate(MAX_ACCOUNTS);
+                    list
+                }
+                _ => {
+                    let _ = std::fs::rename(&path, root.join("accounts.json.bad"));
+                    Vec::new()
+                }
+            },
+            Err(_) => Vec::new(),
+        };
+        Self {
+            root: root.to_path_buf(),
+            list: Mutex::new(list),
+        }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Every account, oldest first.
+    pub fn list(&self) -> Vec<Account> {
+        self.lock().clone()
+    }
+
+    pub fn get(&self, key: &AccountKey) -> Option<Account> {
+        self.lock().iter().find(|a| &a.key == key).cloned()
+    }
+
+    /// The account's legendary folder.
+    pub fn folder(&self, key: &AccountKey) -> PathBuf {
+        self.root.join(key.as_str())
+    }
+
+    /// Whether legendary holds a sign-in for the account (its token file is there; it is
+    /// never opened).
+    pub fn signed_in(&self, key: &AccountKey) -> bool {
+        self.folder(key).join(CREDENTIALS_FILE).is_file()
+    }
+
+    /// The accounts with a sign-in, oldest first.
+    pub fn signed_in_keys(&self) -> Vec<AccountKey> {
+        self.list()
+            .into_iter()
+            .map(|a| a.key)
+            .filter(|k| self.signed_in(k))
+            .collect()
+    }
+
+    /// The games legendary installed for the account.
+    pub fn installed(&self, key: &AccountKey) -> Vec<AppName> {
+        let path = self.folder(key).join(INSTALLED_FILE);
+        let small =
+            std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= MAX_INSTALLED_BYTES);
+        if !small {
+            return Vec::new();
+        }
+        std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| installed_apps(&text))
+            .unwrap_or_default()
+    }
+
+    /// The account that installed `app`: the first whose legendary folder lists it.
+    pub fn owner_of(&self, app: &AppName) -> Option<AccountKey> {
+        self.list()
+            .into_iter()
+            .map(|a| a.key)
+            .find(|k| self.installed(k).contains(app))
+    }
+
+    /// Makes the account's folder and its `config.ini` (written again every time).
+    pub fn prepare(&self, key: &AccountKey) -> std::io::Result<()> {
+        let folder = self.folder(key);
+        std::fs::create_dir_all(&folder)?;
+        write_whole(&folder.join("config.ini"), CONFIG_INI.as_bytes())
+    }
+
+    /// Adds the account, or replaces the one of the same key, and keeps the list.
+    pub fn put(&self, account: Account) -> std::io::Result<()> {
+        let mut list = self.lock();
+        match list.iter_mut().find(|a| a.key == account.key) {
+            Some(old) => *old = account,
+            None => {
+                if list.len() >= MAX_ACCOUNTS {
+                    return Err(std::io::Error::other("too many accounts"));
+                }
+                list.push(account);
+            }
+        }
+        self.save(&list)
+    }
+
+    /// Whether another account may still be added.
+    pub fn has_room(&self) -> bool {
+        self.lock().len() < MAX_ACCOUNTS
+    }
+
+    /// Deletes legendary's sign-in of the account (its token file), if any.
+    pub fn forget_credentials(&self, key: &AccountKey) -> std::io::Result<()> {
+        match std::fs::remove_file(self.folder(key).join(CREDENTIALS_FILE)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// Drops the account from the list and deletes its folder (tokens, legendary's caches,
+    /// its list of installed games: never a game's own files, which are elsewhere).
+    pub fn remove(&self, key: &AccountKey) -> std::io::Result<()> {
+        {
+            let mut list = self.lock();
+            list.retain(|a| &a.key != key);
+            self.save(&list)?;
+        }
+        self.remove_folder(key)
+    }
+
+    /// Deletes the account's folder only (a sign-in that did not finish).
+    pub fn remove_folder(&self, key: &AccountKey) -> std::io::Result<()> {
+        let folder = self.folder(key);
+        // Never a link: only a plain folder of ours goes.
+        match std::fs::symlink_metadata(&folder) {
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(&folder),
+            Ok(_) => Err(std::io::Error::other("not a plain folder")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn save(&self, list: &[Account]) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.root)?;
+        let file = File {
+            version: 1,
+            accounts: list.to_vec(),
+        };
+        let bytes = serde_json::to_vec_pretty(&file).map_err(std::io::Error::other)?;
+        write_whole(&self.root.join(ACCOUNTS_FILE), &bytes)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<Account>> {
+        self.list.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// Writes a file whole: a draft, synced, renamed over.
+pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut draft = path.as_os_str().to_owned();
+    draft.push(".draft");
+    let draft = PathBuf::from(draft);
+    {
+        let mut file = std::fs::File::create(&draft)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&draft, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(n: u8) -> AccountKey {
+        AccountKey::new(&format!("{n:016x}")).unwrap_or_else(AccountKey::random)
+    }
+
+    #[test]
+    fn accounts_are_kept_across_opens_and_bad_files_are_put_aside() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let accounts = Accounts::open(dir.path());
+        assert!(accounts.list().is_empty());
+        let a = Account {
+            key: key(1),
+            name: Some("Player One".into()),
+            games: Some(3),
+            added: 10,
+        };
+        accounts.put(a.clone()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(Accounts::open(dir.path()).list(), vec![a.clone()]);
+        std::fs::write(dir.path().join(ACCOUNTS_FILE), b"{broken")
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(Accounts::open(dir.path()).list().is_empty());
+        assert!(dir.path().join("accounts.json.bad").is_file());
+        assert!(!format!("{a:?}").contains("Player"));
+    }
+
+    #[test]
+    fn a_folder_has_its_config_and_the_sign_in_is_its_token_file() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let accounts = Accounts::open(dir.path());
+        let k = key(2);
+        accounts.prepare(&k).unwrap_or_else(|e| panic!("{e}"));
+        let ini =
+            std::fs::read_to_string(accounts.folder(&k).join("config.ini")).unwrap_or_default();
+        assert!(ini.contains("disable_update_check = true"));
+        assert!(!accounts.signed_in(&k));
+        std::fs::write(accounts.folder(&k).join(CREDENTIALS_FILE), b"{}")
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(accounts.signed_in(&k));
+        accounts
+            .forget_credentials(&k)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!accounts.signed_in(&k));
+        accounts
+            .forget_credentials(&k)
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test]
+    fn the_owner_of_a_game_is_the_account_whose_folder_lists_it() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let accounts = Accounts::open(dir.path());
+        for n in [1, 2] {
+            accounts.prepare(&key(n)).unwrap_or_else(|e| panic!("{e}"));
+            accounts
+                .put(Account {
+                    key: key(n),
+                    name: None,
+                    games: None,
+                    added: u64::from(n),
+                })
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        std::fs::write(
+            accounts.folder(&key(2)).join(INSTALLED_FILE),
+            br#"{"Sugar": {}}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let sugar = AppName::new("Sugar").unwrap_or_else(|| panic!("plain"));
+        assert_eq!(accounts.owner_of(&sugar), Some(key(2)));
+        assert_eq!(accounts.installed(&key(1)), Vec::<AppName>::new());
+        accounts.remove(&key(2)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(accounts.owner_of(&sugar), None);
+        assert!(!accounts.folder(&key(2)).exists());
+        assert_eq!(accounts.list().len(), 1);
+    }
+
+    #[test]
+    fn there_is_room_for_eight_accounts() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let accounts = Accounts::open(dir.path());
+        for n in 0..MAX_ACCOUNTS {
+            let n = u8::try_from(n).unwrap_or(0);
+            accounts
+                .put(Account {
+                    key: key(n),
+                    name: None,
+                    games: None,
+                    added: 0,
+                })
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        assert!(!accounts.has_room());
+        assert!(
+            accounts
+                .put(Account {
+                    key: key(99),
+                    name: None,
+                    games: None,
+                    added: 0
+                })
+                .is_err()
+        );
+    }
+}

@@ -20,6 +20,9 @@
 //! - [`PluginProcess`] starts one of Asobia's own plugin programs on a short
 //!   leash: pipes for its input and output, and on Windows a Job Object
 //!   that ends it with the daemon and lets it start nothing else.
+//! - [`ToolProcess`] starts an outside tool (legendary) as a program of its
+//!   own, with its environment changed and its two outputs read back, in a
+//!   Job Object with limits fit for it.
 //! - [`ExitDetector`] turns "is something running now" answers into
 //!   "running", "exiting" and "exited", with a grace period so that a game
 //!   restarting itself does not end the session.
@@ -35,6 +38,7 @@ mod launch;
 mod plugin;
 mod poller;
 mod quiet;
+mod tool;
 mod tree;
 
 #[cfg(not(windows))]
@@ -67,7 +71,11 @@ pub use launch::{LaunchArgs, LaunchEnv, LaunchSpec};
 pub use plugin::{PLUGIN_MEMORY_LIMIT, PluginPipes, PluginProcess};
 pub use poller::{FULL_LIST_AT_LEAST_EVERY, ProcessPoller, SESSIONS_RETRY_AFTER};
 pub use quiet::{QuietBackup, QuietError, QuietOs, QuietTarget, SystemQuiet, ThreadBackup};
+pub use tool::{ToolLimits, ToolOutputs, ToolProcess, ToolSpec};
 pub use tree::TrackedTree;
+
+/// Whether the OS compares the names of environment variables without case.
+const NAMES_IGNORE_CASE: bool = cfg!(windows);
 
 /// One running process.
 #[derive(Clone, PartialEq, Eq)]

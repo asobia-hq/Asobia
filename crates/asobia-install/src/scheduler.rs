@@ -135,6 +135,22 @@ impl Scheduler {
         stores
     }
 
+    /// The providers some engine would download the games of once an account of theirs
+    /// is signed in, and that no engine serves now.
+    pub fn stores_after_sign_in(&self) -> Vec<String> {
+        let now = self.stores();
+        let mut stores: Vec<String> = self
+            .inner
+            .engines
+            .iter()
+            .flat_map(|e| e.stores_after_sign_in())
+            .filter(|s| !now.contains(s))
+            .collect();
+        stores.sort();
+        stores.dedup();
+        stores
+    }
+
     /// The first engine that can do `verb` for this game, and the disk it would use.
     pub fn engine_for(&self, target: &Target, verb: Verb) -> Option<(String, String)> {
         self.inner

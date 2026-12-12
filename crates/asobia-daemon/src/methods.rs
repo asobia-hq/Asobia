@@ -107,6 +107,10 @@ pub const FEATURES: &[&str] = &[
     // `game.repair`, `game.uninstall`, `installs.*`, `install.changed`,
     // `GameSummary.installed_by` (install/).
     "installs",
+    // 1.16: Epic's accounts through legendary: `epic.accounts`, `epic.sign_in`,
+    // `epic.sign_in_cancel`, `epic.sign_out`, `epic.changed`; `install_block: sign_in`;
+    // the jobs' `install.signed_out`, `install.not_owned`, `install.network_off` (epic/).
+    "epic_accounts",
 ];
 
 /// What the methods reach outside the library: the system's handler of
@@ -124,6 +128,8 @@ pub struct Services {
     pub identifier: Arc<crate::identify::Identifier>,
     /// `game.install` and Asobia's own downloads (1.15).
     pub installs: Arc<Installs>,
+    /// Epic's accounts through legendary (1.16); `None`: no Epic this run (`EpicRuns::Off`).
+    pub epic: Option<Arc<crate::epic::Epic>>,
 }
 
 pub fn router(library: Arc<Library>, services: Services) -> Router {
@@ -132,7 +138,43 @@ pub fn router(library: Arc<Library>, services: Services) -> Router {
     let router = saves_methods(router, Arc::clone(&library), &services);
     let router = tab_methods(router, Arc::clone(&library), &services);
     let router = install_methods(router, Arc::clone(&library), &services);
+    let router = epic_methods(router, &services);
     base_router(router, library, services)
+}
+
+/// The `epic_accounts` methods (protocol 1.16): Epic's accounts through legendary
+/// (`epic/`). Without Epic this run, the state says `unsupported` and the rest refuse.
+fn epic_methods(router: Router, services: &Services) -> Router {
+    use asobia_rpc::methods::epic::{
+        EpicAccountRef, EpicAccounts, EpicSignIn, EpicSignInCancel, EpicSignInParams, EpicSignOut,
+    };
+    let (getter, signer, canceller, leaver) = (
+        services.epic.clone(),
+        services.epic.clone(),
+        services.epic.clone(),
+        services.epic.clone(),
+    );
+    let unsupported = || RpcError::new(codes::EPIC_UNSUPPORTED);
+    router
+        .method::<EpicAccounts, _>(move |_: NoParams, _| {
+            Ok(getter
+                .as_ref()
+                .map_or_else(crate::epic::unsupported, |e| e.state()))
+        })
+        .method::<EpicSignIn, _>(move |params: EpicSignInParams, _| {
+            let epic = signer.as_ref().ok_or_else(unsupported)?;
+            epic.sign_in(&params).map(|()| NoResult {})
+        })
+        .method::<EpicSignInCancel, _>(move |_: NoParams, _| {
+            if let Some(epic) = &canceller {
+                epic.cancel();
+            }
+            Ok(NoResult {})
+        })
+        .method::<EpicSignOut, _>(move |params: EpicAccountRef, _| {
+            let epic = leaver.as_ref().ok_or_else(unsupported)?;
+            epic.sign_out(&params.account).map(|()| NoResult {})
+        })
 }
 
 /// The `installs` methods (protocol 1.15): Asobia's own downloads (`install/`).

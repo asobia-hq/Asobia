@@ -127,8 +127,9 @@ pub struct Library {
     /// data folder gone): their copies show as not installed, never as playable.
     inactive: RwLock<std::collections::HashSet<String>>,
     /// Providers whose games an install engine of Asobia downloads (`install/`): a copy
-    /// of theirs that is not installed gets Download instead of `install_block: later`.
-    engines: RwLock<std::collections::HashSet<String>>,
+    /// of theirs that is not installed gets Download instead of `install_block: later`;
+    /// (1.16) or `sign_in` while its engine waits for a signed-in account.
+    engines: RwLock<EngineProviders>,
     /// The pictures stores publish at an address, downloaded by the daemon
     /// (`store_media.rs`); `None` until the daemon hands them in.
     store_media: RwLock<Option<Arc<StoreMedia>>>,
@@ -158,7 +159,7 @@ impl Library {
             seeds: RwLock::new(HashMap::new()),
             save_states: RwLock::new(HashMap::new()),
             inactive: RwLock::new(std::collections::HashSet::new()),
-            engines: RwLock::new(std::collections::HashSet::new()),
+            engines: RwLock::new(EngineProviders::default()),
             store_media: RwLock::new(None),
             epic_store: RwLock::new(None),
             refreshing: Mutex::new(()),
@@ -307,8 +308,18 @@ impl Library {
     /// [`Library::refresh`].
     pub fn set_engine_providers(&self, providers: std::collections::HashSet<String>) {
         match self.engines.write() {
-            Ok(mut kept) => *kept = providers,
-            Err(poisoned) => *poisoned.into_inner() = providers,
+            Ok(mut kept) => kept.serve = providers,
+            Err(poisoned) => poisoned.into_inner().serve = providers,
+        }
+    }
+
+    /// (1.16) The providers an install engine of Asobia would serve once an account of
+    /// theirs is signed in, for the next [`Library::refresh`]: their games that are not
+    /// installed get `install_block: sign_in`.
+    pub fn set_sign_in_providers(&self, providers: std::collections::HashSet<String>) {
+        match self.engines.write() {
+            Ok(mut kept) => kept.sign_in = providers,
+            Err(poisoned) => poisoned.into_inner().sign_in = providers,
         }
     }
 
@@ -983,10 +994,7 @@ fn build_games(
     host: &dyn HostApi,
     secret: [u8; 32],
     (seeds, save_states): (&HashMap<String, String>, &HashMap<String, Protection>),
-    (inactive, engines): (
-        &std::collections::HashSet<String>,
-        &std::collections::HashSet<String>,
-    ),
+    (inactive, engines): (&std::collections::HashSet<String>, &EngineProviders),
     media: Option<&StoreMedia>,
 ) -> Result<Vec<GameSummary>, StoreError> {
     // A copy of a provider not served this run is kept, but never shown as playable.
@@ -1107,7 +1115,7 @@ fn install_block(
     copy: Option<&StoredCopy>,
     provider: &str,
     inactive: &std::collections::HashSet<String>,
-    engines: &std::collections::HashSet<String>,
+    engines: &EngineProviders,
 ) -> Option<InstallBlock> {
     if provider != EPIC_PROVIDER_ID {
         return None;
@@ -1116,8 +1124,11 @@ fn install_block(
         return Some(InstallBlock::Later);
     };
     let has_files = !matches!(copy.record.install, InstallState::NotInstalled);
-    if !has_files && engines.contains(&copy.provider.0) {
+    if !has_files && engines.serve.contains(&copy.provider.0) {
         return None;
+    }
+    if !has_files && engines.sign_in.contains(&copy.provider.0) {
+        return Some(InstallBlock::SignIn);
     }
     if inactive.contains(&copy.provider.0) {
         return Some(if has_files {
@@ -1131,6 +1142,14 @@ fn install_block(
         InstallState::Incomplete(_) => InstallBlock::Unfinished,
         InstallState::Installed(_) | InstallState::NotInstalled => InstallBlock::Later,
     })
+}
+
+/// The providers install engines of Asobia serve now, and those they would serve once an
+/// account of theirs is signed in (1.16).
+#[derive(Debug, Clone, Default)]
+pub struct EngineProviders {
+    pub serve: std::collections::HashSet<String>,
+    pub sign_in: std::collections::HashSet<String>,
 }
 
 /// Lower case, no trademark signs, single spaces, no leading "the".
@@ -1652,7 +1671,7 @@ mod tests {
         };
         let served = std::collections::HashSet::new();
         let off: std::collections::HashSet<String> = ["epic".to_owned()].into_iter().collect();
-        let none = std::collections::HashSet::new();
+        let none = EngineProviders::default();
         let block = |state: InstallState, inactive: &std::collections::HashSet<String>| {
             install_block(Some(&copy("epic", state)), "epic", inactive, &none)
         };
@@ -1698,7 +1717,10 @@ mod tests {
         // 1.15: with an install engine for Epic, a game that is not installed gets
         // Download, also while Epic's launcher is not served; files that may be there and
         // a card with no copy keep their block.
-        let engines: std::collections::HashSet<String> = ["epic".to_owned()].into_iter().collect();
+        let engines = EngineProviders {
+            serve: ["epic".to_owned()].into_iter().collect(),
+            ..EngineProviders::default()
+        };
         let with_engine = |state: InstallState, inactive: &std::collections::HashSet<String>| {
             install_block(Some(&copy("epic", state)), "epic", inactive, &engines)
         };
@@ -1718,6 +1740,32 @@ mod tests {
         );
         assert_eq!(
             install_block(None, "epic", &served, &engines),
+            Some(InstallBlock::Later)
+        );
+
+        // 1.16: an engine that waits for a signed-in account: "sign in" instead of Download,
+        // only for a game without files.
+        let waiting = EngineProviders {
+            sign_in: ["epic".to_owned()].into_iter().collect(),
+            ..EngineProviders::default()
+        };
+        let signing = |state: InstallState, inactive: &std::collections::HashSet<String>| {
+            install_block(Some(&copy("epic", state)), "epic", inactive, &waiting)
+        };
+        assert_eq!(
+            signing(InstallState::NotInstalled, &served),
+            Some(InstallBlock::SignIn)
+        );
+        assert_eq!(
+            signing(InstallState::NotInstalled, &off),
+            Some(InstallBlock::SignIn)
+        );
+        assert_eq!(
+            signing(InstallState::Unavailable, &served),
+            Some(InstallBlock::FolderMissing)
+        );
+        assert_eq!(
+            install_block(None, "epic", &served, &waiting),
             Some(InstallBlock::Later)
         );
     }

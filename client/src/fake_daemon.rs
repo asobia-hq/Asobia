@@ -25,6 +25,9 @@
 //! there instead, such as a trailer a real daemon downloaded, to watch it play. The hostile
 //! mode answers a URL and a `file:` share there, which the window must not play.
 //!
+//! Epic accounts (protocol 1.16): a made-up legendary and sign-in in a few steps
+//! (`fake_epic.rs`); nothing is downloaded and no window opens.
+//!
 //! Adding games (protocol 1.5, `library.inspect` and `library.add`): made-up answers by the
 //! path's text, and the games added are kept for the life of the process (`fake_add.rs`).
 //! Launches (protocol 1.4): `game.launch` and `jobs.cancel` play made-up sessions that
@@ -225,15 +228,22 @@ fn start_full(
             // Asobia's own downloads (protocol 1.15): the real queue with the fake engine,
             // `fake_install.rs`.
             crate::install_link::FEATURE_INSTALLS.into(),
+            // Epic accounts (protocol 1.16): a made-up legendary and sign-in, `fake_epic.rs`.
+            crate::epic_link::FEATURE_EPIC_ACCOUNTS.into(),
         ],
     };
     let installs = crate::fake_install::FakeInstalls::new();
+    let epic = crate::fake_epic::FakeEpic::new(mode);
     let server = Server::new(
-        router(mode, stream, movie_streams, Arc::clone(&installs)),
+        crate::fake_epic::methods(
+            router(mode, stream, movie_streams, Arc::clone(&installs)),
+            Arc::clone(&epic),
+        ),
         info,
     );
     let events = server.events();
     installs.set_events(events.clone());
+    epic.set_events(events.clone());
     let connection = server.connection(daemon_side);
     std::thread::Builder::new()
         .name("fake daemon".into())

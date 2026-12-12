@@ -155,6 +155,36 @@ pub mod codes {
     /// The queue's file of an earlier run could be neither read nor put aside (or a newer
     /// Asobia wrote it): no new job this run, since its owner could not be kept.
     pub const INSTALL_QUEUE_UNAVAILABLE: Code = code(1608, "install.queue_unavailable", false);
+    /// (1.16) A job failed: the store account the engine needs is signed out, or its
+    /// sign-in no longer works (sign in again in the settings).
+    pub const INSTALL_SIGNED_OUT: Code = code(1609, "install.signed_out", false);
+    /// (1.16) A job failed: no signed-in account owns the game.
+    pub const INSTALL_NOT_OWNED: Code = code(1610, "install.not_owned", false);
+    /// (1.16) A job failed: the network switch is off (it may go on once it is on).
+    pub const INSTALL_NETWORK_OFF: Code = code(1611, "install.network_off", true);
+    // ----- 17xx: Epic accounts (protocol 1.16) ----------------------------------
+    /// No legendary is pinned for this system: Epic games are not downloaded here yet.
+    pub const EPIC_UNSUPPORTED: Code = code(1701, "epic.unsupported", false);
+    /// legendary is not downloaded: the window asks the user, then calls again with
+    /// `get_tool`.
+    pub const EPIC_TOOL_MISSING: Code = code(1702, "epic.tool_missing", false);
+    /// A sign-in is on its way already.
+    pub const EPIC_BUSY: Code = code(1703, "epic.busy", false);
+    pub const EPIC_UNKNOWN_ACCOUNT: Code = code(1704, "epic.unknown_account", false);
+    /// A download, an update or another run of the account's games is on its way.
+    pub const EPIC_ACCOUNT_BUSY: Code = code(1705, "epic.account_busy", true);
+    /// The network switch is off: a sign-in needs the network.
+    pub const EPIC_NETWORK_OFF: Code = code(1706, "epic.network_off", false);
+    /// No room for another account (8).
+    pub const EPIC_TOO_MANY: Code = code(1707, "epic.too_many", false);
+    /// A sign-in did not work (legendary's window closed without one, or it ran out of time).
+    pub const EPIC_SIGN_IN_FAILED: Code = code(1708, "epic.sign_in_failed", true);
+    /// Epic's servers did not answer during a sign-in.
+    pub const EPIC_UNREACHABLE: Code = code(1709, "epic.unreachable", true);
+    /// The downloaded legendary is not the pinned one: thrown away.
+    pub const EPIC_TOOL_BAD: Code = code(1710, "epic.tool_bad", true);
+    /// legendary could not be downloaded.
+    pub const EPIC_TOOL_DOWNLOAD_FAILED: Code = code(1711, "epic.tool_download_failed", true);
     // ----- 2xxx: saves --------------------------------------------------------
     pub const UNKNOWN_SNAPSHOT: Code = code(2001, "saves.unknown_snapshot", false);
     /// The files changed since `saves.restore.plan`; plan again.
@@ -270,6 +300,20 @@ pub mod codes {
         INSTALL_FAILED,
         INSTALL_FILES_GOING,
         INSTALL_QUEUE_UNAVAILABLE,
+        INSTALL_SIGNED_OUT,
+        INSTALL_NOT_OWNED,
+        INSTALL_NETWORK_OFF,
+        EPIC_UNSUPPORTED,
+        EPIC_TOOL_MISSING,
+        EPIC_BUSY,
+        EPIC_UNKNOWN_ACCOUNT,
+        EPIC_ACCOUNT_BUSY,
+        EPIC_NETWORK_OFF,
+        EPIC_TOO_MANY,
+        EPIC_SIGN_IN_FAILED,
+        EPIC_UNREACHABLE,
+        EPIC_TOOL_BAD,
+        EPIC_TOOL_DOWNLOAD_FAILED,
         UNKNOWN_SNAPSHOT,
         PLAN_CHANGED,
         NOTHING_TO_UNDO,

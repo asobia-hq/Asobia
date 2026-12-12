@@ -152,6 +152,7 @@ fn setup(tag: &str) -> Setup {
         steam_runs: SteamRuns::InProcess,
         // Never the computer's own Epic.
         epic_runs: EpicRuns::Off,
+        epic_games_dir: None,
     };
     let epic = seed_epic_game(&data);
     Setup {

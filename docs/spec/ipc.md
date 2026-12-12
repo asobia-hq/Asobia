@@ -253,7 +253,11 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
   `GameSummary.install_block`; 1.15 Asobia's own downloads (`game.install`
   answers a job for a store Asobia downloads itself, `game.update`,
   `game.repair`, `game.uninstall`, `installs.*`, the `install.changed` event,
-  `GameSummary.installed_by`; feature `installs`, see `install.md`).
+  `GameSummary.installed_by`; feature `installs`, see `install.md`); 1.16 Epic
+  accounts through legendary (`epic.accounts`, `epic.sign_in`,
+  `epic.sign_in_cancel`, `epic.sign_out`, the `epic.changed` event,
+  `install_block: sign_in`, the jobs' `install.signed_out`, `install.not_owned`
+  and `install.network_off`; feature `epic_accounts`, see `legendary.md`).
 - A second hello on the same connection is `protocol.hello_repeated`.
 - Events start flowing only after the hello (earlier ones are not sent and
   not kept). An event may arrive before the hello's own answer.
@@ -414,6 +418,20 @@ Every failed call answers with this error object:
 | 1606 | `install.failed` | yes | (1.15) a job failed for another reason of its engine |
 | 1607 | `install.files_going` | no | (1.15) `installs.pause`, `installs.cancel`: an uninstall whose files already go is not stopped; it ends by itself |
 | 1608 | `install.queue_unavailable` | no | (1.15) the queue's file of an earlier run could be neither read nor put aside, or a newer Asobia wrote it: no new job this run (its owner could not be kept) |
+| 1609 | `install.signed_out` | no | (1.16) a job failed: the store account the engine needs is signed out, or its sign-in no longer works |
+| 1610 | `install.not_owned` | no | (1.16) a job failed: no signed-in account owns the game |
+| 1611 | `install.network_off` | yes | (1.16) a job failed: the network switch (`trailers.download`) is off |
+| 1701 | `epic.unsupported` | no | (1.16) `epic.sign_in`: no legendary is pinned for this system |
+| 1702 | `epic.tool_missing` | no | (1.16) `epic.sign_in`: legendary is not downloaded; the window asks the user, then calls again with `get_tool` |
+| 1703 | `epic.busy` | no | (1.16) `epic.sign_in`: a sign-in is on its way already |
+| 1704 | `epic.unknown_account` | no | (1.16) `epic.sign_in`, `epic.sign_out`: no such account |
+| 1705 | `epic.account_busy` | yes | (1.16) `epic.sign_out`: a run of the account (a download, an update) is on its way |
+| 1706 | `epic.network_off` | no | (1.16) `epic.sign_in`: the network switch is off |
+| 1707 | `epic.too_many` | no | (1.16) `epic.sign_in`: 8 accounts already |
+| 1708 | `epic.sign_in_failed` | yes | (1.16) in `epic.changed`: the sign-in did not work (legendary's window closed without one, or it ran out of time) |
+| 1709 | `epic.unreachable` | yes | (1.16) in `epic.changed`: Epic's servers did not answer during the sign-in |
+| 1710 | `epic.tool_bad` | yes | (1.16) in `epic.changed`: the legendary downloaded or on the disk is not the pinned one; it never runs |
+| 1711 | `epic.tool_download_failed` | yes | (1.16) in `epic.changed`: legendary could not be downloaded |
 | 2001 | `saves.unknown_snapshot` | no | no such snapshot of this game |
 | 2002 | `saves.plan_changed` | no | the files changed since the plan; plan again |
 | 2003 | `saves.nothing_to_undo` | no | no restore of this game that ran and can be taken back |
@@ -444,7 +462,7 @@ Every failed call answers with this error object:
 | 3018 | `launch.store_refused` | yes | 1.6: the store's client said it will not start the game; `params.reason`: `not_owned` (the account signed in to the client does not own it), `not_installed` or `other`. Nothing started |
 | 3019 | `launch.plan_changed` | yes | what the launch was checked against changed before the start: the store's files now name another command or folder (an Epic game updated or moved while the copy before it was made); `params.what`. Nothing started |
 
-Ranges: 1xxx protocol and core (14xx settings, 15xx adding games, 16xx Asobia's own downloads), 2xxx saves, 3xxx launch, 4xxx providers,
+Ranges: 1xxx protocol and core (14xx settings, 15xx adding games, 16xx Asobia's own downloads, 17xx Epic accounts), 2xxx saves, 3xxx launch, 4xxx providers,
 5xxx plugins. A code never changes meaning once released.
 
 ## Events
@@ -509,6 +527,10 @@ client does not know read as `unknown`.
 | `installs.pause` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job`, `install.files_going` |
 | `installs.resume` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job` |
 | `installs.cancel` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job`, `install.files_going` |
+| `epic.accounts` (1.16, feature `epic_accounts`) | `{}` | `EpicState` | |
+| `epic.sign_in` (1.16, feature `epic_accounts`) | `{get_tool?: bool, account?: string}` | `{}` (the steps come as `epic.changed`) | `epic.unsupported`, `epic.tool_missing`, `epic.network_off`, `epic.busy`, `epic.too_many`, `epic.unknown_account` |
+| `epic.sign_in_cancel` (1.16, feature `epic_accounts`) | `{}` | `{}` | |
+| `epic.sign_out` (1.16, feature `epic_accounts`) | `{account: string}` | `{}` | `epic.unsupported`, `epic.unknown_account`, `epic.account_busy` |
 | `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool, movie?: string, lang?: string, quality?: "480" \| "720" \| "1080", from_ms?: u32, release?: bool}` (1.9: `movie`, `lang`, feature `movies`; 1.10: `quality`, feature `trailer_quality`; 1.12: `from_ms`, `release`, feature `trailer_switch`) | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8, length_ms?: u32, quality?: string, start_ms?: u32}` (1.9: `length_ms`; 1.10: `quality`; 1.12: `start_ms`) | `library.unknown_game`, `net.unavailable`, `net.rate_limited`; with `movie` also `rpc.invalid_params` (an id that is not one of the game's movies, or a game with no Steam copy) |
 | `game.sessions` (1.7, feature `history`) | `{game: GameId, limit?: u32}` (default 200, at most 1000: more is clamped) | `{sessions: PlaySession[], count: u32, total_s: u64, longest_s: u64}` (newest first) | `library.unknown_game` |
 | `game.open_folder` (1.7, feature `open_folder`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installed`, `library.folder_missing`, `library.folder_refused`, `library.folder_not_opened` |
@@ -1457,6 +1479,7 @@ only Epic games get one:
 | `later` | an Epic game that is owned and not installed (the new launcher's owned list, `provider-epic.md`), also one whose card stays for its saves with no copy left, and one not installed while Epic is not served this run: Asobia cannot download Epic games yet | "I can't download Epic games yet. I'm learning, it's coming soon." |
 | `folder_missing` | an Epic copy whose folder cannot be reached (`unavailable`: a drive that is not plugged in, or a folder moved or deleted; the provider cannot tell which): never a fresh download of a game whose files may be on a drive that is not plugged in | "I can't find this game's folder. If it's on another drive, plug it in." |
 | `unfinished` | an Epic copy that is not whole (`incomplete`) | "This game didn't finish downloading. I can't finish it myself yet." |
+| `sign_in` | (1.16) an Epic game that is not installed while legendary (the engine of Epic games, `legendary.md`) waits for a signed-in Epic account: Download comes once one is signed in (settings, "Epic accounts") | "Sign in to Epic in the settings, and I'll download this game." |
 | `store_missing` | an Epic copy whose files the store said were there (installed, incomplete or unavailable) while Epic is not served this run (its launcher's data gone, or Epic turned off): it can neither start nor be downloaded from here now | "I can't find Epic on this computer right now, so I can't start this game." |
 | (another value) | a reason of a newer daemon | "I can't download this game from here yet." |
 
@@ -1472,9 +1495,36 @@ daemon has an engine for its store; `game.install` then answers `{job}`, and
 the job's progress comes as `install.changed`. Steam stays as above: its
 games are Steam's to download (its DRM needs its client), and the answer is
 `{}`. `folder_missing` and `unfinished` keep their block (never a fresh
-download over files that may be there). This step has no real engine: only
-tests and the window's fake daemon run one (the fake engine), so a real daemon
-still sends `later` for Epic.
+download over files that may be there). (1.16) The engine of Epic games is
+legendary, run as a program of its own (`legendary.md`): a real daemon on
+Windows x64 sends `sign_in` for Epic games until an Epic account is signed
+in, then nothing (Download). A daemon with Epic off keeps `later`.
+
+**Epic accounts** (1.16, feature `epic_accounts`; the rules in
+`legendary.md`). Asobia signs Epic accounts in through legendary's own
+sign-in window (Epic's page in it): no code or token passes through Asobia or
+the window. Every account is signed in at once (one legendary folder each).
+
+- `epic.accounts` gives the state: legendary (`tool`: its state, version,
+  licence, source and size, for the question before its download and for
+  "About"), the accounts (Asobia's key, the display name, signed in or not,
+  games owned, games Asobia installed through it) and the last sign-in.
+- `epic.sign_in {get_tool?, account?}` answers at once (`{}`) and runs on a
+  thread. legendary that is not downloaded is `epic.tool_missing` unless
+  `get_tool` says the user agreed: the window first shows legendary's name,
+  version, licence (`GPL-3.0-or-later`), the link to the source of exactly that
+  version and that Epic will see it as its own launcher. The steps come as
+  `epic.changed`: `downloading` (with `done_bytes`), `waiting` (legendary's
+  window is open), `reading`, then `done` (`account`, `already` when that
+  account was there), `failed` (`error`: `epic.sign_in_failed`,
+  `epic.unreachable`, `epic.tool_bad`, `epic.tool_download_failed`,
+  `epic.network_off`) or `cancelled` (`epic.sign_in_cancel`). After `done`
+  the library changes (`library.changed`): Epic games get Download.
+- `epic.sign_out {account}`: legendary forgets the account's tokens. An
+  account with games Asobia installed through it stays listed, signed out
+  (`epic.sign_in {account}` signs it in again); any other goes.
+- Nothing about an account goes to the daemon's log: only legendary's command
+  names, exit codes and times.
 
 - `installs.list` gives the queue: the active jobs and the last few that
   ended (at most 8), in the order they came, with the `state_seq` it was taken
@@ -1758,6 +1808,7 @@ version is newer.
 | `job.progress` | `JobProgress` |
 | `library.changed` (1.11, feature `live_library`) | `{}` (only `seq`): the library's games changed without a request, list again |
 | `install.changed` (1.15, feature `installs`) | `InstallJob`: a job of Asobia's downloads changed (state, stage, progress at most 4 times a second) |
+| `epic.changed` (1.16, feature `epic_accounts`) | `EpicState`: Epic's accounts or the sign-in changed |
 | `game.state` | `{game: GameId, state: PlayState, session?: string, since: Time, playtime_s?: u64, last_played?: Time, copy?: bool}` (1.4: `playtime_s` and `last_played` with `idle` after a session; 1.6: `copy` with the states of a launch, see "Launching") |
 
 ```ts
@@ -1785,6 +1836,16 @@ type InstallJob = {             // 1.15
   rate_bps?: u64, eta_s?: u64, // measured while it runs
   error?: Error,               // only with "failed"
   files_going?: true,          // an uninstall whose files already go: no pause, no cancel
+}
+type EpicState = {              // 1.16
+  tool: {state: "unsupported" | "missing" | "downloading" | "ready" | "bad",
+         program: "legendary", version: string, license: string, source: string,
+         size_bytes: u64},
+  accounts: {account: string,  // Asobia's own key, never Epic's id
+             name?: string,    // personal: shown, kept nowhere else
+             signed_in: bool, games?: u32, installed: u32}[],
+  sign_in?: {state: "downloading" | "waiting" | "reading" | "done" | "failed" | "cancelled",
+             account?: string, already?: true, error?: Error, done_bytes?: u64},
 }
 ```
 

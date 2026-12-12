@@ -165,6 +165,20 @@ impl Fetch for Bound<'_> {
             .get_into_if_changed(url, max_bytes, known, &mut self.cut(sink));
         self.settle(result)
     }
+
+    fn get_into_redirected(
+        &self,
+        url: &HttpsUrl,
+        redirect_hosts: &[&str],
+        max_bytes: u64,
+        sink: &mut dyn std::io::Write,
+    ) -> Result<u64, NetError> {
+        self.open()?;
+        let result =
+            self.inner
+                .get_into_redirected(url, redirect_hosts, max_bytes, &mut self.cut(sink));
+        self.settle(result)
+    }
 }
 
 /// A sink that refuses the next piece of body once the switch moved since `token`.

@@ -6,11 +6,11 @@ launcher (the author, 11.12.2026: "installing through Asobia is the path for
 Epic"). Steam stays special: its DRM needs its client, so `game.install` of a
 Steam game still opens Steam's own dialog.
 
-This step has the queue, the contract of an engine, the protocol and the
-window, and a **fake engine** for tests and the window's fake daemon. No
-real engine is wired: a normal daemon has none, so Epic games keep
-`install_block: later` (`ipc.md`, "Installing") until the first real one
-(legendary, run as a program of its own) comes.
+The queue, the contract of an engine, the protocol and the window are here,
+with a **fake engine** for tests and the window's fake daemon. The first real
+engine is **legendary**, run as a program of its own (`legendary.md`, protocol
+1.16): on Windows x64 Epic games say `install_block: sign_in` until an Epic
+account is signed in in the settings, then they get Download.
 
 Code: `crates/asobia-install` (the queue, the engine contract, the scheduler,
 the fake engine; no OS, no protocol, no store), `crates/asobia-daemon/src/install/`
@@ -120,12 +120,12 @@ rules: a job the owner rule (Q4) would refuse is left out.
 `GameSummary.installed_by` names the engine (`ipc.md`); the window offers
 "Check files" and "Delete from disk" only for such a game.
 
-**Accounts (planned with the first real engine).** One legendary
-configuration folder per Epic account (`LEGENDARY_CONFIG_PATH` under the data
-folder, an opaque account id, never the store's own id), all accounts signed
-in at once. An installation then also records the account that installed it,
-and the game is updated and started through that account. Not in this step:
-copies are still `account: None`.
+**Accounts.** One legendary configuration folder per Epic account
+(`LEGENDARY_CONFIG_PATH` under the data folder, an opaque account id, never
+the store's own id), all accounts signed in at once (`legendary.md`). Which
+account installed a game is legendary's own list in that account's folder
+(`installed.json`): the game is updated, repaired and removed through that
+account. Copies are still `account: None`.
 
 ## Engines
 
@@ -138,8 +138,14 @@ downloaded stays when it stops: cancelling keeps the files for the next try.
 
 A failure is a machine key and whether a retry may help: `install.no_space`,
 `install.cannot_write`, `install.unreachable` (retryable), `install.failed`
-(retryable), each with an error code of its own (`ipc.md`, 16xx). A key the
-protocol does not know becomes `install.failed`.
+(retryable), (1.16) `install.signed_out`, `install.not_owned`,
+`install.network_off` (retryable), each with an error code of its own
+(`ipc.md`, 16xx). A key the protocol does not know becomes `install.failed`.
+
+An engine may also name the stores it would serve once an account of theirs
+is signed in (`InstallEngine::stores_after_sign_in`): their games that are not
+installed say `install_block: sign_in`. When accounts change, the daemon
+works out which stores get Download again and sends `library.changed`.
 
 The daemon asks its engines in order; the first that can do the verb for the
 game takes it. A provider an engine serves gets Download for its games that
@@ -218,14 +224,15 @@ failed listing, a restart of the daemon mid-job.
 
 ## Not yet
 
-- A real engine (legendary as a program of its own, step 10 of the plan), the
-  sign-in, the accounts.
+- The real legendary was never run (`legendary.md`, "Not verified").
 - The library learning of a finished install or uninstall by itself: the real
   engine's own files join the library's change stamp then. With the fake
   engine the window's fake daemon marks the game itself.
 - The folder dialog before a download ("needs 45 GB, D has 120 GB free"),
   forbidden folders, Windows components a game needs, `update_available`.
-- The network switch (D11): no job while it is off, with its own words.
+- The network switch (D11) is the engine's (`install.network_off`, retryable,
+  `legendary.md`); the queue itself does not wait for the switch with words
+  of its own yet.
 - More than one job per disk as a setting.
 - Owners lost with a file that cannot be read: a game Asobia installed then
   reads as `install.not_ours`. The real engine keeps its own list of what it

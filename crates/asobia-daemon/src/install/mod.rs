@@ -146,6 +146,9 @@ impl Installs {
         setup
             .library
             .set_engine_providers(scheduler.stores().into_iter().collect());
+        setup
+            .library
+            .set_sign_in_providers(scheduler.stores_after_sign_in().into_iter().collect());
         Arc::new(Self {
             scheduler,
             library: setup.library,
@@ -162,6 +165,23 @@ impl Installs {
     /// The protocol's events, once the server exists.
     pub fn set_events(&self, events: EventBus) {
         let _ = self.events.set(events);
+    }
+
+    /// An engine's accounts changed (an Epic account signed in or out): which stores get
+    /// Download is worked out again, the library is listed again, and the window hears
+    /// `library.changed`.
+    pub fn providers_changed(&self) {
+        self.library
+            .set_engine_providers(self.scheduler.stores().into_iter().collect());
+        self.library
+            .set_sign_in_providers(self.scheduler.stores_after_sign_in().into_iter().collect());
+        if let Err(e) = self.library.refresh() {
+            self.log
+                .line(&format!("install: cannot read the library: {}", e.key()));
+        }
+        if let Some(bus) = self.events.get() {
+            let _ = bus.emit::<LibraryChangedEvent>(LibraryChanged {});
+        }
     }
 
     /// Starts the jobs of the last run and the watch of launches. Without an engine there

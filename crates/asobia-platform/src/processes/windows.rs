@@ -39,9 +39,9 @@ use windows_sys::Win32::System::RemoteDesktop::{
 /// The most handles one `WaitForMultipleObjects` takes (`MAXIMUM_WAIT_OBJECTS`).
 const MAXIMUM_WAIT_OBJECTS: u32 = 64;
 use windows_sys::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW,
-    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
-    GetCurrentProcessId, GetProcessTimes, InitializeProcThreadAttributeList,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
+    CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+    GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes, InitializeProcThreadAttributeList,
     LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, OpenThread, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
@@ -453,6 +453,15 @@ impl PluginChild {
         // SAFETY: a valid process handle we own.
         unsafe { WaitForSingleObject(self.process.as_raw_handle(), ms) == WAIT_OBJECT_0 }
     }
+
+    /// The exit code, once it ended (a tool's, `processes::tool`).
+    pub(super) fn exit_code(&self) -> Option<i32> {
+        let mut code = 0u32;
+        // SAFETY: a valid process handle we own; `code` is a writable u32.
+        let ok = unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &mut code) } != 0;
+        // STILL_ACTIVE (259) is only trusted after a wait said it ended.
+        ok.then_some(code as i32)
+    }
 }
 
 /// A list of process attributes for `CreateProcessW`, freed on drop.
@@ -618,6 +627,148 @@ pub(super) fn spawn_plugin(
         job,
     };
     Ok((child, input, output))
+}
+
+/// Starts an outside tool (`processes::tool`) **created inside** its job, as a
+/// plugin is, without a console window: its environment is Asobia's with the
+/// caller's changes (a Unicode block), and it inherits exactly the write ends
+/// of its two output pipes; its input is none.
+pub(super) fn spawn_tool(
+    program: &Path,
+    args: &[OsString],
+    env: &[(OsString, Option<OsString>)],
+    current_dir: Option<&Path>,
+    processes: u32,
+    memory_limit: usize,
+) -> Result<(PluginChild, io::PipeReader, io::PipeReader), ProcessError> {
+    let job = tool_job(processes, memory_limit).map_err(ProcessError::Job)?;
+    let mut block: Vec<u16> = Vec::new();
+    for (key, value) in super::tool::environment(env) {
+        block.extend(key.encode_wide());
+        block.push(u16::from(b'='));
+        block.extend(value.encode_wide());
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    // From the first inheritable handle to the closing of the parent's
+    // copies: no other start may run (`processes::inherit_lock`).
+    let _inheriting = super::inherit_lock();
+    let (stdout, child_stdout) = io::pipe().map_err(ProcessError::Spawn)?;
+    let (stderr, child_stderr) = io::pipe().map_err(ProcessError::Spawn)?;
+    inheritable(child_stdout.as_raw_handle()).map_err(ProcessError::Spawn)?;
+    inheritable(child_stderr.as_raw_handle()).map_err(ProcessError::Spawn)?;
+    // Declared before the list: the list points at them until it is freed.
+    let handles = [child_stdout.as_raw_handle(), child_stderr.as_raw_handle()];
+    let jobs = [job.as_raw_handle()];
+    let mut attributes = Attributes::new(2).map_err(ProcessError::Spawn)?;
+    attributes
+        .set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)
+        .map_err(ProcessError::Spawn)?;
+    attributes
+        .set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)
+        .map_err(ProcessError::Job)?;
+
+    let application = wide(program.as_os_str());
+    let mut line: Vec<u16> = Vec::new();
+    line.push(u16::from(b'"'));
+    line.extend(program.as_os_str().encode_wide());
+    line.push(u16::from(b'"'));
+    for arg in args {
+        line.push(u16::from(b' '));
+        crate::background::push_windows_arg(&mut line, arg);
+    }
+    line.push(0);
+    let dir = current_dir.map(|d| wide(d.as_os_str()));
+    let startup = STARTUPINFOEXW {
+        StartupInfo: STARTUPINFOW {
+            cb: size_of::<STARTUPINFOEXW>() as u32,
+            dwFlags: STARTF_USESTDHANDLES | STARTF_FORCEOFFFEEDBACK,
+            hStdInput: ptr::null_mut(),
+            hStdOutput: child_stdout.as_raw_handle(),
+            hStdError: child_stderr.as_raw_handle(),
+            ..STARTUPINFOW::default()
+        },
+        lpAttributeList: attributes.list(),
+    };
+    let mut info = PROCESS_INFORMATION::default();
+    // SAFETY: every string and the environment block are NUL-terminated
+    // (the block twice) and live for the call; the command line buffer is
+    // mutable as CreateProcessW wants; the startup structure is a
+    // STARTUPINFOEXW with an initialised attribute list whose values live
+    // until after the call; only the two listed handles are inherited; the
+    // two handles returned are ours.
+    let ok = unsafe {
+        CreateProcessW(
+            application.as_ptr(),
+            line.as_mut_ptr(),
+            ptr::null(),
+            ptr::null(),
+            1,
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            block.as_ptr().cast(),
+            dir.as_ref().map_or(ptr::null(), |d| d.as_ptr()),
+            (&raw const startup).cast::<STARTUPINFOW>(),
+            &mut info,
+        )
+    } != 0;
+    if !ok {
+        return Err(spawn_error(io::Error::last_os_error()));
+    }
+    // SAFETY: both handles are fresh and ours; the thread handle is not
+    // needed and closes right here.
+    let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
+    drop(unsafe { OwnedHandle::from_raw_handle(info.hThread) });
+    // The child's ends close here in the daemon: the tool holds its own.
+    drop(attributes);
+    drop((child_stdout, child_stderr));
+    let child = PluginChild {
+        process,
+        pid: info.dwProcessId,
+        job,
+    };
+    Ok((child, stdout, stderr))
+}
+
+/// A tool's job: ended with its handle, at most `processes` at once, its
+/// memory capped, a crash ends at once.
+fn tool_job(processes: u32, memory_limit: usize) -> io::Result<OwnedHandle> {
+    // SAFETY: null attributes mean the default security and no
+    // inheritance; a null name makes an unnamed job.
+    let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+    if job.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a non-null result is a fresh job handle that we own.
+    let job = unsafe { OwnedHandle::from_raw_handle(job) };
+    let limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+        BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION {
+            LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+                | JOB_OBJECT_LIMIT_JOB_MEMORY
+                | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
+            ActiveProcessLimit: processes.max(1),
+            ..JOBOBJECT_BASIC_LIMIT_INFORMATION::default()
+        },
+        JobMemoryLimit: memory_limit,
+        ..JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default()
+    };
+    // SAFETY: the job handle is open with all access, and `limits` is a
+    // readable struct of exactly the size passed.
+    let ok = unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    } != 0;
+    if !ok {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(job)
 }
 
 fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
