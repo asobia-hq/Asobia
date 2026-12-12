@@ -421,7 +421,9 @@ Every failed call answers with this error object:
 | 1609 | `install.signed_out` | no | (1.16) a job failed: the store account the engine needs is signed out, or its sign-in no longer works |
 | 1610 | `install.not_owned` | no | (1.16) a job failed: no signed-in account owns the game |
 | 1611 | `install.network_off` | yes | (1.16) a job failed: the network switch (`trailers.download`) is off |
-| 1612 | `install.files_left` | no | (1.16) an uninstall could not delete all of the game's files; what stays is to be deleted by hand (the engine forgot the game all the same) |
+| 1612 | `install.files_left` | no | (1.16) an uninstall could not delete all of the game's files; what stays is to be deleted by hand (the engine forgot the game all the same, so the owner goes and the library changes). `params.folder`: the folder files stayed in, when known (for the window only) |
+| 1613 | `install.not_installed` | no | (1.16) a job failed: an update or a repair of a game its engine no longer has (its record of the game went): there is nothing to update; Download offers it again |
+| 1614 | `install.files_unfinished` | no | (1.16) `game.launch`: an update, a repair or an uninstall of the game began and did not finish (cancelled, failed): its files may be half done until an update, a repair, an install or an uninstall of it finishes ("Check files") |
 | 1701 | `epic.unsupported` | no | (1.16) `epic.sign_in`: no legendary is pinned for this system |
 | 1702 | `epic.tool_missing` | no | (1.16) `epic.sign_in`: legendary is not downloaded; the window asks the user, then calls again with `get_tool` |
 | 1703 | `epic.busy` | no | (1.16) `epic.sign_in`: a sign-in is on its way already |
@@ -433,7 +435,8 @@ Every failed call answers with this error object:
 | 1709 | `epic.unreachable` | yes | (1.16) in `epic.changed`: Epic's servers did not answer during the sign-in |
 | 1710 | `epic.tool_bad` | yes | (1.16) in `epic.changed`: the legendary downloaded or on the disk is not the pinned one; it never runs |
 | 1711 | `epic.tool_download_failed` | yes | (1.16) in `epic.changed`: legendary could not be downloaded |
-| 1712 | `epic.other_account` | yes | (1.16) in `epic.changed`: `epic.sign_in {account}` signed in as another Epic account than that row's (its games would pass to it): refused, that sign-in forgotten |
+| 1712 | `epic.other_account` | yes | (1.16) in `epic.changed`: `epic.sign_in {account}` signed in as another Epic account than that row's (its games would pass to it): refused, that sign-in forgotten. The row's account is the one with its name, or, under another name, one that owns every game the row installed (renamed) |
+| 1713 | `epic.already_signed_in` | no | (1.16) `epic.sign_in {account}`: that row is signed in; sign it out first |
 | 2001 | `saves.unknown_snapshot` | no | no such snapshot of this game |
 | 2002 | `saves.plan_changed` | no | the files changed since the plan; plan again |
 | 2003 | `saves.nothing_to_undo` | no | no restore of this game that ran and can be taken back |
@@ -521,8 +524,8 @@ client does not know read as `unknown`.
 | `game.set_hidden` (1.6, feature `game_actions`) | `{game: GameId, hidden: bool}` | `{}` | `library.unknown_game`, `library.not_saved` |
 | `game.remove` (1.6, feature `game_actions`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_manual`, `add.not_saved`, `library.not_saved` |
 | `game.set_no_saves` (1.6, feature `game_actions`) | `{game: GameId, no_saves: bool}` | `{}` | `library.unknown_game`, `library.not_saved` |
-| `game.install` (1.1, feature `install`; 1.15: a job, feature `installs`) | `{game: GameId}` | `{job?: JobId}` (`{}` for Steam's own dialog and before 1.15) | `library.unknown_game`, `library.not_installable`, `library.store_unavailable`; 1.15: `install.game_busy`, `install.not_ours` |
-| `game.update` (1.15, feature `installs`) | `{game: GameId}` | `{job: JobId}` | `library.unknown_game`, `library.not_installable` (the engine that installed it is not there this run), `install.not_ours`, `install.game_busy`, `install.queue_unavailable`; the job's: `saves.game_running`, `saves.game_busy` (the game's launch lock is held while its files change), the engine's `install.*` |
+| `game.install` (1.1, feature `install`; 1.15: a job, feature `installs`) | `{game: GameId}` | `{job?: JobId}` (`{}` for Steam's own dialog and before 1.15) | `library.unknown_game`, `library.not_installable` (also a game an engine of Asobia installed and still has), `library.store_unavailable`; 1.15: `install.game_busy`, `install.not_ours`, `install.queue_unavailable` |
+| `game.update` (1.15, feature `installs`) | `{game: GameId}` | `{job: JobId}` | `library.unknown_game`, `library.not_installable` (the engine that installed it is not there this run), `install.not_ours`, `install.game_busy`, `install.queue_unavailable`; the job's: `saves.game_running` (a program runs from the game's folder), `saves.game_busy` (the game's launch lock is held while its files change, or an engine installed it and its folder is not known), the engine's `install.*` |
 | `game.repair` (1.15, feature `installs`) | `{game: GameId}` | `{job: JobId}` | as `game.update` |
 | `game.uninstall` (1.15, feature `installs`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `rpc.invalid_params` (an unknown `pre_snapshot`), `library.unknown_game`, `library.not_installable`, `install.not_ours`, `install.game_busy`, `install.queue_unavailable`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths`, `saves.vault_unavailable`; the job's: the copy's `saves.*`, `launch.pre_snapshot_incomplete`, the engine's `install.*` |
 | `installs.list` (1.15, feature `installs`) | `{}` | `{jobs: InstallJob[], state_seq: u64}` | |
@@ -530,7 +533,7 @@ client does not know read as `unknown`.
 | `installs.resume` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job` |
 | `installs.cancel` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job`, `install.files_going` |
 | `epic.accounts` (1.16, feature `epic_accounts`) | `{}` | `EpicState` | |
-| `epic.sign_in` (1.16, feature `epic_accounts`) | `{get_tool?: bool, account?: string}` | `{}` (the steps come as `epic.changed`) | `epic.unsupported`, `epic.tool_missing`, `epic.network_off`, `epic.busy`, `epic.too_many`, `epic.unknown_account`, `epic.account_busy` |
+| `epic.sign_in` (1.16, feature `epic_accounts`) | `{get_tool?: bool, account?: string}` | `{}` (the steps come as `epic.changed`) | `epic.unsupported`, `epic.tool_missing`, `epic.network_off`, `epic.busy`, `epic.too_many`, `epic.unknown_account`, `epic.account_busy`, `epic.already_signed_in` |
 | `epic.sign_in_cancel` (1.16, feature `epic_accounts`) | `{}` | `{}` | |
 | `epic.sign_out` (1.16, feature `epic_accounts`) | `{account: string}` | `{}` | `epic.unsupported`, `epic.unknown_account`, `epic.account_busy` |
 | `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool, movie?: string, lang?: string, quality?: "480" \| "720" \| "1080", from_ms?: u32, release?: bool}` (1.9: `movie`, `lang`, feature `movies`; 1.10: `quality`, feature `trailer_quality`; 1.12: `from_ms`, `release`, feature `trailer_switch`) | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8, length_ms?: u32, quality?: string, start_ms?: u32}` (1.9: `length_ms`; 1.10: `quality`; 1.12: `start_ms`) | `library.unknown_game`, `net.unavailable`, `net.rate_limited`; with `movie` also `rpc.invalid_params` (an id that is not one of the game's movies, or a game with no Steam copy) |
@@ -538,7 +541,7 @@ client does not know read as `unknown`.
 | `game.open_folder` (1.7, feature `open_folder`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installed`, `library.folder_missing`, `library.folder_refused`, `library.folder_not_opened` |
 | `game.about` (1.7, feature `about`) | `{game: GameId, lang?: string}` | `{about?: GameAbout, pending?: bool, screenshots?: ScreenshotRef[], movies?: MovieRef[]}` (1.8: the two lists, feature `media`; missing when empty) | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
 | `game.media` (1.8, feature `media`) | `{game: GameId, id: string, size: "thumb" \| "full", lang?: string, retry?: bool}` (1.9: `retry`, feature `movies`) | `{path: string}` (an absolute path of a JPEG, PNG or WebP file in the daemon's cache) | `library.unknown_game`, `rpc.invalid_params` (an id that is not one of the game's pictures, or a game with no store page: neither a Steam copy nor an Epic copy whose page is known), `net.unavailable`, `net.rate_limited` |
-| `game.launch` (1.4, feature `launch`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `library.unknown_game`, `launch.already_running`, `launch.not_launchable`, `launch.unknown_save_paths`, `launch.busy`, (1.15) `install.game_busy` (an update, a repair or an uninstall of the game is on its way, `params.job`); the job's: every `launch.*` (see "Launching") |
+| `game.launch` (1.4, feature `launch`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `library.unknown_game`, `launch.already_running`, `launch.not_launchable`, `launch.unknown_save_paths`, `launch.busy`, (1.15) `install.game_busy` (an update, a repair or an uninstall of the game is on its way, `params.job`), (1.16) `install.files_unfinished`; the job's: every `launch.*` (see "Launching") |
 | `saves.list` | `{game: GameId}` | `{snapshots: SnapshotSummary[], state_seq: u64}` (newest first) | `library.unknown_game` |
 | `saves.snapshot` (the daemon answers it from 1.6, feature `saves`) | `{game: GameId, label?: string}` (a label of at most 200 characters, no control characters) | `{job: JobId}` (the job's result: a copy of kind `manual`, or `null` when the files equal the newest copy) | `library.unknown_game`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths`, `rpc.invalid_params`; the job fails with (1.7) `saves.no_saves_found` when no save file is there, or `saves.scan_incomplete` when none was found but not every place could be looked at |
 | `saves.restore.plan` (the daemon answers it from 1.6) | `{game: GameId, snapshot: SnapshotId}` | `RestorePlan` (1.6 warnings: `saves.client_owned` (files in the store's own folder, left to its cloud), `saves.waiting_for_steam` (files of the game's Steam Cloud folder that would change, left as they are while Steam runs, see "Steam Cloud's folder" below), `saves.not_restored`, `saves.copy_incomplete`, each with `files`) | `library.unknown_game`, `saves.unknown_snapshot`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths`, `saves.scan_incomplete` |
@@ -586,6 +589,8 @@ type GameSummary = {
   installed_by?: string,       // 1.15: the install engine of Asobia that installed it (see "Asobia's own downloads")
 }
 type InstallBlock = "later" | "folder_missing" | "unfinished" | "store_missing"   // a value the window does not know: still no Download
+  | "sign_in"                  // 1.16
+  | "start_later"              // 1.16: with installed: true; Asobia downloaded it but cannot start it yet
 type GameAccount = {
   key: string,                 // opaque and stable: `steam-` and 10 hex digits, see below
   name?: string,               // as the store shows it (personal data, see below)
@@ -1483,6 +1488,7 @@ only Epic games get one:
 | `unfinished` | an Epic copy that is not whole (`incomplete`) | "This game didn't finish downloading. I can't finish it myself yet." |
 | `sign_in` | (1.16) an Epic game that is not installed while legendary (the engine of Epic games, `legendary.md`) waits for a signed-in Epic account: Download comes once one is signed in (settings, "Epic accounts") | "Sign in to Epic in the settings, and I'll download this game." |
 | `store_missing` | an Epic copy whose files the store said were there (installed, incomplete or unavailable) while Epic is not served this run (its launcher's data gone, or Epic turned off): it can neither start nor be downloaded from here now | "I can't find Epic on this computer right now, so I can't start this game." |
+| `start_later` | (1.16) **with `installed: true`**: an install engine of Asobia downloaded the game (legendary) and still has it, but Asobia cannot start it yet (the launch through legendary is not built; the store's own files do not list it). The window keeps Play off, says why under it, and Play pressed anywhere tells the same; `game.launch` would be `launch.not_launchable` | "I downloaded this game, but I can't start it myself yet. That's coming soon." |
 | (another value) | a reason of a newer daemon | "I can't download this game from here yet." |
 
 A daemon before 1.14 never sends it: the window keeps Download, and such a
@@ -1523,17 +1529,22 @@ the window. Every account is signed in at once (one legendary folder each).
   `epic.tool_missing` (legendary went or cannot be read: the window asks
   again), `epic.network_off` (also when the switch turns off on the way),
   `epic.unsupported`, `epic.too_many`, `epic.account_busy`,
-  `epic.other_account`) or `cancelled` (`epic.sign_in_cancel`, or the user
+  `epic.other_account`, `epic.already_signed_in`) or `cancelled` (`epic.sign_in_cancel`, or the user
   closed legendary's window). After `done` the library changes
   (`library.changed`): Epic games get Download.
 - A new sign-in of an account that is listed already: signed in, `done` with
   `already` and nothing changes; signed out (it kept its games), the new
-  sign-in moves to that row (`already`). A sign-in again (`account`) as another
-  Epic account than the row's is `epic.other_account`.
+  sign-in moves to that row (`already`). A sign-in again (`account`) is only for
+  a row that is signed out (`epic.already_signed_in` at once otherwise); as
+  another Epic account than the row's it is `epic.other_account` (the row's
+  account: its name, or under another name one that owns every game the row
+  installed; a name that cannot be read is `epic.sign_in_failed`, never kept).
 - `epic.sign_out {account}`: legendary forgets the account's tokens. An
   account with games Asobia installed through it stays listed, signed out
   (`epic.sign_in {account}` signs it in again), and so does one whose list of
-  installed games cannot be read; any other goes.
+  installed games cannot be read, and every account while a download of an
+  Epic game is on its way (paused, held or queued: what legendary needs to go
+  on may be in the account's folder); any other goes.
 - A run of the engine that changes an account (legendary finds its sign-in
   expired and drops it, a game comes or goes) sends `epic.changed`; when its
   sign-in went, the library changes too (Epic games say `sign_in` again).
@@ -1554,12 +1565,20 @@ the window. Every account is signed in at once (one legendary folder each).
   job is `held` and goes on by itself once no game runs (principle 5). A job the
   user paused (`installs.pause`) stays `paused` until `installs.resume`.
 - `game.launch` of a game with an update, a repair or an uninstall on its way
-  (in any state: its files may be half done) is `install.game_busy`; any other
-  launch holds every job at once. A job that changes a game's files holds the
-  game's launch lock while its engine runs.
+  (in any state: its files may be half done) is `install.game_busy`; of a game
+  such a job left unfinished (cancelled, failed), `install.files_unfinished`
+  until an update, a repair, an install or an uninstall of it finishes; any
+  other launch holds every job at once. A job that changes a game's files holds
+  the game's launch lock while its engine runs, and starts only while no
+  program runs from the game's folder (for a game an engine installed, the
+  folder the engine keeps).
+- `game.install` of a game an engine of Asobia installed and still has is
+  `library.not_installable`: never a second download over it.
 - Once an uninstall's files began to go (`files_going`), it is neither paused
-  nor cancelled (`install.files_going`) nor held for a game; a restart goes on
-  deleting, without a new copy of the saves.
+  nor cancelled (`install.files_going`) nor held for a game, also after a
+  restart; a restart goes on deleting, without a new copy of the saves, and a
+  daemon that stops waits for it as long as it may.
+- Jobs of the last run whose engine is not there this run fail at the start.
 - A job that ran when the daemon stopped goes on at its next start, from the
   bytes it had; a paused one stays paused. Cancelling keeps what was downloaded
   for the next try (the engine's own files).
@@ -1850,6 +1869,7 @@ type InstallJob = {             // 1.15
   rate_bps?: u64, eta_s?: u64, // measured while it runs
   error?: Error,               // only with "failed"
   files_going?: true,          // an uninstall whose files already go: no pause, no cancel
+  start_later?: true,          // 1.16: a finished install of a game Asobia cannot start yet (no "have fun")
 }
 type EpicState = {              // 1.16
   tool: {state: "unsupported" | "missing" | "downloading" | "ready" | "bad",

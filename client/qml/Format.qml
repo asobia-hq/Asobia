@@ -85,6 +85,8 @@ QtObject {
         case "store_missing": return qsTrId("game.install_store_missing")
         //% "Sign in to Epic in the settings, and I'll download this game."
         case "sign_in": return qsTrId("game.install_sign_in")
+        //% "I downloaded this game, but I can't start it myself yet. That's coming soon."
+        case "start_later": return qsTrId("game.install_start_later")
         case "": return ""
         }
         //% "I can't download this game from here yet."
@@ -174,6 +176,18 @@ QtObject {
         if (job.state === "cancelled" && job.verb === "uninstall")
             //% "I didn't delete “%1”: it stays on the disk."
             return qsTrId("install.cancelled_uninstall").arg(name)
+        // Half an update or half a check is on the disk: the game waits for a check of its
+        // files (the daemon refuses to start it until then).
+        if (job.state === "cancelled" && job.verb === "update")
+            //% "I stopped updating “%1”. Its files are half done: check them before you play."
+            return qsTrId("install.cancelled_update").arg(name)
+        if (job.state === "cancelled" && job.verb === "repair")
+            //% "I stopped checking the files of “%1”. Check them again before you play."
+            return qsTrId("install.cancelled_repair").arg(name)
+        // Files stayed in a folder the daemon names: the folder is said too.
+        if (job.state === "failed" && job.error === "install.files_left" && (job.folder || "") !== "")
+            //% "Some of the files of “%1” stayed in “%2”. Delete them by hand."
+            return fill(qsTrId("install.error.files_left_in"), name, job.folder)
         if (job.state === "cancelled")
             //% "I stopped “%1”. What's downloaded stays for next time."
             return qsTrId("install.cancelled").arg(name)
@@ -189,8 +203,17 @@ QtObject {
         //% "“%1” is off the disk."
         case "uninstall": return qsTrId("install.done.uninstall").arg(name)
         }
+        // Asobia cannot start a game legendary downloaded yet: no "have fun".
+        if (job.startLater)
+            //% "“%1” is downloaded. I can't start it myself yet: that's coming soon."
+            return qsTrId("install.done.start_later").arg(name)
         //% "“%1” is downloaded. Have fun!"
         return qsTrId("install.done.install").arg(name)
+    }
+    // A text with two values, `%1` and `%2`, put in one pass: neither value is read again,
+    // so a name holding "%2" never takes the other value's place.
+    function fill(text, first, second) {
+        return text.split("%1").map(part => part.split("%2").join(second)).join(first)
     }
     // Why a job (or the call that asked for it) did not work. The copy of the saves before an
     // uninstall says it kept the game.
@@ -228,6 +251,10 @@ QtObject {
         case "install.network_off": return qsTrId("install.error.network_off")
         //% "Some of the files of “%1” stayed on the disk. Delete them from its folder by hand."
         case "install.files_left": return qsTrId("install.error.files_left").arg(name)
+        //% "I can't find “%1” among the games I downloaded any more, so there's nothing to update. Download it again."
+        case "install.not_installed": return qsTrId("install.error.not_installed").arg(name)
+        //% "An update or a check of this game's files stopped half way. Check its files first, then play."
+        case "install.files_unfinished": return qsTrId("install.error.files_unfinished")
         }
         if (kind.startsWith("saves.") || kind === "launch.pre_snapshot_incomplete")
             //% "I couldn't copy all the saves, so I left the game on the disk. Delete it again to go without a copy."
@@ -527,6 +554,8 @@ QtObject {
         case "epic.account_busy": return qsTrId("epic.error.account_busy")
         //% "That's another Epic account. Sign in with this row's account, or add the other one with Add."
         case "epic.other_account": return qsTrId("epic.error.other_account")
+        //% "This account is signed in already. To sign in again, sign it out first."
+        case "epic.already_signed_in": return qsTrId("epic.error.already_signed_in")
         }
         return errorKind(kind)
     }

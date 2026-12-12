@@ -2331,5 +2331,41 @@
             <source>Try again</source>
             <translation>Intentar de nuevo</translation>
         </message>
+        <message id="game.install_start_later">
+            <source>I downloaded this game, but I can't start it myself yet. That's coming soon.</source>
+            <translation>Descargué este juego, pero todavía no puedo iniciarlo yo mismo. Pronto podré.</translation>
+        </message>
+        <message id="install.cancelled_update">
+            <source>I stopped updating “%1”. Its files are half done: check them before you play.</source>
+            <translation>Detuve la actualización de «%1». Sus archivos están a medias: revísalos antes de jugar.</translation>
+        </message>
+        <message id="install.cancelled_repair">
+            <source>I stopped checking the files of “%1”. Check them again before you play.</source>
+            <translation>Detuve la revisión de los archivos de «%1». Revísalos otra vez antes de jugar.</translation>
+        </message>
+        <message id="install.error.files_left_in">
+            <source>Some of the files of “%1” stayed in “%2”. Delete them by hand.</source>
+            <translation>Algunos archivos de «%1» se quedaron en «%2». Bórralos a mano.</translation>
+        </message>
+        <message id="install.done.start_later">
+            <source>“%1” is downloaded. I can't start it myself yet: that's coming soon.</source>
+            <translation>«%1» ya está descargado. Todavía no puedo iniciarlo yo mismo: pronto podré.</translation>
+        </message>
+        <message id="install.error.not_installed">
+            <source>I can't find “%1” among the games I downloaded any more, so there's nothing to update. Download it again.</source>
+            <translation>Ya no encuentro «%1» entre los juegos que descargué, así que no hay nada que actualizar. Descárgalo otra vez.</translation>
+        </message>
+        <message id="install.error.files_unfinished">
+            <source>An update or a check of this game's files stopped half way. Check its files first, then play.</source>
+            <translation>Una actualización o una revisión de los archivos de este juego se detuvo a medias. Revisa primero sus archivos y luego juega.</translation>
+        </message>
+        <message id="epic.error.already_signed_in">
+            <source>This account is signed in already. To sign in again, sign it out first.</source>
+            <translation>Esta cuenta ya tiene la sesión iniciada. Para iniciarla otra vez, cierra la sesión primero.</translation>
+        </message>
+        <message id="shell.start_later">
+            <source>I can't start “%1” myself yet. That's coming soon.</source>
+            <translation>Todavía no puedo iniciar «%1» yo mismo. Pronto podré.</translation>
+        </message>
     </context>
 </TS>

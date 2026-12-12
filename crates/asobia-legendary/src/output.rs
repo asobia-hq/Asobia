@@ -105,11 +105,15 @@ pub fn split(line: &str) -> Option<(&str, Level, &str)> {
 /// Reads one line; `prerequisites` says whether the lines before announced a list of
 /// Windows components (then `- <name>: <command>` lines are such components).
 pub fn read(line: &str, prerequisites: bool) -> Line {
-    let Some((_, level, text)) = split(line) else {
+    let Some((logger, level, text)) = split(line) else {
         return bare(line, prerequisites);
     };
     let text = text.trim();
+    // Components come from the cli (legendary prints them with `print()`, read also with
+    // its log prefix): a download manager's ` - Downloaded: ...` line that comes late on
+    // the other output, after the announcement, is not one.
     if prerequisites
+        && logger == "cli"
         && level == Level::Info
         && let Some(item) = prerequisite(text)
     {
@@ -357,6 +361,60 @@ pub fn games_listed(stdout: &str) -> Option<u32> {
     u32::try_from(list.len()).ok()
 }
 
+/// What `list --json` says: how many games the account owns, and their app names (only
+/// plain ones; at most [`MAX_LISTED_APPS`]). Nothing else of the answer is kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listing {
+    pub games: u32,
+    pub apps: Vec<AppName>,
+}
+
+/// The most app names of a listing kept.
+pub const MAX_LISTED_APPS: usize = 20_000;
+
+/// Reads `list --json`; `None` when it is not a list.
+pub fn listing(stdout: &str) -> Option<Listing> {
+    #[derive(Deserialize)]
+    struct Entry {
+        #[serde(default)]
+        app_name: Option<String>,
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Item {
+        Game(Entry),
+        Other(serde::de::IgnoredAny),
+    }
+    let list: Vec<Item> = serde_json::from_str(stdout.trim()).ok()?;
+    let games = u32::try_from(list.len()).ok()?;
+    let apps = list
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::Game(Entry {
+                app_name: Some(name),
+            }) => AppName::new(&name),
+            _ => None,
+        })
+        .take(MAX_LISTED_APPS)
+        .collect();
+    Some(Listing { games, apps })
+}
+
+/// The folder legendary keeps for `app` in an account's `installed.json` (its
+/// `install_path`); `None` when the list cannot be read, does not name the game, or names
+/// no folder.
+pub fn install_path(json: &str, app: &AppName) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Game {
+        #[serde(default)]
+        install_path: Option<String>,
+    }
+    let map: std::collections::BTreeMap<String, serde_json::Value> =
+        serde_json::from_str(json).ok()?;
+    let game: Game = serde_json::from_value(map.get(app.as_str())?.clone()).ok()?;
+    game.install_path.filter(|p| !p.is_empty())
+}
+
 /// The games legendary keeps as installed in an account's folder (`installed.json`, an
 /// object keyed by app name). Names that are not plain app names are left out.
 pub fn installed_apps(json: &str) -> Option<Vec<AppName>> {
@@ -582,8 +640,16 @@ mod tests {
         };
         assert_eq!(read(item, true), want);
         assert_eq!(read(item, false), Line::Other);
-        // The same with the log prefix is read too.
+        // The same with the log prefix is read too, but only the cli's: a download's
+        // progress line that comes late on the other output is no component.
         assert_eq!(read(&format!("[cli] INFO: {item}"), true), want);
+        assert!(!matches!(
+            read(
+                "[DLManager] INFO:  - Downloaded: 60.40 MiB, Written: 80.00 MiB",
+                true
+            ),
+            Line::Prerequisite { .. }
+        ));
     }
 
     #[test]

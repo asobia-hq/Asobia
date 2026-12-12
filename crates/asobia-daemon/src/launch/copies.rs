@@ -58,8 +58,8 @@ use asobia_store::{RestoreRecord, RestoreState, StoredCopy};
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use super::Launcher;
 use super::home::{self, DaemonHome, PlaceholderValues};
+use super::{EngineFiles, Launcher};
 use crate::save_sources::{Located, ManifestState, Source};
 
 /// The operation names the jobs carry in `job.progress`.
@@ -585,10 +585,14 @@ impl Launcher {
 
     /// The game's launch lock for a job that changes its files without a copy first (an
     /// update, a repair, an uninstall whose files already go): held until the engine
-    /// returned, so neither Asobia nor another program starts the game meanwhile.
+    /// returned, so neither Asobia nor another program starts the game meanwhile. Refused
+    /// while a program runs from the game's folder (the player started it by hand), or
+    /// nobody can tell (an engine installed it and its folder is not known).
     pub fn lock_for_files(&self, id: &GameId) -> Result<File, RpcError> {
         let key = GameKey::new(id.0.clone()).map_err(|_| RpcError::new(codes::UNKNOWN_GAME))?;
-        self.hold_for_saves(&key)
+        let lock = self.hold_for_saves(&key)?;
+        self.prepare_with(&key, false)?;
+        Ok(lock)
     }
 
     /// The user's word that the game keeps no saves (`game.set_no_saves`). A read that
@@ -633,9 +637,15 @@ impl Launcher {
             .store
             .read(move |r| r.copies_of_game(&owned))
             .map_err(|_| RpcError::new(codes::VAULT_UNAVAILABLE))?;
+        // Where an install engine of Asobia installed the game, if one did: that folder is
+        // its `<base>` (the store's own files do not know it), and the one to look at below.
+        let engine = self.engine_files(&GameId(key.as_str().to_owned()));
         // The roots the daemon checked, not the ones the provider said.
         let copy = best_copy(copies).map(|mut c| {
             c.record.save_roots = (self.setup.save_roots)(&c.provider, &c.record);
+            if let EngineFiles::At(dir) = &engine {
+                c.record.save_roots.base = Some(dir.clone());
+            }
             c
         });
         let os = asobia_platform::host_os();
@@ -667,18 +677,27 @@ impl Launcher {
         // the daemon resolved it just now (`<base>`: Steam's and Epic's own files read
         // again), not the one the last scan stored: a game moved since would otherwise be
         // looked for in its old folder. Without a checked base, the stored folder.
-        let dirs: Vec<_> = copy
-            .as_ref()
-            .and_then(|c| {
-                c.record
-                    .save_roots
-                    .base
-                    .clone()
-                    .or_else(|| c.record.install.installation().map(|i| i.dir.clone()))
-            })
-            .into_iter()
-            .filter(|d| usable_dir(d, os))
-            .collect();
+        let dirs: Vec<_> = match &engine {
+            // The engine's folder, whatever copy was found.
+            EngineFiles::At(dir) => vec![dir.clone()],
+            EngineFiles::NotOurs | EngineFiles::Unknown => copy
+                .as_ref()
+                .and_then(|c| {
+                    c.record
+                        .save_roots
+                        .base
+                        .clone()
+                        .or_else(|| c.record.install.installation().map(|i| i.dir.clone()))
+                })
+                .into_iter()
+                .filter(|d| usable_dir(d, os))
+                .collect(),
+        };
+        // An engine installed it somewhere nobody knows: whether a program runs from there
+        // cannot be told, so nothing that needs it goes on (never "nothing runs").
+        if dirs.is_empty() && engine == EngineFiles::Unknown {
+            return Err(RpcError::new(codes::GAME_BUSY));
+        }
         if !dirs.is_empty() {
             let watch = Watch {
                 dirs,

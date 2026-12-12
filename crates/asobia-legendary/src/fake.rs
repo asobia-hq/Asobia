@@ -12,6 +12,7 @@
 //! | `auth=fail` / `auth=hang` / `auth=offline` / `auth=aborted` | the sign-in fails / never ends / finds no network / its window is closed without a sign-in |
 //! | `name=<text>` | the display name the sign-in gives (default `Fake Player`) |
 //! | `games=<n>` | how many games `list` names (default 3) |
+//! | `owns=<app>,<app>` | app names `list` names besides those (the same account renamed still owns its games) |
 //! | `install=no_space` / `not_owned` / `offline` / `signed_out` / `expired` / `hang` / `crash` / `silent` | how an install, update or repair goes (`expired`: the sign-in is refused, and legendary deletes it, as 0.21.1 does) |
 //! | `files=<n>` | how many files a repair checks first, each a progress line on the standard output (default 3) |
 //! | `resume=yes` | the download goes on from an earlier run (`Skipping ... resume data`) |
@@ -21,6 +22,13 @@
 //!
 //! It also checks its environment as Asobia must set it: no `XDG_CONFIG_HOME`,
 //! `PYTHONIOENCODING=utf-8`, a configuration folder; anything else ends it with code 90.
+//! That is a check of Asobia's own environment only: whether the real program (a frozen
+//! PyInstaller build) reads `PYTHONIOENCODING` at all is not verified, and nothing of
+//! Asobia depends on it (any bytes on either output are a sign of life, lines are read
+//! leniently).
+//!
+//! An install keeps the game's folder in `installed.json` as legendary does
+//! (`install_path`: the folder for games, then the app name).
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -103,9 +111,21 @@ pub fn main_with(args: &[String], world: &mut World<'_>) -> i32 {
                 .get("games")
                 .and_then(|n| n.parse().ok())
                 .unwrap_or(3);
-            let games: Vec<_> = (0..n)
+            let mut games: Vec<_> = (0..n)
                 .map(|i| serde_json::json!({"app_name": format!("FakeGame{i}"), "app_title": format!("Fake game {i}")}))
                 .collect();
+            for app in scenario
+                .get("owns")
+                .map(|o| {
+                    o.split(',')
+                        .map(str::trim)
+                        .filter(|a| !a.is_empty())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+            {
+                games.push(serde_json::json!({"app_name": app, "app_title": app}));
+            }
             let _ = writeln!(world.out, "{}", serde_json::Value::Array(games));
             0
         }
@@ -437,9 +457,19 @@ fn install(
     );
     let _ = writeln!(world.out);
     let mut games = installed(folder);
+    // An install names its folder (`--base-path=`); an update or a repair keeps the one the
+    // game has.
+    let base = rest.iter().find_map(|a| a.strip_prefix("--base-path="));
+    let path = match (base, games.get(app).and_then(|g| g.get("install_path"))) {
+        (Some(base), _) => {
+            serde_json::Value::String(std::path::Path::new(base).join(app).display().to_string())
+        }
+        (None, Some(kept)) => kept.clone(),
+        (None, None) => serde_json::Value::Null,
+    };
     games.insert(
         app.to_owned(),
-        serde_json::json!({"app_name": app, "title": format!("Fake {app}")}),
+        serde_json::json!({"app_name": app, "title": format!("Fake {app}"), "install_path": path}),
     );
     write_installed(folder, &games);
     say(

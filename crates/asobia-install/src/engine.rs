@@ -59,6 +59,14 @@ pub trait InstallEngine: Send + Sync {
     /// The disk the game's files go to or are on: jobs of one disk take turns.
     fn disk(&self, target: &Target) -> String;
 
+    /// The folder the files of a game it installed are in, as the engine keeps it: the
+    /// daemon copies the saves from there before an uninstall (`<base>`) and checks that no
+    /// program runs from it before the files change. `None`: not known (the daemon then
+    /// refuses what needs it). None by default.
+    fn folder(&self, _target: &Target) -> Option<std::path::PathBuf> {
+        None
+    }
+
     /// Does the work, on the scheduler's thread, until it finished, was asked to stop, or
     /// failed. A failure's kind is one of [`crate::kinds`] or a key the protocol knows.
     fn run(&self, work: &Work, control: &dyn Control) -> Result<RunEnd, Failure>;

@@ -863,6 +863,13 @@ Window {
         // An update, a check or a deletion is on its way: the game's files are not to be
         // trusted until it ends (the daemon refuses too). Every Play goes through here: the
         // page, its top bar, Enter, the card's quick play, Ctrl+Enter, the rail's Continue.
+        // A game Asobia downloaded itself but cannot start yet (legendary's): say so, never a
+        // launch the daemon refuses.
+        if (installBlockOf(game.gameId) === "start_later") {
+            //% "I can't start “%1” myself yet. That's coming soon."
+            notify(qsTrId("shell.start_later").arg(game.name || appBackend.gameName(game.gameId)), "info")
+            return
+        }
         const job = jobOf(game.gameId)
         if (job !== null && job.verb !== "install") {
             //% "I'm working on the files of “%1”: you can play once that's done."

@@ -90,6 +90,22 @@ pub fn games_folder(configured: Option<&Path>) -> Option<BasePath> {
     BasePath::new(&folder)
 }
 
+/// Whether new games may go to `games`: never inside one of Asobia's own folders (`ours`:
+/// the data folder, the vault), nor around one (a games folder holding them). Compared by
+/// spelling, case ignored, the way Windows names folders.
+pub fn games_folder_allowed(games: &BasePath, ours: &[&Path]) -> bool {
+    let key = |p: &Path| -> Vec<String> {
+        p.components()
+            .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+            .collect()
+    };
+    let games = key(games.as_path());
+    ours.iter().all(|folder| {
+        let folder = key(folder);
+        !games.starts_with(&folder) && !folder.starts_with(&games)
+    })
+}
+
 /// The engine of Epic games over `legendary`, behind the network switch `online`.
 pub fn engine(
     legendary: &Arc<Legendary>,
@@ -242,6 +258,13 @@ impl Epic {
             }
             None => None,
         };
+        // A sign-in again is for a row that is signed out: sign it out first.
+        if again
+            .as_ref()
+            .is_some_and(|k| self.legendary.accounts().signed_in(k))
+        {
+            return Err(RpcError::new(codes::EPIC_ALREADY_SIGNED_IN));
+        }
         if again.is_none() && !self.legendary.accounts().has_room() {
             return Err(RpcError::new(codes::EPIC_TOO_MANY));
         }
@@ -306,7 +329,19 @@ impl Epic {
     pub fn sign_out(&self, account: &str) -> Result<(), RpcError> {
         let key =
             AccountKey::new(account).ok_or_else(|| RpcError::new(codes::EPIC_UNKNOWN_ACCOUNT))?;
-        let result = self.legendary.sign_out(&key);
+        // A download of an Epic game is on its way (paused, held, queued): the account's
+        // folder stays, signed out, since legendary keeps what it needs to go on there.
+        let keep = self
+            .installs
+            .get()
+            .and_then(Weak::upgrade)
+            .is_some_and(|installs| {
+                installs.has_active(
+                    asobia_legendary::PROVIDER,
+                    Some(asobia_install::Verb::Install),
+                )
+            });
+        let result = self.legendary.sign_out(&key, keep);
         match result {
             Ok(()) => {
                 self.log.line("epic: an account signed out");
@@ -398,6 +433,9 @@ impl Epic {
                     }
                     SignInError::Tool(_) => (failed(&codes::EPIC_TOOL_MISSING), "tool missing"),
                     SignInError::TimedOut => (failed(&codes::EPIC_SIGN_IN_FAILED), "timed out"),
+                    SignInError::AlreadySignedIn => {
+                        (failed(&codes::EPIC_ALREADY_SIGNED_IN), "signed in already")
+                    }
                     SignInError::Failed | SignInError::Io => {
                         (failed(&codes::EPIC_SIGN_IN_FAILED), "failed")
                     }
@@ -579,5 +617,27 @@ impl std::io::Write for Progress<'_> {
 
     fn flush(&mut self) -> std::io::Result<()> {
         self.sink.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn games_never_go_into_asobias_own_folders() {
+        let root = std::env::temp_dir();
+        let data = root.join("Asobia");
+        let vault = root.join("Vault");
+        let ours: [&Path; 2] = [&data, &vault];
+        let folder = |p: std::path::PathBuf| BasePath::new(&p).unwrap_or_else(|| panic!("plain"));
+        assert!(games_folder_allowed(&folder(root.join("Games")), &ours));
+        assert!(!games_folder_allowed(&folder(data.join("Games")), &ours));
+        assert!(!games_folder_allowed(
+            &folder(root.join("VAULT").join("x")),
+            &ours
+        ));
+        // A games folder around the data folder would hold it.
+        assert!(!games_folder_allowed(&folder(root.clone()), &ours));
     }
 }

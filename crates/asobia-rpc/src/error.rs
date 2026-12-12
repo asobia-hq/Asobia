@@ -165,6 +165,8 @@ pub mod codes {
     /// (1.16) An uninstall could not delete all of the game's files: what stays is to be
     /// deleted by hand (its engine forgot the game all the same, so it is not installed).
     pub const INSTALL_FILES_LEFT: Code = code(1612, "install.files_left", false);
+    pub const INSTALL_NOT_INSTALLED: Code = code(1613, "install.not_installed", false);
+    pub const INSTALL_FILES_UNFINISHED: Code = code(1614, "install.files_unfinished", false);
     // ----- 17xx: Epic accounts (protocol 1.16) ----------------------------------
     /// No legendary is pinned for this system: Epic games are not downloaded here yet.
     pub const EPIC_UNSUPPORTED: Code = code(1701, "epic.unsupported", false);
@@ -191,6 +193,7 @@ pub mod codes {
     /// A sign-in again of an account whose row names another Epic account than the one
     /// signed in: refused (that account's games would pass to it), the sign-in forgotten.
     pub const EPIC_OTHER_ACCOUNT: Code = code(1712, "epic.other_account", true);
+    pub const EPIC_ALREADY_SIGNED_IN: Code = code(1713, "epic.already_signed_in", false);
     // ----- 2xxx: saves --------------------------------------------------------
     pub const UNKNOWN_SNAPSHOT: Code = code(2001, "saves.unknown_snapshot", false);
     /// The files changed since `saves.restore.plan`; plan again.
@@ -310,6 +313,8 @@ pub mod codes {
         INSTALL_NOT_OWNED,
         INSTALL_NETWORK_OFF,
         INSTALL_FILES_LEFT,
+        INSTALL_NOT_INSTALLED,
+        INSTALL_FILES_UNFINISHED,
         EPIC_UNSUPPORTED,
         EPIC_TOOL_MISSING,
         EPIC_BUSY,
@@ -322,6 +327,7 @@ pub mod codes {
         EPIC_TOOL_BAD,
         EPIC_TOOL_DOWNLOAD_FAILED,
         EPIC_OTHER_ACCOUNT,
+        EPIC_ALREADY_SIGNED_IN,
         UNKNOWN_SNAPSHOT,
         PLAN_CHANGED,
         NOTHING_TO_UNDO,

@@ -58,6 +58,8 @@ pub struct FakeEngine {
     /// The games it holds as installed (an install finished, no uninstall since).
     installed: Mutex<HashSet<String>>,
     on_finished: Mutex<Option<OnFinished>>,
+    /// Where the games it installed are: `<folder>/<external id>` (`None`: not known).
+    games_dir: Option<std::path::PathBuf>,
 }
 
 impl FakeEngine {
@@ -73,7 +75,14 @@ impl FakeEngine {
             calls: Mutex::new(Vec::new()),
             installed: Mutex::new(HashSet::new()),
             on_finished: Mutex::new(None),
+            games_dir: None,
         }
+    }
+
+    /// Says the games it installed are in `<dir>/<external id>` ([`InstallEngine::folder`]).
+    pub fn with_games_dir(mut self, dir: &std::path::Path) -> Self {
+        self.games_dir = Some(dir.to_path_buf());
+        self
     }
 
     /// How long one step takes.
@@ -143,6 +152,12 @@ impl InstallEngine for FakeEngine {
 
     fn disk(&self, target: &Target) -> String {
         self.game(&target.external_id).disk
+    }
+
+    fn folder(&self, target: &Target) -> Option<std::path::PathBuf> {
+        self.games_dir
+            .as_ref()
+            .map(|dir| dir.join(&target.external_id))
     }
 
     fn run(&self, work: &Work, control: &dyn Control) -> Result<RunEnd, Failure> {

@@ -6,8 +6,16 @@
 //! - Epic's tokens (`eg1~...`) and JSON web tokens (`eyJ...` with two dots);
 //! - the value of a key that names a secret (`access_token`, `refresh_token`,
 //!   `exchange_code`, `authorizationCode`, `code`, `password`, `sid`, `token`, ...), as
-//!   `"key": "value"`, `key=value` or `key: value`;
+//!   `"key": "value"`, `key=value` or `key: value`; for a display name, a cookie or an
+//!   authorization header the rest of the line (they hold spaces or several values);
+//! - the name after "logged in as";
+//! - the folder of a user in a path (the one after the users folder of Windows or macOS,
+//!   or the home folder of Linux);
 //! - every run of 32 or more hex digits (authorization codes, account ids).
+//!
+//! JSON stays JSON: a value inside a JSON string is hidden only up to that string's end,
+//! escaped quotes are stepped over, and a hidden value that was not a string becomes the
+//! string `"[hidden]"`.
 //!
 //! The scrubber is not the only fence: legendary's output never reaches a log (only the
 //! command, its exit code and its time do), and no command runs with `-v`.
@@ -32,10 +40,17 @@ const SECRET_KEYS: &[&str] = &[
     "device_secret",
     "secret",
     "displayname",
+    "display_name",
     "account_id",
     "accountid",
     "email",
+    "cookie",
+    "authorization",
 ];
+
+/// Secret keys whose value runs on past spaces: to the end of the line, or of the JSON
+/// string or object it is in.
+const LINE_KEYS: &[&str] = &["displayname", "display_name", "cookie", "authorization"];
 
 /// Launch arguments whose values are hidden (compared without case).
 const SECRET_ARGS: &[&str] = &["-auth_password=", "-epicovt=", "-auth_login="];
@@ -46,6 +61,8 @@ pub fn scrub(line: &str) -> String {
     text = hide_tokens(&text, "eg1~");
     text = hide_jwts(&text);
     text = hide_keys(&text);
+    text = hide_logged_in_as(&text);
+    text = hide_user_folders(&text);
     hide_hex_runs(&text)
 }
 
@@ -184,19 +201,26 @@ fn hide_jwts(line: &str) -> String {
 
 /// `key` (as a whole word, without case) followed by `"`, `:` or `=`, then its value. In
 /// JSON (the key in quotes) a value that is not a string (a number, `null`, an object, a
-/// list) becomes the string `"[hidden]"`, so the JSON stays JSON.
+/// list) becomes the string `"[hidden]"`, so the JSON stays JSON. A key inside the text
+/// of a JSON string (`"description": "the code: X"`) hides only up to that string's end.
 fn hide_keys(line: &str) -> String {
     let lower = line.to_ascii_lowercase();
     let mut finder = Finder::new(&lower, SECRET_KEYS, true);
     let bytes = line.as_bytes();
+    let mut strings = Strings::default();
     let mut out = String::with_capacity(line.len());
     let mut copied = 0;
     let mut from = 0;
     while let Some((at, len)) = finder.next(from) {
+        let whole_line = LINE_KEYS.contains(&&lower[at..at + len]);
         // After the key: an optional closing quote, spaces, `:` or `=`, spaces, then the
         // value.
         let mut i = at + len;
         let in_quotes = matches!(bytes.get(i), Some(b'"' | b'\''));
+        // In a JSON string, and not as the whole of it (a key of its own): the value stays
+        // inside that string.
+        let key_of_its_own = at > 0 && bytes[at - 1] == b'"' && bytes.get(i) == Some(&b'"');
+        let within = strings.inside_at(bytes, at) && !key_of_its_own;
         if in_quotes {
             i += 1;
         }
@@ -211,22 +235,169 @@ fn hide_keys(line: &str) -> String {
         while bytes.get(i) == Some(&b' ') {
             i += 1;
         }
-        let (start, end, with) = match bytes.get(i) {
-            Some(&quote @ (b'"' | b'\'')) => {
-                let start = i + 1;
-                let end = bytes
-                    .get(start..)
-                    .and_then(|rest| rest.iter().position(|b| *b == quote))
-                    .map_or(line.len(), |p| start + p);
-                (start, end, HIDDEN)
+        let (start, end, with) = if within {
+            match (bytes.get(i), bytes.get(i + 1)) {
+                // The string ends here: no value.
+                (Some(b'"'), _) => (i, i, HIDDEN),
+                // An escaped quote: the value is what it quotes.
+                (Some(b'\\'), Some(b'"')) => {
+                    let start = i + 2;
+                    (start, string_text_end(bytes, start, false), HIDDEN)
+                }
+                _ => (i, string_text_end(bytes, i, !whole_line), HIDDEN),
             }
-            Some(b'{' | b'[') if in_quotes => (i, json_value_end(bytes, i), QUOTED_HIDDEN),
-            _ if in_quotes => (i, value_end(line, i), QUOTED_HIDDEN),
-            _ => (i, value_end(line, i), HIDDEN),
+        } else {
+            match bytes.get(i) {
+                Some(&quote @ (b'"' | b'\'')) => {
+                    let start = i + 1;
+                    (start, quoted_end(bytes, start, quote), HIDDEN)
+                }
+                Some(b'{' | b'[') if in_quotes => (i, json_value_end(bytes, i), QUOTED_HIDDEN),
+                _ if in_quotes => (i, value_end(line, i), QUOTED_HIDDEN),
+                _ if whole_line => (i, line_value_end(bytes, i), HIDDEN),
+                _ => (i, value_end(line, i), HIDDEN),
+            }
         };
         if end > start {
             out.push_str(&line[copied..start]);
             out.push_str(with);
+            copied = end;
+        }
+        from = end.max(at + len);
+    }
+    out.push_str(&line[copied..]);
+    out
+}
+
+/// Where the line is in or out of a JSON string, followed forwards only (the places asked
+/// only grow), so a long line costs one pass.
+#[derive(Default)]
+struct Strings {
+    pos: usize,
+    inside: bool,
+    escaped: bool,
+}
+
+impl Strings {
+    fn inside_at(&mut self, bytes: &[u8], at: usize) -> bool {
+        while self.pos < at && self.pos < bytes.len() {
+            let b = bytes[self.pos];
+            if self.inside {
+                match (self.escaped, b) {
+                    (true, _) => self.escaped = false,
+                    (false, b'\\') => self.escaped = true,
+                    (false, b'"') => self.inside = false,
+                    _ => {}
+                }
+            } else if b == b'"' {
+                self.inside = true;
+            }
+            self.pos += 1;
+        }
+        self.inside
+    }
+}
+
+/// The end (byte index) of a quoted value that starts at `from`: its closing `quote`, a
+/// `"` escaped with a backslash stepped over.
+fn quoted_end(bytes: &[u8], from: usize, quote: u8) -> usize {
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate().skip(from) {
+        match (escaped, b) {
+            (true, _) => escaped = false,
+            (false, b'\\') if quote == b'"' => escaped = true,
+            (false, b) if b == quote => return i,
+            _ => {}
+        }
+    }
+    bytes.len()
+}
+
+/// The end (byte index) of a value inside the text of a JSON string, starting at `from`:
+/// at the string's end or an escape, and when `short` also at whitespace and the
+/// punctuation that ends a plain value.
+fn string_text_end(bytes: &[u8], from: usize, short: bool) -> usize {
+    bytes
+        .iter()
+        .enumerate()
+        .skip(from)
+        .find(|&(_, &b)| {
+            matches!(b, b'"' | b'\\')
+                || (short
+                    && (b.is_ascii_whitespace()
+                        || matches!(b, b'\'' | b',' | b'}' | b']' | b')' | b';')))
+        })
+        .map_or(bytes.len(), |(i, _)| i)
+}
+
+/// The end (byte index) of a value that runs on past spaces: the end of the line, or a
+/// quote, a closing brace or bracket.
+fn line_value_end(bytes: &[u8], from: usize) -> usize {
+    bytes
+        .iter()
+        .enumerate()
+        .skip(from)
+        .find(|&(_, &b)| matches!(b, b'"' | b'}' | b']' | b'\n' | b'\r'))
+        .map_or(bytes.len(), |(i, _)| i)
+}
+
+/// The name after "logged in as" (legendary: `Successfully logged in as "<name>"`): the
+/// quoted text, else the rest of the line.
+fn hide_logged_in_as(line: &str) -> String {
+    const PHRASE: &str = "logged in as ";
+    let lower = line.to_ascii_lowercase();
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut copied = 0;
+    let mut from = 0;
+    while let Some(found) = lower.get(from..).and_then(|rest| rest.find(PHRASE)) {
+        let at = from + found + PHRASE.len();
+        let (start, end) = match bytes.get(at) {
+            Some(&quote @ (b'"' | b'\'')) => (at + 1, quoted_end(bytes, at + 1, quote)),
+            _ => (at, line_value_end(bytes, at)),
+        };
+        if end > start {
+            out.push_str(&line[copied..start]);
+            out.push_str(HIDDEN);
+            copied = end;
+        }
+        from = end.max(at);
+    }
+    out.push_str(&line[copied..]);
+    out
+}
+
+/// The folder of a user in a path (the one after the users folder of Windows or macOS, or
+/// the home folder of Linux; also with doubled backslashes in JSON): the name goes. The
+/// roots are made from pieces, so no user path stands in the code.
+fn hide_user_folders(line: &str) -> String {
+    let (users, home, bs) = ("users", "home", '\\');
+    let roots = [
+        format!("{bs}{users}{bs}"),
+        format!("/{users}/"),
+        format!("/{home}/"),
+    ];
+    let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
+    let lower = line.to_ascii_lowercase();
+    let mut finder = Finder::new(&lower, &roots, false);
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut copied = 0;
+    let mut from = 0;
+    while let Some((at, len)) = finder.next(from) {
+        let mut start = at + len;
+        while matches!(bytes.get(start), Some(b'\\' | b'/')) {
+            start += 1;
+        }
+        let end = bytes
+            .iter()
+            .enumerate()
+            .skip(start)
+            .find(|&(_, &b)| matches!(b, b'\\' | b'/' | b'"' | b'\'' | b'\n' | b'\r'))
+            .map_or(bytes.len(), |(i, _)| i);
+        if end > start {
+            out.push_str(&line[copied..start]);
+            out.push_str(HIDDEN);
             copied = end;
         }
         from = end.max(at + len);

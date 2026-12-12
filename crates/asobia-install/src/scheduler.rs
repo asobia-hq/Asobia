@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use crate::engine::{Control, InstallEngine, RunEnd, Work};
 use crate::kinds;
 use crate::queue::{
-    Added, End, Failure, Installation, Job, JobId, NotStoppable, Phase, Queue, Refused, Request,
-    Saved, Stop, Target, Verb,
+    Added, End, Failure, Installation, Job, JobId, LaunchRefused, NotStoppable, Phase, Queue,
+    Refused, Request, Saved, Stop, Target, Verb,
 };
 
 /// Whatever a hook must hold until the job's engine returned (the daemon: the game's
@@ -160,6 +160,15 @@ impl Scheduler {
             .map(|e| (e.id().to_owned(), e.disk(target)))
     }
 
+    /// The folder the engine `id` says the game's files are in (`InstallEngine::folder`).
+    pub fn engine_folder(&self, id: &str, target: &Target) -> Option<std::path::PathBuf> {
+        self.inner
+            .engines
+            .iter()
+            .find(|e| e.id() == id)
+            .and_then(|e| e.folder(target))
+    }
+
     /// The engine `id`'s disk for this game, if it can do `verb` for it.
     pub fn engine_disk(&self, id: &str, target: &Target, verb: Verb) -> Option<String> {
         self.inner
@@ -195,10 +204,15 @@ impl Scheduler {
         self.change(id, Queue::cancel)
     }
 
-    /// A launch of `game` starts ([`Queue::launch_starts`]): refused with the job in the
-    /// way while the game has an update, a repair or an uninstall on its way, else every
-    /// job is held at once (not half a second later, when a watch would look).
-    pub fn launch_starts(&self, game: &str) -> Result<(), JobId> {
+    /// Whether a launch of `game` may start ([`Queue::launch_check`]).
+    pub fn launch_check(&self, game: &str) -> Result<(), LaunchRefused> {
+        self.inner.lock().launch_check(game)
+    }
+
+    /// A launch of `game` starts ([`Queue::launch_starts`]): refused while the game has an
+    /// update, a repair or an uninstall on its way or left unfinished, else every job is
+    /// held at once (not half a second later, when a watch would look).
+    pub fn launch_starts(&self, game: &str) -> Result<(), LaunchRefused> {
         let mut queue = self.inner.lock();
         let changed = queue.launch_starts(game)?;
         if !changed.is_empty() {
@@ -243,9 +257,10 @@ impl Scheduler {
         self.inner.lock().owners().to_vec()
     }
 
-    /// Whether any job runs now: the daemon then stays.
+    /// Whether a job goes on without the user (queued, running or held): the daemon then
+    /// stays, so a job held for a game is not left in the file when the game ends.
     pub fn busy(&self) -> bool {
-        self.inner.lock().running() > 0
+        self.inner.lock().goes_on()
     }
 
     /// Starts every job whose turn it is.

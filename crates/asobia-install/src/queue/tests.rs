@@ -324,10 +324,11 @@ fn q8_an_uninstall_whose_files_go_is_neither_paused_nor_cancelled_nor_held() {
     assert_eq!(q.cancel(&id("u")), Err(NotStoppable::FilesGoing));
     assert!(q.set_playing(true).is_empty(), "not held for a game");
     assert_eq!(q.stop_of(&id("u")), None);
-    // The daemon stops: it goes on deleting at the next start, with no new copy of a
+    // The daemon stops: the deletion is not asked to stop (the daemon waits for it); a
+    // daemon that could not wait goes on deleting at the next start, with no new copy of a
     // half-deleted folder.
     q.shutdown();
-    q.finished(&id("u"), End::Stopped);
+    assert_eq!(q.stop_of(&id("u")), None);
     let saved: Saved = serde_json::from_str(&serde_json::to_string(&q.saved()).unwrap()).unwrap();
     let mut again = Queue::restore(saved, 1);
     assert_eq!(again.pause(&id("u")), Err(NotStoppable::FilesGoing));
@@ -359,12 +360,24 @@ fn a_launch_is_refused_while_its_game_has_files_on_their_way_and_holds_the_rest(
         let job = format!("{verb:?}");
         q.add(request(&job, "g", verb, "D")).unwrap();
         // Queued, running or paused: its files are not to be trusted.
-        assert_eq!(q.launch_starts("g"), Err(id(&job)), "{verb:?} queued");
+        assert_eq!(
+            q.launch_starts("g"),
+            Err(LaunchRefused::Busy(id(&job))),
+            "{verb:?} queued"
+        );
         q.take_starts();
-        assert_eq!(q.launch_starts("g"), Err(id(&job)), "{verb:?} running");
+        assert_eq!(
+            q.launch_starts("g"),
+            Err(LaunchRefused::Busy(id(&job))),
+            "{verb:?} running"
+        );
         q.pause(&id(&job)).unwrap();
         q.finished(&id(&job), End::Stopped);
-        assert_eq!(q.launch_starts("g"), Err(id(&job)), "{verb:?} paused");
+        assert_eq!(
+            q.launch_starts("g"),
+            Err(LaunchRefused::Busy(id(&job))),
+            "{verb:?} paused"
+        );
         q.cancel(&id(&job)).unwrap();
     }
     assert!(!q.playing(), "a refused launch holds nothing");
@@ -505,6 +518,16 @@ fn check(q: &Queue) -> Result<(), TestCaseError> {
         if !q.playing() {
             prop_assert!(job.phase != Phase::Held, "Q3: held with no game running");
         }
+        prop_assert!(
+            !(job.files_going && matches!(job.phase, Phase::Held | Phase::Paused)),
+            "Q8: files that go wait for something"
+        );
+        if job.files_going {
+            prop_assert!(
+                q.is_unfinished(&job.game),
+                "Q9: files go and the game is not unfinished"
+            );
+        }
     }
     for owner in q.owners() {
         prop_assert!(
@@ -540,7 +563,10 @@ proptest! {
                 Op::Playing(p) => { q.set_playing(p); }
                 Op::Start => {
                     let started = q.take_starts();
-                    prop_assert!(started.is_empty() || !q.playing(), "Q3: started while playing");
+                    prop_assert!(
+                        !q.playing() || started.iter().all(|j| q.get(j).is_some_and(|j| j.files_going)),
+                        "Q3: started while playing"
+                    );
                     // The engines of half of them start (the saves were copied).
                     for job in started.iter().step_by(2) {
                         q.begin_work(job);
@@ -566,4 +592,134 @@ proptest! {
             prop_assert!(again.jobs().iter().all(|j| j.phase != Phase::Running), "Q6: nothing runs after a restart");
         }
     }
+}
+
+// ----- after the red team of the Epic library (12.12.2026) ------------------------------
+
+/// An update cancelled half way left half of it on the disk: the game is not launched as
+/// if whole until an update or a check of its files finishes. Before, the launch went
+/// through the moment the job ended.
+#[test]
+fn rt_a_game_whose_update_was_cancelled_half_way_is_not_launched_as_if_whole() {
+    let mut queue = Queue::new(1);
+    queue
+        .add(request("i", "g", Verb::Install, "D"))
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    queue.take_starts();
+    queue.finished(&JobId("i".into()), End::Finished);
+    queue
+        .add(request("u", "g", Verb::Update, "D"))
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    queue.take_starts();
+    assert!(queue.begin_work(&JobId("u".into())));
+    queue.progress(&JobId("u".into()), 50, Some(100));
+    assert!(queue.launch_starts("g").is_err(), "refused while it runs");
+    queue
+        .cancel(&JobId("u".into()))
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    queue.finished(&JobId("u".into()), End::Stopped);
+    assert!(
+        queue.launch_starts("g").is_err(),
+        "half an update is on the disk and the launch goes through"
+    );
+}
+
+/// After a restart an uninstall whose files began to go goes on deleting, also while a
+/// game runs (Q8). Before, it was held for the game, and could be neither paused nor
+/// cancelled meanwhile.
+#[test]
+fn rt_an_uninstall_whose_files_go_is_not_held_after_a_restart() {
+    let saved: Saved = serde_json::from_str(
+        r#"{"version":1,"jobs":[{"id":"j","game":"g","target":{"provider":"epic","external_id":"X"},
+        "verb":"uninstall","engine":"e","disk":"D","phase":"running","order":0,"files_going":true}],
+        "owners":[{"game":"g","target":{"provider":"epic","external_id":"X"},"engine":"e"}]}"#,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let mut queue = Queue::restore(saved, 1);
+    queue.set_playing(true);
+    let phase = queue.get(&JobId("j".into())).map(|j| j.phase);
+    assert_ne!(
+        phase,
+        Some(Phase::Held),
+        "held for a game with half its files gone"
+    );
+    assert_eq!(queue.take_starts().len(), 1, "it goes on deleting");
+}
+
+/// The daemon stops while an uninstall's files go: it is not asked to stop (Q8), the
+/// others are.
+#[test]
+fn a_shutdown_does_not_stop_files_that_go() {
+    let mut q = Queue::new(1);
+    installed(&mut q, "g");
+    q.add(request("u", "g", Verb::Uninstall, "D")).unwrap();
+    q.add(request("i", "h", Verb::Install, "E")).unwrap();
+    q.take_starts();
+    assert!(q.begin_work(&id("u")));
+    q.shutdown();
+    assert_eq!(q.stop_of(&id("u")), None, "it deletes on");
+    assert_eq!(q.stop_of(&id("i")), Some(Stop::Shutdown));
+}
+
+/// A job that goes on without the user keeps the daemon: queued, running or held; a paused
+/// one does not.
+#[test]
+fn a_job_that_waits_for_its_turn_or_a_game_goes_on() {
+    let mut q = Queue::new(1);
+    assert!(!q.goes_on());
+    q.add(request("a", "g", Verb::Install, "D")).unwrap();
+    assert!(q.goes_on(), "queued");
+    q.set_playing(true);
+    assert_eq!(phase(&q, "a"), Phase::Held);
+    assert!(q.goes_on(), "held for a game");
+    q.pause(&id("a")).unwrap();
+    assert!(!q.goes_on(), "paused waits for the user");
+}
+
+/// An uninstall that left files the engine forgot: the owner goes, the job says what
+/// stayed, and the game is no longer unfinished (it is not installed any more).
+#[test]
+fn files_left_by_an_uninstall_forget_the_owner() {
+    let mut q = Queue::new(1);
+    installed(&mut q, "g");
+    q.add(request("u", "g", Verb::Uninstall, "D")).unwrap();
+    q.take_starts();
+    assert!(q.begin_work(&id("u")));
+    assert!(q.is_unfinished("g"));
+    q.finished(
+        &id("u"),
+        End::Failed(Failure::gone(crate::kinds::FILES_LEFT, Some("X".into()))),
+    );
+    assert_eq!(phase(&q, "u"), Phase::Failed);
+    assert_eq!(q.owner_of("g"), None);
+    assert!(!q.is_unfinished("g"));
+    // A plain failure keeps the owner, and the game unfinished.
+    installed(&mut q, "h");
+    q.add(request("r", "h", Verb::Repair, "D")).unwrap();
+    q.take_starts();
+    assert!(q.begin_work(&id("r")));
+    q.finished(&id("r"), End::Failed(Failure::new("install.failed", true)));
+    assert!(q.owner_of("h").is_some());
+    assert_eq!(q.launch_starts("h"), Err(LaunchRefused::Unfinished));
+    // A check of its files that finishes makes it whole again; the mark outlives a restart.
+    let mut again = Queue::restore(q.saved(), 1);
+    assert!(again.is_unfinished("h"));
+    again.add(request("r2", "h", Verb::Repair, "D")).unwrap();
+    again.take_starts();
+    assert!(again.begin_work(&id("r2")));
+    again.finished(&id("r2"), End::Finished);
+    assert!(again.launch_starts("h").is_ok());
+}
+
+/// Jobs of an engine that is not there this run fail at once instead of waiting for ever.
+#[test]
+fn jobs_of_an_engine_that_is_not_there_fail() {
+    let mut q = Queue::new(1);
+    q.add(request("a", "g", Verb::Install, "D")).unwrap();
+    let mut b = request("b", "h", Verb::Install, "D");
+    b.engine = "other".into();
+    q.add(b).unwrap();
+    assert_eq!(q.fail_orphans(&["other".to_owned()]), vec![id("a")]);
+    assert_eq!(phase(&q, "a"), Phase::Failed);
+    assert_eq!(phase(&q, "b"), Phase::Queued);
 }

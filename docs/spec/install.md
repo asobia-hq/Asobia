@@ -22,12 +22,15 @@ the fake engine; no OS, no protocol, no store), `crates/asobia-daemon/src/instal
 
 ```text
 game.install {game} -> a Steam copy? Steam's own dialog, {}
+                    -> a game an engine of Asobia installed and still has: library.not_installable
                     -> a copy that is not installed, of a store an engine serves: a job, {job}
 game.update / game.repair / game.uninstall -> only the engine that installed the game
 scheduler: one job per disk at a time; nothing while a game runs
-job thread: the game's launch lock (update, repair, uninstall), first the copy of the saves
-            before an uninstall -> the engine, the lock held until it returned
-game.launch of a game with an update, a repair or an uninstall on its way: install.game_busy
+job thread: the game's launch lock (update, repair, uninstall) and no program running from
+            its folder, first the copy of the saves before an uninstall -> the engine, the
+            lock held until it returned
+game.launch of a game with an update, a repair or an uninstall on its way: install.game_busy;
+            of one such a job left unfinished: install.files_unfinished
 news: install.changed (the whole job), library.changed when a job ended done
 installs.json in the data folder: the active jobs and who installed which game
 ```
@@ -69,13 +72,19 @@ engine (`scheduler/tests.rs`), the daemon's over the protocol
   launcher never matters more than the game). A job the user paused stays
   paused. A launch holds them at once (the launch asks the queue before it
   takes its slot), not when the watch looks next. The one job not asked to
-  stop is an uninstall whose files already go (Q8).
+  stop is an uninstall whose files already go (Q8). A job that goes on by
+  itself (queued, running or held) keeps the daemon running with no window,
+  so a job held for a game is never left in the file when the game ends. The
+  launch holds jobs only while the watch runs (the watch lets them go on): a
+  daemon whose watch could not start never holds them.
 - **Q4** An update, a repair or an uninstall goes only to the engine that
   installed the game (its **owner**). A game its store's own launcher
   installed, or that another engine installed, is `install.not_ours`: Asobia
   does not touch it. An install of a game another engine owns is refused too.
 - **Q5** A finished install records its engine as the owner; a finished
-  uninstall forgets it. A failed or cancelled job changes no owner.
+  uninstall forgets it. A failed or cancelled job changes no owner, but an
+  uninstall whose engine let the game go all the same (`install.files_left`:
+  the engine forgot it, files stayed) forgets it too (`Failure::gone`).
 - **Q6** After a restart a job that ran or waited goes on from the bytes it had
   (`Work::resume_from`), a paused one stays paused, a finished one is gone.
 - **Q7** Jobs of one disk start in the order they came.
@@ -84,7 +93,15 @@ engine (`scheduler/tests.rs`), the daemon's over the protocol
   paused nor cancelled (`install.files_going`) nor held for a game: "it stays on
   the disk" would be false, and half a game must not wait for anything. After a
   restart it goes on deleting, without a new copy of the saves (a copy of a
-  half-deleted folder would pass for the newest one).
+  half-deleted folder would pass for the newest one), also while a game runs,
+  and first on its disk. A daemon that stops does not ask it to stop: it waits
+  for it as long as it may.
+- **Q9** A game whose files an update, a repair or an uninstall began to
+  change (its engine started) is **unfinished** until an update, a repair, an
+  install or an uninstall of it finishes (or its engine let it go, below): a
+  cancelled update leaves half of it on the disk. Its launch is
+  `install.files_unfinished`; the window's end of such a job says to check the
+  files first. Kept in the file (`unfinished`).
 
 Beside the queue, two rules keep a game off files that change:
 
@@ -100,6 +117,10 @@ Beside the queue, two rules keep a game off files that change:
 An engine that returns "stopped" when nobody asked it to stop ends its job
 `install.failed` (retryable): queued again it would start again at once, and
 again.
+
+Jobs of the last run whose engine is not there this run (turned off, or no
+engine at all) fail at the start (`install.failed`): they would wait "in the
+queue" for ever and keep the daemon from stopping.
 
 ## Owners (`installed_by`)
 
@@ -130,7 +151,9 @@ account. Copies are still `account: None`.
 ## Engines
 
 An engine (`asobia_install::InstallEngine`) has a stable id (the owner's
-name), the providers it serves, a disk per game, and `run(work, control)`,
+name), the providers it serves, a disk per game, the folder of a game it
+installed (`folder`: legendary's `install_path`; see "The folder of a game an
+engine installed"), and `run(work, control)`,
 which does the work on the scheduler's thread until it finished, was asked to
 stop or failed. It reports bytes through `Control::progress` and asks
 `Control::stop` between steps, at least about once a second. What it
@@ -139,8 +162,13 @@ downloaded stays when it stops: cancelling keeps the files for the next try.
 A failure is a machine key and whether a retry may help: `install.no_space`,
 `install.cannot_write`, `install.unreachable` (retryable), `install.failed`
 (retryable), (1.16) `install.signed_out`, `install.not_owned`,
-`install.network_off` (retryable), each with an error code of its own
-(`ipc.md`, 16xx). A key the protocol does not know becomes `install.failed`.
+`install.network_off` (retryable), `install.files_left` (the engine forgot the
+game: `gone`, with the folder files stayed in, which the window names),
+`install.not_installed` (an update or a repair of a game the engine no longer
+has), each with an error code of its own (`ipc.md`, 16xx). A key the protocol
+does not know becomes `install.failed`. An uninstall of a game the engine no
+longer has (every list of it read: a run whose end the daemon never heard,
+before a restart) finished: nothing is left to delete.
 
 An engine may also name the stores it would serve once an account of theirs
 is signed in (`InstallEngine::stores_after_sign_in`): their games that are not
@@ -158,6 +186,25 @@ download over them.
 bytes in steps with a tick between them, can be held before a step, told to
 fail at one, or told what to do when a run finished. The daemon's tests and
 the window's fake daemon (`client/src/fake_install.rs`) use it.
+
+## The folder of a game an engine installed
+
+The store's own files do not know a game an engine of Asobia installed (Epic's
+launcher does not list what legendary installed), so the engine says where it
+is (`InstallEngine::folder`; legendary: `install_path` in the owner account's
+`installed.json`). The daemon takes it when it is a local absolute folder that
+is not a root (`trust.rs`), and then:
+
+- it is the game's `<base>` for every copy of its saves (before an uninstall,
+  on request, a restore);
+- it is the folder no program may run from when an uninstall is asked for, when
+  the uninstall's job starts, and when an update's or a repair's job starts
+  (`saves.game_running`);
+- its drive is the job's disk (Q2).
+
+An engine that does not say (or names a folder that fails the checks): the
+store's own folder if it has one, else nothing that needs the folder goes on
+(`saves.game_busy`): never "no saves" or "nothing runs" by default.
 
 ## Uninstalling
 
@@ -191,6 +238,13 @@ without a copy ("Delete without a copy", `skip`).
 - **Download** of a game a store's engine serves queues a job; the snackbar
   says "“X” is in the downloads". Pressed again while the job is on its way,
   it opens the downloads list instead.
+- **A game Asobia cannot start yet** (legendary installed it; the launch
+  through legendary is not built): the listing says `installed` with
+  `install_block: start_later`. Play is off on the page with the line "I
+  downloaded this game, but I can't start it myself yet. That's coming soon.",
+  Play pressed anywhere says so, and the end of its download says "“X” is
+  downloaded. I can't start it myself yet: that's coming soon." (the job's
+  `start_later`), never "Have fun".
 - **The card** says what happens under its title ("Downloading · 34%", "In the
   queue", "Paused", "Paused while you play", "Copying the saves first") and
   shows a thin bar on its cover.
@@ -209,8 +263,10 @@ without a copy ("Delete without a copy", `skip`).
   empty (the focus, if it was there, goes back to the page), and while it shows
   the pages keep room for it at their bottom.
 - **The end** of a job is told once in the snackbar: downloaded, up to date,
-  files in order, off the disk, stopped (what's downloaded stays), or why it
-  did not work, in the window's words (`Format.installError`).
+  files in order, off the disk, stopped (what's downloaded stays; a stopped
+  update or check of files says to check the files before playing), files left
+  (naming the folder they stayed in), or why it did not work, in the window's
+  words (`Format.installError`).
 - **The card menu** of a game Asobia installed has "Check files" and "Delete
   from disk".
 
@@ -230,13 +286,29 @@ failed listing, a restart of the daemon mid-job.
   listings mark a game its engine still lists as installed
   (`Installs::mark`), and the store's copy stays as the store's own files say.
   With the fake engine the window's fake daemon marks the game itself.
-- Starting a game legendary installed (`launch.no_plan` until the launch
-  through legendary comes).
+- Starting a game legendary installed: `launch.not_launchable` until the
+  launch through legendary comes; the window says `start_later` meanwhile.
+  When it lands, Q9 (unfinished files) already keeps a half-updated game from
+  starting.
+- A failure while no window was open is told to nobody: the window tells only
+  jobs it saw on their way, and the daemon keeps ended jobs in memory only (a
+  restart forgets them). Showing them needs a word from the author (how, and
+  "told" kept per job).
+- A cancelled download's files stay for the next try; there is no "delete
+  what was downloaded" yet. The folder files stayed in after
+  `install.files_left` is named, not opened (no "open folder" for it yet).
+- Whether legendary's own leftovers after an uninstall are only the player's
+  files (saves the game wrote are not in its manifest, so they stay): if the
+  real legendary prints "please remove manually" on every such uninstall, the
+  window says "files stayed" every time. Kept as a failure on purpose (the
+  player hears where the files are); not verified with the real program.
 - The folder dialog before a download ("needs 45 GB, D has 120 GB free"),
-  forbidden folders, Windows components a game needs, `update_available`.
-  Epic games go to `Games` in the user's home folder (the daemon's
-  `--epic-games-dir` only); legendary checks the free space first
-  (`install.no_space`).
+  Windows components a game needs, `update_available`. Epic games go to
+  `Games` in the user's home folder (the daemon's `--epic-games-dir` only;
+  one inside or around the data folder or the vault is refused, and Epic
+  downloads are then off); legendary checks the free space first
+  (`install.no_space`). Other forbidden folders (a store's own library) are
+  for the dialog.
 - The network switch (D11) is the engine's (`install.network_off`, retryable,
   `legendary.md`); the queue itself does not wait for the switch with words
   of its own yet.

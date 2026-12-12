@@ -2331,5 +2331,41 @@
             <source>Try again</source>
             <translation>Réessayer</translation>
         </message>
+        <message id="game.install_start_later">
+            <source>I downloaded this game, but I can't start it myself yet. That's coming soon.</source>
+            <translation>J'ai téléchargé ce jeu, mais je ne sais pas encore le lancer moi-même. Ça arrive bientôt.</translation>
+        </message>
+        <message id="install.cancelled_update">
+            <source>I stopped updating “%1”. Its files are half done: check them before you play.</source>
+            <translation>J'ai arrêté la mise à jour de « %1 ». Ses fichiers sont à moitié faits : vérifie-les avant de jouer.</translation>
+        </message>
+        <message id="install.cancelled_repair">
+            <source>I stopped checking the files of “%1”. Check them again before you play.</source>
+            <translation>J'ai arrêté la vérification des fichiers de « %1 ». Vérifie-les encore avant de jouer.</translation>
+        </message>
+        <message id="install.error.files_left_in">
+            <source>Some of the files of “%1” stayed in “%2”. Delete them by hand.</source>
+            <translation>Certains fichiers de « %1 » sont restés dans « %2 ». Supprime-les à la main.</translation>
+        </message>
+        <message id="install.done.start_later">
+            <source>“%1” is downloaded. I can't start it myself yet: that's coming soon.</source>
+            <translation>« %1 » est téléchargé. Je ne sais pas encore le lancer moi-même : ça arrive bientôt.</translation>
+        </message>
+        <message id="install.error.not_installed">
+            <source>I can't find “%1” among the games I downloaded any more, so there's nothing to update. Download it again.</source>
+            <translation>Je ne trouve plus « %1 » parmi les jeux que j'ai téléchargés, il n'y a donc rien à mettre à jour. Télécharge-le de nouveau.</translation>
+        </message>
+        <message id="install.error.files_unfinished">
+            <source>An update or a check of this game's files stopped half way. Check its files first, then play.</source>
+            <translation>Une mise à jour ou une vérification des fichiers de ce jeu s'est arrêtée en cours de route. Vérifie d'abord ses fichiers, puis joue.</translation>
+        </message>
+        <message id="epic.error.already_signed_in">
+            <source>This account is signed in already. To sign in again, sign it out first.</source>
+            <translation>Ce compte est déjà connecté. Pour te reconnecter, déconnecte-le d'abord.</translation>
+        </message>
+        <message id="shell.start_later">
+            <source>I can't start “%1” myself yet. That's coming soon.</source>
+            <translation>Je ne sais pas encore lancer « %1 » moi-même. Ça arrive bientôt.</translation>
+        </message>
     </context>
 </TS>

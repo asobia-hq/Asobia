@@ -350,13 +350,30 @@ fn a_signed_in_account_gives_epic_games_their_download_through_legendary() {
     let ended = job_end(&events);
     assert_eq!((ended.job, ended.state), (job, InstallPhase::Done));
     assert_eq!(ended.done_bytes, 64 * 1024 * 1024);
+    // Asobia cannot start it yet: the window is told so, not "have fun".
+    assert!(ended.start_later);
     let game = listed(&client, &s.game);
     assert_eq!(game.installed_by.as_deref(), Some("legendary"));
     // legendary's own list says so, not Epic's launcher's: installed all the same, so
-    // the window offers "Check files" and "Delete from disk", not a second Download.
+    // the window offers "Check files" and "Delete from disk", not a second Download, and
+    // keeps Play off with the reason.
     assert!(game.installed);
-    assert_eq!(game.install_block, None);
+    assert_eq!(game.install_block, Some(InstallBlock::StartLater));
     assert_eq!(accounts(&client).accounts[0].installed, 1);
+    assert_eq!(
+        error_kind(client.call::<GameInstall>(&GameRef {
+            game: GameId(s.game.clone()),
+        })),
+        "library.not_installable"
+    );
+    // A row that is signed in is not signed in "again".
+    assert_eq!(
+        error_kind(client.call::<EpicSignIn>(&EpicSignInParams {
+            account: Some(account.account.clone()),
+            ..EpicSignInParams::default()
+        })),
+        "epic.already_signed_in"
+    );
 
     // Signing out keeps the account while legendary installed a game through it.
     let key = account.account.clone();

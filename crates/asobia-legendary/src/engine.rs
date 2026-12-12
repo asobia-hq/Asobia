@@ -7,12 +7,15 @@
 //!                             ("not in its list", a sign-in that no longer works, an account
 //!                             held by a sign-in or a sign-out -> the next; none: signed_out
 //!                             if a sign-in went, else not_owned)
-//! run(update/repair/uninstall) -> the owner account only
+//! run(update/repair/uninstall) -> the owner account only; no account lists the game (every
+//!                             list read): an uninstall reached its goal (finished), an update
+//!                             or a repair has nothing to work on (install.not_installed)
+//! folder, disk                -> the game's `install_path` in its owner's installed.json
 //! progress                 -> Download size x Progress share (else bytes downloaded); going
 //!                             on from an earlier run ("Skipping ... resume data"), plus the
 //!                             bytes that run did (legendary counts only what is left)
-//! uninstall                -> files it could not delete: install.files_left (legendary
-//!                             forgot the game all the same)
+//! uninstall                -> files it could not delete: install.files_left, the engine no
+//!                             longer has the game (legendary forgot it), the folder named
 //! after a run              -> an account that changed (signed out by legendary, a game in or
 //!                             out of its list): Legendary::changed
 //! stop (pause, a game, cancel) -> the process tree ends; what it downloaded stays and the
@@ -101,6 +104,13 @@ impl LegendaryEngine {
         if online_needed {
             control.progress(resume_from, None);
         }
+        // Read before an uninstall forgets it: the folder files may stay in.
+        let folder = match command {
+            Command::Uninstall { .. } => self
+                .game_folder(app)
+                .map(|f| f.as_path().display().to_string()),
+            _ => None,
+        };
         let before = self.account_now(key);
         let result = self.core.run(
             Some(key),
@@ -160,10 +170,11 @@ impl LegendaryEngine {
             Err(RunFailed::Unavailable) => Once::Unavailable,
             Err(RunFailed::Tool(_)) => Once::Failed(Failure::new(kinds::FAILED, false)),
             Err(RunFailed::Run(_)) => Once::Failed(Failure::new(kinds::FAILED, true)),
-            // legendary forgets a game whose files it could not all delete, and ends well.
+            // legendary forgets a game whose files it could not all delete, and ends well:
+            // the engine no longer has it, and the window names the folder that stayed.
             Ok(ran) if uninstall && ran.code == 0 && files_left => {
                 self.core.keep_prerequisites(app, &[]);
-                Once::Failed(Failure::new(kinds::FILES_LEFT, false))
+                Once::Failed(Failure::gone(kinds::FILES_LEFT, folder))
             }
             // An uninstall that said what went wrong did not go well, whatever it printed
             // after (legendary 0.21.1 ends `not installed` with 0).
@@ -184,6 +195,14 @@ impl LegendaryEngine {
                 Said::Aborted | Said::Other => Once::Failed(Failure::new(kinds::FAILED, true)),
             },
         }
+    }
+
+    /// The folder legendary keeps for a game it installed, when it is a plain absolute one.
+    fn game_folder(&self, app: &AppName) -> Option<BasePath> {
+        let accounts = self.core.accounts();
+        let key = accounts.owner_of(app)?;
+        let path = accounts.install_path(&key, app)?;
+        BasePath::new(std::path::Path::new(&path))
     }
 
     /// What the window shows of an account: signed in, and the games installed for it.
@@ -241,10 +260,24 @@ impl InstallEngine for LegendaryEngine {
         }
     }
 
-    fn disk(&self, _target: &Target) -> String {
-        self.base
+    /// The disk of the game's own folder when legendary installed it, else of the folder
+    /// new games go to.
+    fn disk(&self, target: &Target) -> String {
+        let installed = AppName::new(&target.external_id)
+            .filter(|_| target.provider == PROVIDER)
+            .and_then(|app| self.game_folder(&app));
+        installed
             .as_ref()
+            .or(self.base.as_ref())
             .map_or_else(|| "?".to_owned(), BasePath::disk)
+    }
+
+    fn folder(&self, target: &Target) -> Option<std::path::PathBuf> {
+        if target.provider != PROVIDER {
+            return None;
+        }
+        let app = AppName::new(&target.external_id)?;
+        self.game_folder(&app).map(|f| f.as_path().to_path_buf())
     }
 
     fn run(&self, work: &Work, control: &dyn Control) -> Result<RunEnd, Failure> {
@@ -256,7 +289,19 @@ impl InstallEngine for LegendaryEngine {
         };
         let accounts = self.accounts_for(&app, work.verb);
         if accounts.is_empty() {
-            return Err(Failure::new(kinds::SIGNED_OUT, false));
+            return Err(match work.verb {
+                Verb::Install => Failure::new(kinds::SIGNED_OUT, false),
+                // Every account's list was read and none names the game (a run whose end
+                // the queue never heard, before a restart): nothing is left to delete.
+                Verb::Uninstall if self.core.accounts().all_lists_readable() => {
+                    return Ok(RunEnd::Finished);
+                }
+                Verb::Update | Verb::Repair if self.core.accounts().all_lists_readable() => {
+                    Failure::new(kinds::NOT_INSTALLED, false)
+                }
+                // A list that cannot be read is not "not there": try again later.
+                _ => Failure::new(kinds::FAILED, true),
+            });
         }
         // An account that does not own the game, whose sign-in no longer works or that a
         // sign-in or sign-out holds gives way to the next; any other failure (the disk, the

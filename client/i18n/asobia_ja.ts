@@ -2310,5 +2310,41 @@
             <source>Try again</source>
             <translation>もう一度試す</translation>
         </message>
+        <message id="game.install_start_later">
+            <source>I downloaded this game, but I can't start it myself yet. That's coming soon.</source>
+            <translation>このゲームはダウンロードしましたが、まだ私から起動できません。もうすぐできるようになります。</translation>
+        </message>
+        <message id="install.cancelled_update">
+            <source>I stopped updating “%1”. Its files are half done: check them before you play.</source>
+            <translation>「%1」の更新を止めました。ファイルは途中までです。遊ぶ前にファイルをチェックしてください。</translation>
+        </message>
+        <message id="install.cancelled_repair">
+            <source>I stopped checking the files of “%1”. Check them again before you play.</source>
+            <translation>「%1」のファイルのチェックを止めました。遊ぶ前にもう一度チェックしてください。</translation>
+        </message>
+        <message id="install.error.files_left_in">
+            <source>Some of the files of “%1” stayed in “%2”. Delete them by hand.</source>
+            <translation>「%1」のファイルの一部が「%2」に残りました。手動で削除してください。</translation>
+        </message>
+        <message id="install.done.start_later">
+            <source>“%1” is downloaded. I can't start it myself yet: that's coming soon.</source>
+            <translation>「%1」のダウンロードが終わりました。まだ私から起動できません。もうすぐできるようになります。</translation>
+        </message>
+        <message id="install.error.not_installed">
+            <source>I can't find “%1” among the games I downloaded any more, so there's nothing to update. Download it again.</source>
+            <translation>ダウンロードしたゲームの中に「%1」が見つからなくなったので、更新するものがありません。もう一度ダウンロードしてください。</translation>
+        </message>
+        <message id="install.error.files_unfinished">
+            <source>An update or a check of this game's files stopped half way. Check its files first, then play.</source>
+            <translation>このゲームのファイルの更新かチェックが途中で止まりました。先にファイルをチェックしてから遊んでください。</translation>
+        </message>
+        <message id="epic.error.already_signed_in">
+            <source>This account is signed in already. To sign in again, sign it out first.</source>
+            <translation>このアカウントはもうサインインしています。サインインし直すには、先にサインアウトしてください。</translation>
+        </message>
+        <message id="shell.start_later">
+            <source>I can't start “%1” myself yet. That's coming soon.</source>
+            <translation>「%1」はまだ私から起動できません。もうすぐできるようになります。</translation>
+        </message>
     </context>
 </TS>

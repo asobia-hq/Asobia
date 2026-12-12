@@ -58,6 +58,11 @@ pub struct JobRow {
     pub error: String,
     /// An uninstall whose files already go: no pause, no cancel.
     pub files_going: bool,
+    /// (1.16) A finished install of a game Asobia cannot start yet: no "have fun".
+    pub start_later: bool,
+    /// The folder files stayed in (`install.files_left`), as the daemon names it; empty
+    /// otherwise. Shown, never opened or parsed.
+    pub folder: String,
 }
 
 impl JobRow {
@@ -74,6 +79,14 @@ impl JobRow {
         if !plain(&job.job.0) || !plain(&job.game.0) {
             return None;
         }
+        let folder = job
+            .error
+            .as_ref()
+            .and_then(|e| e.params.get("folder"))
+            .and_then(|f| f.as_str())
+            .filter(|f| f.len() <= 1024 && !f.chars().any(char::is_control))
+            .unwrap_or_default()
+            .to_owned();
         Some(Self {
             job: job.job.0.clone(),
             game: job.game.0.clone(),
@@ -122,6 +135,8 @@ impl JobRow {
                         | InstallPhase::Cancelled
                         | InstallPhase::Unknown
                 ),
+            start_later: job.start_later && job.state == InstallPhase::Done,
+            folder,
         })
     }
 }
@@ -140,11 +155,27 @@ pub struct Jobs {
     early: Vec<(u64, JobRow)>,
     /// The number of the newest listing asked for.
     asked: u64,
+    /// The connection the rows and the `seq` belong to (`daemon_link::connection_key`).
+    connection: Option<usize>,
 }
 
 impl Jobs {
     pub fn rows(&self) -> &[JobRow] {
         &self.rows
+    }
+
+    /// A new listing is asked for on `connection`: news wait for it. A new connection (a
+    /// restarted daemon counts its `seq` from the start) drops the rows and the `seq` of
+    /// the old one first, so its news are never taken for old ones. Its number, for
+    /// [`Jobs::listed`].
+    pub fn ask_on(&mut self, connection: usize) -> u64 {
+        if self.connection != Some(connection) {
+            self.rows.clear();
+            self.early.clear();
+            self.seq = 0;
+            self.connection = Some(connection);
+        }
+        self.ask()
     }
 
     /// A new listing is asked for: news wait for it. Its number, for [`Jobs::listed`].
@@ -292,6 +323,7 @@ pub fn to_json(rows: &[JobRow]) -> String {
                 "job": r.job, "game": r.game, "verb": r.verb, "state": r.state,
                 "stage": r.stage, "done": r.done, "total": r.total, "rate": r.rate,
                 "eta": r.eta, "error": r.error, "going": r.files_going,
+                "startLater": r.start_later, "folder": r.folder,
             })
         })
         .collect();
@@ -317,6 +349,7 @@ mod tests {
             eta_s: Some(18),
             error: None,
             files_going: false,
+            start_later: false,
         }
     }
 
@@ -358,6 +391,54 @@ mod tests {
             !jobs.news(8, row("a", InstallPhase::Running)),
             "older than the listing"
         );
+    }
+
+    /// A restarted daemon counts its `seq` from the start: after a reconnect whose listing
+    /// fails for good, its news still apply (the old connection's rows and `seq` went).
+    /// Before, the old `seq` stayed and every `install.changed` was dropped.
+    #[test]
+    fn a_new_connection_starts_its_news_from_nothing() {
+        let mut jobs = Jobs::default();
+        let first = jobs.ask_on(1);
+        assert!(jobs.listed(first, vec![row("a", InstallPhase::Running)], 500));
+        // The same connection asks again: its seq stays.
+        let again = jobs.ask_on(1);
+        assert!(jobs.list_failed(again));
+        assert!(!jobs.news(400, row("a", InstallPhase::Done)), "older");
+        // Another connection, its listing never comes: its news apply from the start.
+        let other = jobs.ask_on(2);
+        assert!(jobs.rows().is_empty(), "the old daemon's rows went");
+        assert!(jobs.list_failed(other));
+        assert!(jobs.news(3, row("b", InstallPhase::Running)));
+        assert_eq!(jobs.rows()[0].job, "b");
+    }
+
+    /// The end of an install Asobia cannot start yet, and the folder files stayed in, reach
+    /// the window; only plain text, and the folder only with the error.
+    #[test]
+    fn start_later_and_a_folder_left_are_carried() {
+        let mut done = job("i", InstallPhase::Done);
+        done.start_later = true;
+        assert!(JobRow::of(&done).unwrap().start_later);
+        done.state = InstallPhase::Running;
+        assert!(!JobRow::of(&done).unwrap().start_later, "only once done");
+        let mut left = job("u", InstallPhase::Failed);
+        left.error = Some(
+            asobia_rpc::RpcError::new(asobia_rpc::error::codes::INSTALL_FILES_LEFT)
+                .with("folder", "Games/X"),
+        );
+        assert_eq!(JobRow::of(&left).unwrap().folder, "Games/X");
+        left.error = Some(
+            asobia_rpc::RpcError::new(asobia_rpc::error::codes::INSTALL_FILES_LEFT)
+                .with("folder", "Games/X\n<b>"),
+        );
+        assert_eq!(
+            JobRow::of(&left).unwrap().folder,
+            "",
+            "no control characters"
+        );
+        let json = to_json(&[JobRow::of(&done).unwrap()]);
+        assert!(json.contains("\"startLater\":false"), "{json}");
     }
 
     #[test]

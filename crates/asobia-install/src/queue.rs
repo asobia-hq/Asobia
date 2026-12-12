@@ -16,9 +16,13 @@
 //! - **Q6** after a restart a job that ran or waited goes on from the bytes it had, a
 //!   paused one stays paused, and a finished one is gone;
 //! - **Q7** jobs of one disk start in the order they came;
-//! - **Q8** once an uninstall's files began to go it is neither paused nor cancelled,
-//!   and after a restart it goes on deleting without a new copy of the saves (a copy of a
-//!   half-deleted folder would pass for the newest one).
+//! - **Q8** once an uninstall's files began to go it is neither paused nor cancelled nor
+//!   held for a game (also after a restart, and it starts first on its disk), and after a
+//!   restart it goes on deleting without a new copy of the saves (a copy of a
+//!   half-deleted folder would pass for the newest one);
+//! - **Q9** a game whose files an update, a repair or an uninstall began to change and
+//!   that did not finish is **unfinished**: no launch until an update, a repair, an
+//!   install or an uninstall of it finishes (cancelling keeps half an update on the disk).
 
 use std::collections::{HashMap, HashSet};
 
@@ -100,10 +104,19 @@ pub struct Target {
 
 /// Why a job failed: a stable machine key (the window translates it) and whether the same
 /// job may work if simply tried again.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failure {
     pub kind: String,
     pub retryable: bool,
+    /// The engine no longer has the game all the same (an uninstall that could not delete
+    /// every file: the engine forgot it): the owner is forgotten as by a finished
+    /// uninstall, while the job still says what went wrong.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub gone: bool,
+    /// The game's folder, when the failure is about files left in it (the window names
+    /// it). Personal: never in a log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 impl Failure {
@@ -111,8 +124,40 @@ impl Failure {
         Self {
             kind: kind.to_owned(),
             retryable,
+            gone: false,
+            folder: None,
         }
     }
+
+    /// A failure after which the engine no longer has the game (see [`Failure::gone`]).
+    pub fn gone(kind: &str, folder: Option<String>) -> Self {
+        Self {
+            gone: true,
+            folder,
+            ..Self::new(kind, false)
+        }
+    }
+}
+
+// Not derived: the folder may hold the user's name.
+impl std::fmt::Debug for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Failure")
+            .field("kind", &self.kind)
+            .field("retryable", &self.retryable)
+            .field("gone", &self.gone)
+            .field("folder", &self.folder.is_some())
+            .finish()
+    }
+}
+
+/// Why [`Queue::launch_starts`] refused a launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchRefused {
+    /// An update, a repair or an uninstall of the game is on its way: this job.
+    Busy(JobId),
+    /// An update, a repair or an uninstall of the game began and did not finish (Q9).
+    Unfinished,
 }
 
 /// What a running job was asked to do.
@@ -259,7 +304,8 @@ pub enum End {
     Failed(Failure),
 }
 
-/// What the queue keeps between runs: the active jobs and the owners.
+/// What the queue keeps between runs: the active jobs, the owners and the games whose
+/// files a job left unfinished (Q9).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
     pub version: u32,
@@ -267,6 +313,8 @@ pub struct Saved {
     pub jobs: Vec<Job>,
     #[serde(default)]
     pub owners: Vec<Installation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unfinished: Vec<String>,
 }
 
 impl Saved {
@@ -279,6 +327,8 @@ impl Saved {
 pub struct Queue {
     jobs: Vec<Job>,
     owners: Vec<Installation>,
+    /// Games whose files a job began to change and did not finish (Q9).
+    unfinished: Vec<String>,
     per_disk: usize,
     playing: bool,
     /// The daemon stops: nothing starts any more.
@@ -297,6 +347,7 @@ impl Queue {
         Self {
             jobs: Vec::new(),
             owners: Vec::new(),
+            unfinished: Vec::new(),
             per_disk: per_disk.max(1),
             playing: false,
             closed: false,
@@ -320,6 +371,11 @@ impl Queue {
                     owner_at.insert(owner.game.clone(), queue.owners.len());
                     queue.owners.push(owner);
                 }
+            }
+        }
+        for game in saved.unfinished {
+            if !queue.unfinished.contains(&game) {
+                queue.unfinished.push(game);
             }
         }
         let mut seen_games = HashSet::new();
@@ -368,6 +424,7 @@ impl Queue {
                 .cloned()
                 .collect(),
             owners: self.owners.clone(),
+            unfinished: self.unfinished.clone(),
         }
     }
 
@@ -393,6 +450,36 @@ impl Queue {
 
     pub fn owners(&self) -> &[Installation] {
         &self.owners
+    }
+
+    /// Whether a job goes on without the user: one queued, running or held (a paused one
+    /// waits for the user). The daemon stays while one does, window or not.
+    pub fn goes_on(&self) -> bool {
+        self.jobs
+            .iter()
+            .any(|j| matches!(j.phase, Phase::Queued | Phase::Running | Phase::Held))
+    }
+
+    /// Whether a job began to change the game's files and did not finish (Q9).
+    pub fn is_unfinished(&self, game: &str) -> bool {
+        self.unfinished.iter().any(|g| g == game)
+    }
+
+    /// Ends every active job whose engine is not there this run (turned off, or none at
+    /// all): failed, so it neither waits in the queue for ever nor keeps the daemon from
+    /// stopping. Returns the jobs that changed.
+    pub fn fail_orphans(&mut self, engines: &[String]) -> Vec<JobId> {
+        let mut changed = Vec::new();
+        for job in &mut self.jobs {
+            if job.is_active() && !engines.contains(&job.engine) {
+                job.phase = Phase::Failed;
+                job.failure = Some(Failure::new(crate::kinds::FAILED, false));
+                job.stopping = None;
+                changed.push(job.id.clone());
+            }
+        }
+        self.trim();
+        changed
     }
 
     /// Jobs that run now (also those asked to stop that did not yet).
@@ -508,14 +595,24 @@ impl Queue {
         Ok(())
     }
 
-    /// A launch of `game` starts (Q3, and no game starts on files that change): refused
+    /// Whether a launch of `game` may start (no game starts on files that change): not
     /// while the game has an update, a repair or an uninstall on its way (any state, even
-    /// queued or paused: its files may be half done), else every job is held at once, as
-    /// [`Queue::set_playing`] does. Returns the job in the way, or the jobs that changed.
-    pub fn launch_starts(&mut self, game: &str) -> Result<Vec<JobId>, JobId> {
+    /// queued or paused: its files may be half done), nor while one left its files
+    /// unfinished (Q9).
+    pub fn launch_check(&self, game: &str) -> Result<(), LaunchRefused> {
         if let Some(job) = self.active_of(game).filter(|j| j.verb != Verb::Install) {
-            return Err(job.id.clone());
+            return Err(LaunchRefused::Busy(job.id.clone()));
         }
+        if self.is_unfinished(game) {
+            return Err(LaunchRefused::Unfinished);
+        }
+        Ok(())
+    }
+
+    /// A launch of `game` starts (Q3): refused as [`Queue::launch_check`] says, else every
+    /// job is held at once, as [`Queue::set_playing`] does. Returns the jobs that changed.
+    pub fn launch_starts(&mut self, game: &str) -> Result<Vec<JobId>, LaunchRefused> {
+        self.launch_check(game)?;
         Ok(self.set_playing(true))
     }
 
@@ -529,7 +626,8 @@ impl Queue {
         for job in &mut self.jobs {
             let before = (job.phase, job.stopping);
             match (playing, job.phase, job.stopping) {
-                (true, Phase::Queued, _) => job.phase = Phase::Held,
+                // Q8: files that go are not left half gone for a game, also after a restart.
+                (true, Phase::Queued, _) if !job.files_going => job.phase = Phase::Held,
                 // Q8: files that go are not left half gone for a game.
                 (true, Phase::Running, None) if !job.files_going => job.ask(Stop::Hold),
                 (false, Phase::Held, _) => job.phase = Phase::Queued,
@@ -544,29 +642,39 @@ impl Queue {
     }
 
     /// The daemon stops: nothing starts any more, and every running job is asked to stop,
-    /// to go on at the next start. One the user paused or cancelled keeps that word.
+    /// to go on at the next start. One the user paused or cancelled keeps that word. An
+    /// uninstall whose files go is not asked (Q8): the daemon waits for it as long as it
+    /// may, and a restart goes on deleting if it must.
     pub fn shutdown(&mut self) {
         self.closed = true;
         for job in &mut self.jobs {
-            if job.phase == Phase::Running && matches!(job.stopping, None | Some(Stop::Hold)) {
+            if job.phase == Phase::Running
+                && !job.files_going
+                && matches!(job.stopping, None | Some(Stop::Hold))
+            {
                 job.ask(Stop::Shutdown);
             }
         }
     }
 
-    /// The queued jobs that may start now (Q2, Q3, Q7), marked running, in order.
+    /// The queued jobs that may start now (Q2, Q3, Q7), marked running, in order. An
+    /// uninstall whose files go starts first on its disk, also while a game runs (Q8).
     pub fn take_starts(&mut self) -> Vec<JobId> {
-        if self.playing || self.closed {
+        if self.closed {
             return Vec::new();
         }
         let mut busy: HashMap<String, usize> = HashMap::new();
         for job in self.jobs.iter().filter(|j| j.phase == Phase::Running) {
             *busy.entry(job.disk.clone()).or_default() += 1;
         }
+        let playing = self.playing;
         let mut order: Vec<usize> = (0..self.jobs.len())
-            .filter(|&i| self.jobs[i].phase == Phase::Queued)
+            .filter(|&i| {
+                let job = &self.jobs[i];
+                job.phase == Phase::Queued && (!playing || job.files_going)
+            })
             .collect();
-        order.sort_by_key(|&i| self.jobs[i].order);
+        order.sort_by_key(|&i| (!self.jobs[i].files_going, self.jobs[i].order));
         let mut started = Vec::new();
         for i in order {
             let job = &mut self.jobs[i];
@@ -623,6 +731,13 @@ impl Queue {
         if job.verb == Verb::Uninstall {
             job.files_going = true;
         }
+        // Q9: from here the game's files may be half changed until a job of it finishes.
+        if job.verb != Verb::Install {
+            let game = job.game.clone();
+            if !self.unfinished.contains(&game) {
+                self.unfinished.push(game);
+            }
+        }
         true
     }
 
@@ -677,13 +792,22 @@ impl Queue {
                 };
             }
             End::Failed(failure) => {
-                if stopping == Some(Stop::Cancel) {
+                // The engine no longer has the game (files left by an uninstall): its
+                // owner goes as after a finished uninstall, and the job says what stayed.
+                if failure.gone && job.verb == Verb::Uninstall {
+                    owner_change = Some((job.game.clone(), None));
+                }
+                if stopping == Some(Stop::Cancel) && !failure.gone {
                     job.phase = Phase::Cancelled;
                 } else {
                     job.phase = Phase::Failed;
                     job.failure = Some(failure);
                 }
             }
+        }
+        if let Some((game, _)) = &owner_change {
+            // Q9: a job of the game finished (or its engine let it go): whole again.
+            self.unfinished.retain(|g| g != game);
         }
         match owner_change {
             Some((game, Some(owner))) => {

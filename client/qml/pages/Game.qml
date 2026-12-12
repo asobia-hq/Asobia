@@ -132,8 +132,11 @@ FocusScope {
     readonly property bool installed: game ? (shell ? shell.installedNow(game) : game.installed !== false) : true
     // Why a game that is not installed has no Download (protocol 1.14): "later" (an Epic game:
     // Asobia cannot download those yet), "folder_missing", "unfinished", "store_missing",
-    // "other"; "" when Download is offered. The button is then off and a line under it says why.
-    readonly property string installBlock: game && shell && !installed ? shell.installBlockOf(game.gameId) : ""
+    // "other"; "" when Download is offered. For an installed game only "start_later" (1.16:
+    // Asobia downloaded it, but cannot start it yet). The button is then off and a line under
+    // it says why.
+    readonly property string blockNow: game && shell ? shell.installBlockOf(game.gameId) : ""
+    readonly property string installBlock: !installed || blockNow === "start_later" ? blockNow : ""
     readonly property alias installNote: installNote
     // Asobia's own download of the game while it is on its way (protocol 1.15), else null: the
     // block of the job (what happens, how far, pause and cancel) stands where Play is.
@@ -1110,8 +1113,8 @@ FocusScope {
                                 icon: Format.playIcon(detail.playState, detail.installed)
                                 label: Format.playLabel(detail.playState, detail.installed)
                                 // Off (and out of the Tab order) when there is no Download to
-                                // offer: the line below says why.
-                                enabled: detail.installed || detail.installBlock === ""
+                                // offer, or a game that cannot start yet: the line below says why.
+                                enabled: detail.installBlock === ""
                                 Accessible.description: installNote.visible ? installNote.text : ""
                                 onClicked: detail.installed ? detail.shell.play(detail.game) : detail.shell.install(detail.game)
                             }

@@ -115,10 +115,12 @@ folder and has no command to switch; the author's decision, 11.12.2026):
   user.json                        legendary's tokens: Asobia only looks whether it is there,
                                    deletes it on sign-out and moves it whole to a row that
                                    is there already (below); it never opens it
-  installed.json                   what legendary installed for this account (Asobia reads its keys;
-                                   one that cannot be read is not "no games")
+  installed.json                   what legendary installed for this account (Asobia reads its keys
+                                   and each game's `install_path`; one that cannot be read is not
+                                   "no games")
 <data>/tools/legendary/0.21.1/legendary.exe
-<data>/tools/legendary/tmp/        legendary's TEMP; `_MEI*` of earlier runs go when the daemon starts
+<data>/tools/legendary/tmp/run-*/  one TEMP per run, deleted when the run ends (however it ends);
+                                   any left behind, and `_MEI*` of older Asobias, go at the start
 ```
 
 - The key is 16 hex digits Asobia makes up; Epic's id is never kept. The
@@ -126,12 +128,20 @@ folder and has no command to switch; the author's decision, 11.12.2026):
 - The same account signed in twice stays one (found by its name; the new
   folder goes). Signed in with Add as an account that is listed signed out
   (it kept its games): the new sign-in moves to that row, so it keeps its
-  games and stays one row.
-- **Sign-in again** (`epic.sign_in {account}`, a row that is signed out): as
-  another Epic account than the row's (the name `status` gives), it is
-  refused (`epic.other_account`) and that sign-in forgotten, since the row's
-  games would pass to it. Cancelled at any step before the account is kept,
-  nothing changes.
+  games and stays one row. A sign-in whose name cannot be read (`status`
+  fails or gives none) is not kept (`epic.sign_in_failed`): without it nobody
+  can tell which account it is.
+- **Sign-in again** (`epic.sign_in {account}`) is only for a row that is
+  signed out (`epic.already_signed_in` otherwise: over a sign-in that is
+  there, legendary's `auth` tests it and, finding it stale, lets any account
+  in). The row's account is the one with the row's name; under another name
+  (renamed, or a row kept without one) the one that owns every game the row
+  installed (`list --json` of the new sign-in; Epic's account id is never
+  kept, and no legendary answer but the token file gives it). Any other is
+  refused (`epic.other_account`), since the row's games would pass to it; a
+  listing that fails is `epic.sign_in_failed`. Refused, failed or cancelled at
+  any step before the account is kept, the sign-in legendary left in the
+  row's folder is deleted (the row was signed out before).
 - **A sign-in or a sign-out holds its account:** it starts only while no run
   of the account is on its way (`epic.account_busy`), and no run of it starts
   meanwhile (an install goes to the next account; an update, a repair or an
@@ -142,15 +152,24 @@ folder and has no command to switch; the author's decision, 11.12.2026):
   account through which legendary installed games stays listed, signed out
   (its games keep their owner and can be signed in again), and so does one
   whose `installed.json` cannot be read (legendary writes it in place: a crash
-  can cut it short); any other goes with its folder (the folder first: one
-  that cannot go keeps the row).
+  can cut it short), and every account while a download of an Epic game is on
+  its way (paused, held or queued: legendary's resume data may be in the
+  folder); any other goes with its folder (the folder first: one that cannot
+  go keeps the row).
 - **Install** goes through each signed-in account, oldest first, until one
   owns the game. "Not in its list", a sign-in that no longer works and an
   account held by a sign-in or a sign-out go to the next; the disk and the
   network end it (they would fail for every account). None owns it:
   `install.signed_out` when a sign-in went on the way (that account may own
   it), else `install.not_owned`. Update, repair and uninstall go through the
-  account whose folder lists the game (its owner).
+  account whose folder lists the game (its owner). No account lists it (every
+  list read): an uninstall is finished (a run whose end the daemon never
+  heard, before a restart), an update or a repair is `install.not_installed`;
+  a list that cannot be read is `install.failed` (retryable), never "gone".
+- **The game's folder** is its `install_path` in the owner's `installed.json`
+  (`InstallEngine::folder`, checked by the daemon: `install.md`, "The folder
+  of a game an engine installed"): its saves' `<base>`, the folder no program
+  may run from while its files change, and the job's disk.
 - **After a run** that changed an account (legendary drops a sign-in it finds
   expired, as 0.21.1 does with `user.json`; a game came or went), the window
   hears it (`epic.changed`), and when the sign-in went, Epic games say
@@ -158,7 +177,8 @@ folder and has no command to switch; the author's decision, 11.12.2026):
 - **Installed:** a game whose owner engine still lists it is installed in the
   listings (`installed: true`), whatever Epic's launcher's files say, so the
   window offers "Check files" and "Delete from disk" and no second Download.
-  Starting such a game is not built yet (`launch.no_plan`).
+  Starting such a game is not built yet (`launch.not_launchable`): the listing
+  says `install_block: start_later` and the window does not promise Play.
 - Never imported: the sign-in of Epic's own launcher.
 
 ## A run
@@ -168,8 +188,11 @@ Every run goes through `asobia_legendary::Legendary::run`:
 - the program is checked (size and SHA-256) right before;
 - the environment is Asobia's own with `LEGENDARY_CONFIG_PATH` (the account's
   folder), `PYTHONIOENCODING=utf-8`, `PYTHONUNBUFFERED=1`, `TEMP` and `TMP`
-  (legendary's own), and without `XDG_CONFIG_HOME`, `PYTHONHOME`,
-  `PYTHONPATH`, `PYTHONSTARTUP` and legendary's `LGDRY_*` launch variables;
+  (a folder of the run's own under `tools/legendary/tmp`, deleted when the run
+  ends), and without `XDG_CONFIG_HOME`, `PYTHONHOME`, `PYTHONPATH`,
+  `PYTHONSTARTUP`, legendary's `LGDRY_*` launch variables, another PyInstaller
+  program's `_MEIPASS2`/`_PYI_*` and certificate overrides (`SSL_CERT_*`,
+  `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`);
 - the working folder is the account's folder;
 - Windows: a Job Object made at the start (no moment outside it) that ends
   everything with the daemon, caps processes and memory by the command
@@ -178,17 +201,26 @@ Every run goes through `asobia_legendary::Legendary::run`:
 - its input is none; its error output is read line by line, every line
   **scrubbed** (`-AUTH_PASSWORD=` and similar launch codes, `eg1~` tokens, JSON
   web tokens, the values of `access_token`, `refresh_token`, `code`,
-  `displayName` and other secret keys, runs of 32 or more hex digits; in JSON a
-  hidden value that is not a string becomes the string `"[hidden]"`, so the
-  answer stays JSON) before anything sees it, in one pass per line however
-  many secrets it holds; the last 400 lines are kept in memory;
+  `displayName` and other secret keys (a display name, a cookie or an
+  authorization header to the end of the line), the name after "logged in
+  as", a user's folder in a path (after the users folder of Windows or macOS,
+  or the home folder of Linux), runs of 32 or more hex
+  digits; JSON stays JSON: a value inside a JSON string is hidden only to that
+  string's end, escaped quotes are stepped over, and a hidden value that is not
+  a string becomes the string `"[hidden]"`) before anything sees it, in one
+  pass per line however many secrets it holds; the last 400 lines are kept in
+  memory;
 - its standard output is a JSON answer for `status`, `list` and `launch`: kept
-  up to 32 MiB and scrubbed too. For the others (downloads, sign-in,
+  up to 32 MiB. `status` is scrubbed too; `list` and `launch` go to their
+  parsers only, not scrubbed (many Epic app names are 32 hex digits the
+  scrubber would hide; the launch plan's one-time code is needed), and only the
+  parsed fields are kept (the list: the count and the app names). For the others (downloads, sign-in,
   sign-out, uninstall) it is read like the error output, a line ending at
   `\n` or `\r`, and never kept: legendary prints there the check of a
   repair's files (one line written over itself with `\r` per file, nothing on
-  the error output meanwhile) and the components a game lists. Its lines keep
-  the run alive like the error output's (the 10 minutes of silence count both);
+  the error output meanwhile) and the components a game lists. Any bytes on
+  either output keep the run alive (the 10 minutes of silence count both, a
+  whole line or not);
 - the log gets the command's name, its exit code and its time, and nothing
   else (`legendary: install ended 0 in 1234 ms`).
 
@@ -229,7 +261,9 @@ download goes through the same switch.
 | not enough available disk space | `install.no_space` |
 | no write access, the folder is not there | `install.cannot_write` |
 | login failed, stored credentials no longer valid | `install.signed_out` (when no other account owns it) |
-| deleting the files failed, "please remove manually" (an uninstall) | `install.files_left` (legendary forgot the game all the same) |
+| deleting the files failed, "please remove manually" (an uninstall) | `install.files_left` (legendary forgot the game all the same: the owner goes, the window names the folder) |
+| update or repair of a game no account lists any more | `install.not_installed` |
+| uninstall of a game no account lists any more (every list read) | finished |
 | not installed, cannot uninstall (it ends with 0) | `install.failed` |
 | not in the list of available games (every account) | `install.not_owned` |
 | no connection | `install.unreachable` (retryable) |
@@ -264,4 +298,15 @@ download goes through the same switch.
 - The redirect host of the download (`release-assets.githubusercontent.com`)
   was seen once; GitHub may change it.
 - PyInstaller's unpacking (`_MEI*`) on every run: its time and size.
+- Whether legendary's sign-in window (pywebview with WebView2) keeps a browser
+  profile (Epic's web cookies), and where: under the run's TEMP it goes with
+  the run; under the user's own app data folders it would outlive a
+  sign-out. Needs one live look with the author's yes.
+- Whether the frozen program reads `PYTHONIOENCODING` and `PYTHONUNBUFFERED`
+  at all (PyInstaller builds may ignore `PYTHON*` variables): nothing depends
+  on them (lines are decoded leniently, any bytes are a sign of life); the
+  fake demands the first only as a check of Asobia's own environment.
+- What the real legendary prints for an uninstall over files that are gone,
+  and whether "please remove manually" comes on every uninstall that leaves
+  the player's own files (saves) in the folder.
 - Linux: no program is pinned, and the tool process has no limits there.

@@ -296,7 +296,10 @@ fn a_launch_of_a_game_whose_files_change_is_refused_and_any_other_holds_at_once(
     engine.hold("Appg", 2);
     s.submit(request("r", "g", Verb::Repair)).unwrap();
     wait_for("repairing", || s.busy());
-    assert_eq!(s.launch_starts("g"), Err(JobId("r".into())));
+    assert_eq!(
+        s.launch_starts("g"),
+        Err(crate::LaunchRefused::Busy(JobId("r".into())))
+    );
     assert_eq!(s.job(&JobId("r".into())).and_then(|j| j.stopping), None);
     assert_eq!(s.launch_starts("other"), Ok(()));
     wait_for("held", || phase_of(&s, "r") == Some(Phase::Held));

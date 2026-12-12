@@ -22,6 +22,8 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -85,7 +87,7 @@ pub trait Child: Send {
 }
 
 /// A run that ended by itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Ran {
     pub code: i32,
     /// Standard output (scrubbed unless the command's output is a secret it needs); empty
@@ -95,6 +97,19 @@ pub struct Ran {
     /// when it is read as lines), scrubbed.
     pub tail: Vec<String>,
     pub elapsed: Duration,
+}
+
+// Not derived: the kept output may hold a one-time code (a launch plan) or the account's
+// games, the tail anything legendary printed.
+impl std::fmt::Debug for Ran {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ran")
+            .field("code", &self.code)
+            .field("stdout", &self.stdout.len())
+            .field("tail", &self.tail.len())
+            .field("elapsed", &self.elapsed)
+            .finish()
+    }
 }
 
 /// A run that did not end by itself.
@@ -126,12 +141,14 @@ impl RunError {
 
 /// Runs `call` under `profile`. Every line of the error output (and of the standard output
 /// when it is read as lines), scrubbed, goes to `on_line` on the caller's thread as it
-/// comes; `stop` is asked about every 50 ms.
+/// comes; `stop` is asked about every 50 ms. `parsed_only`: the kept standard output is
+/// not scrubbed (it goes to its parser only). Any bytes on either output, a whole line or
+/// not, are a sign of life against the profile's stall.
 pub fn run(
     spawner: &dyn Spawner,
     call: &Call,
     profile: &Profile,
-    secret_stdout: bool,
+    parsed_only: bool,
     on_line: &mut dyn FnMut(&str),
     stop: &dyn Fn() -> bool,
 ) -> Result<Ran, RunError> {
@@ -145,13 +162,16 @@ pub fn run(
     let (out_tx, out_rx) = mpsc::channel();
     let out_lines = line_tx.clone();
     let cap = profile.stdout_cap;
+    // When bytes last came on either output, in milliseconds since the start.
+    let life = Life(Arc::new(AtomicU64::new(0)), started);
+    let (out_life, err_life) = (life.clone(), life.clone());
     let out_thread = thread::Builder::new()
         .name("legendary stdout".into())
         .spawn(move || {
             let kept = match cap {
-                Some(cap) => read_capped(stdout, cap),
+                Some(cap) => read_capped(stdout, cap, &out_life),
                 None => {
-                    read_lines(stdout, &out_lines, Ends::NewLineOrReturn);
+                    read_lines(stdout, &out_lines, Ends::NewLineOrReturn, &out_life);
                     (Vec::new(), false)
                 }
             };
@@ -160,7 +180,7 @@ pub fn run(
         });
     let err_thread = thread::Builder::new()
         .name("legendary stderr".into())
-        .spawn(move || read_lines(stderr, &line_tx, Ends::NewLine));
+        .spawn(move || read_lines(stderr, &line_tx, Ends::NewLine, &err_life));
     if out_thread.is_err() || err_thread.is_err() {
         child.kill();
         return Err(RunError::Spawn);
@@ -192,7 +212,10 @@ pub fn run(
             child.kill();
             return Err(RunError::TimedOut);
         }
-        if profile.stall.is_some_and(|s| last_line.elapsed() > s) {
+        if profile
+            .stall
+            .is_some_and(|s| last_line.elapsed().min(life.since()) > s)
+        {
             child.kill();
             return Err(RunError::Stalled);
         }
@@ -216,7 +239,7 @@ pub fn run(
         return Err(RunError::TooMuchOutput);
     }
     let text = String::from_utf8_lossy(&bytes);
-    let stdout = if secret_stdout {
+    let stdout = if parsed_only {
         text.into_owned()
     } else {
         text.lines().map(scrub).collect::<Vec<_>>().join("\n")
@@ -229,9 +252,26 @@ pub fn run(
     })
 }
 
+/// When bytes last came on an output of the run (any bytes, a whole line or not).
+#[derive(Clone)]
+struct Life(Arc<AtomicU64>, Instant);
+
+impl Life {
+    fn touch(&self) {
+        let ms = u64::try_from(self.1.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.0.store(ms, Ordering::Release);
+    }
+
+    /// How long since bytes last came.
+    fn since(&self) -> Duration {
+        let at = Duration::from_millis(self.0.load(Ordering::Acquire));
+        self.1.elapsed().saturating_sub(at)
+    }
+}
+
 /// Reads all of `r`, keeping at most `cap` bytes; true when there was more (read to the
 /// end anyway, so the program is never blocked on a full pipe).
-fn read_capped(mut r: Box<dyn Read + Send>, cap: usize) -> (Vec<u8>, bool) {
+fn read_capped(mut r: Box<dyn Read + Send>, cap: usize, life: &Life) -> (Vec<u8>, bool) {
     let mut kept = Vec::new();
     let mut over = false;
     let mut buffer = vec![0u8; 64 * 1024];
@@ -239,6 +279,7 @@ fn read_capped(mut r: Box<dyn Read + Send>, cap: usize) -> (Vec<u8>, bool) {
         match r.read(&mut buffer) {
             Ok(0) | Err(_) => return (kept, over),
             Ok(n) => {
+                life.touch();
                 let room = cap.saturating_sub(kept.len());
                 if n > room {
                     over = true;
@@ -261,7 +302,7 @@ enum Ends {
 
 /// Sends each line of `r` (without its line end, at most [`MAX_LINE_BYTES`], decoded
 /// leniently) until it ends or nobody takes lines any more.
-fn read_lines(r: Box<dyn Read + Send>, lines: &mpsc::SyncSender<String>, ends: Ends) {
+fn read_lines(r: Box<dyn Read + Send>, lines: &mpsc::SyncSender<String>, ends: Ends, life: &Life) {
     let mut reader = BufReader::new(r);
     let mut buffer = Vec::new();
     loop {
@@ -276,7 +317,10 @@ fn read_lines(r: Box<dyn Read + Send>, lines: &mpsc::SyncSender<String>, ends: E
                     }
                     break;
                 }
-                Ok(piece) => piece,
+                Ok(piece) => {
+                    life.touch();
+                    piece
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => return,
             };
@@ -573,6 +617,40 @@ mod tests {
         assert_eq!(ran.code, 0);
         assert_eq!(seen, 2000 * 30);
         assert!(ran.stdout.is_empty());
+    }
+
+    /// Bytes that come with no line end for longer than the stall (a progress bar drawn
+    /// in place, a program whose output is not flushed by lines) still keep the run alive.
+    /// Before, only a whole line did.
+    #[test]
+    fn bytes_without_a_line_end_keep_it_alive() {
+        let spawner = DripSpawner {
+            chunk: b"#".to_vec(),
+            every: Duration::from_millis(20),
+            count: 30,
+        };
+        let download = Profile {
+            stall: Some(Duration::from_millis(200)),
+            ..crate::command::DOWNLOAD
+        };
+        let ran = run(&spawner, &call(), &download, false, &mut |_| {}, &|| false)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(ran.code, 0);
+    }
+
+    #[test]
+    fn a_ran_shows_no_output_in_debug() {
+        let ran = Ran {
+            code: 0,
+            stdout: "-AUTH_PASSWORD=code".into(),
+            tail: vec!["a line".into()],
+            elapsed: Duration::ZERO,
+        };
+        let shown = format!("{ran:?}");
+        assert!(
+            !shown.contains("code\"") && !shown.contains("AUTH") && !shown.contains("a line"),
+            "{shown}"
+        );
     }
 
     #[test]

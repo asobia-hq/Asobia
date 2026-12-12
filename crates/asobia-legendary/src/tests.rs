@@ -1,6 +1,7 @@
 //! Sign-in, sign-out and the engine against the fake legendary run inside the test
 //! (`fake::FakeSpawner`). The same fake runs as a real process in `tests/program.rs`.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -230,7 +231,7 @@ fn a_sign_out_forgets_the_tokens_and_keeps_an_account_with_games() {
     let w = world();
     let plain = sign_in(&w);
     w.core
-        .sign_out(&plain.key)
+        .sign_out(&plain.key, false)
         .unwrap_or_else(|e| panic!("{e:?}"));
     assert!(w.core.accounts().list().is_empty());
     assert!(!w.core.accounts().folder(&plain.key).exists());
@@ -243,7 +244,7 @@ fn a_sign_out_forgets_the_tokens_and_keeps_an_account_with_games() {
         Ok(RunEnd::Finished)
     );
     w.core
-        .sign_out(&with_games.key)
+        .sign_out(&with_games.key, false)
         .unwrap_or_else(|e| panic!("{e:?}"));
     assert!(!w.core.accounts().signed_in(&with_games.key));
     assert_eq!(
@@ -252,7 +253,7 @@ fn a_sign_out_forgets_the_tokens_and_keeps_an_account_with_games() {
         "it keeps its game's owner"
     );
     assert_eq!(
-        w.core.sign_out(&AccountKey::random()),
+        w.core.sign_out(&AccountKey::random(), false),
         Err(SignOutError::Unknown)
     );
 }
@@ -441,11 +442,11 @@ fn a_busy_account_cannot_sign_out() {
     std::thread::scope(|s| {
         let run = s.spawn(|| e.run(&work("Sugar", Verb::Install), &ctl));
         std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(w.core.sign_out(&signed.key), Err(SignOutError::Busy));
+        assert_eq!(w.core.sign_out(&signed.key, false), Err(SignOutError::Busy));
         ctl.stop.store(true, Ordering::Release);
         let _ = run.join();
     });
-    assert_eq!(w.core.sign_out(&signed.key), Ok(()));
+    assert_eq!(w.core.sign_out(&signed.key, false), Ok(()));
 }
 
 #[test]
@@ -689,7 +690,7 @@ fn a_held_account_runs_nothing_else() {
     let e = engine(&w, Arc::new(AtomicBool::new(true)));
     first_install(&e);
     w.core
-        .sign_out(&kept.key)
+        .sign_out(&kept.key, false)
         .unwrap_or_else(|e| panic!("{e:?}"));
     steer(&w.core.accounts().folder(&kept.key), &["auth=hang"]).unwrap_or_else(|e| panic!("{e}"));
     let stop = AtomicBool::new(false);
@@ -711,7 +712,7 @@ fn a_held_account_runs_nothing_else() {
         );
         assert_eq!(ran.err(), Some(session::RunFailed::Unavailable));
         assert_eq!(w.spawner.calls().len(), before, "nothing started");
-        assert_eq!(w.core.sign_out(&kept.key), Err(SignOutError::Busy));
+        assert_eq!(w.core.sign_out(&kept.key, false), Err(SignOutError::Busy));
         stop.store(true, Ordering::Release);
         assert_eq!(
             signing.join().ok().and_then(Result::err),
@@ -743,7 +744,7 @@ fn a_sign_out_keeps_an_account_whose_games_cannot_be_read() {
     std::fs::write(folder.join("installed.json"), br#"{"Sugar": {"title"#)
         .unwrap_or_else(|e| panic!("{e}"));
     w.core
-        .sign_out(&signed.key)
+        .sign_out(&signed.key, false)
         .unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(w.core.accounts().list().len(), 1);
     assert!(folder.join("installed.json").is_file());
@@ -758,7 +759,7 @@ fn a_sign_in_again_as_another_account_is_refused() {
     let e = engine(&w, Arc::new(AtomicBool::new(true)));
     first_install(&e);
     w.core
-        .sign_out(&kept.key)
+        .sign_out(&kept.key, false)
         .unwrap_or_else(|e| panic!("{e:?}"));
     steer(&w.core.accounts().folder(&kept.key), &["name=Someone Else"])
         .unwrap_or_else(|e| panic!("{e}"));
@@ -796,7 +797,7 @@ fn a_new_sign_in_of_a_signed_out_account_returns_to_its_row() {
     let e = engine(&w, Arc::new(AtomicBool::new(true)));
     first_install(&e);
     w.core
-        .sign_out(&kept.key)
+        .sign_out(&kept.key, false)
         .unwrap_or_else(|e| panic!("{e:?}"));
     let back = sign_in(&w);
     assert!(back.already);
@@ -836,4 +837,282 @@ fn a_cancel_while_reading_and_a_closed_window_are_cancels() {
         Some(SignInError::Cancelled)
     );
     assert!(w.core.accounts().list().is_empty());
+}
+
+// ----- after the red team of the Epic library (12.12.2026) ------------------------------
+
+/// A sign-in again of a row that is signed in is refused before anything runs, and the
+/// row's own sign-in stays: every run of it goes as its own account. Before, `auth` over a
+/// stale token file let another account in, the refusal kept that account's tokens, and
+/// the row ran as the other account.
+#[test]
+fn rt_other_account_refused_but_its_tokens_stay_in_a_signed_in_row() {
+    let w = world();
+    let kept = sign_in(&w);
+    let e = engine(&w, Arc::new(AtomicBool::new(true)));
+    first_install(&e);
+    assert!(w.core.accounts().signed_in(&kept.key));
+    steer(&w.core.accounts().folder(&kept.key), &["name=Someone Else"])
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(w.core.sign_in(Some(&kept.key), &|_| {}, &|| false).is_err());
+    let ran = w
+        .core
+        .run(
+            Some(&kept.key),
+            &command::Command::Status,
+            &mut |_| {},
+            &|| false,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let holder = output::status(&ran.stdout).and_then(|s| s.name);
+    assert_eq!(holder.as_deref(), Some(fake::DEFAULT_NAME));
+}
+
+struct NoStatus(Arc<FakeSpawner>);
+
+impl Spawner for NoStatus {
+    fn spawn(&self, call: &Call) -> std::io::Result<Spawned> {
+        if call.args.first().is_some_and(|a| a == "status") {
+            return Err(std::io::Error::other("no"));
+        }
+        self.0.spawn(call)
+    }
+}
+
+/// The other-account check fails closed: a sign-in again whose name cannot be read is not
+/// kept. Before, no name skipped the check and another account took the row.
+#[test]
+fn rt_other_account_is_taken_when_status_gives_no_name() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let data = dir.path().to_path_buf();
+    let program = data.join("legendary.exe");
+    std::fs::write(&program, b"a program").unwrap_or_else(|e| panic!("{e}"));
+    let (sha256, size) = sha256_of(&b"a program"[..]).unwrap_or_default();
+    let pin = || Pin {
+        version: "0.21.1".into(),
+        url: String::new(),
+        size,
+        sha256: sha256.clone(),
+    };
+    let fake = Arc::new(FakeSpawner::new());
+    let good = Legendary::new(
+        &data,
+        Tool::at(&data, program.clone(), pin()),
+        Arc::clone(&fake) as Arc<dyn Spawner>,
+        Box::new(|_| {}),
+    );
+    let kept = good
+        .sign_in(None, &|_| {}, &|| false)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let folder = good.accounts().folder(&kept.key);
+    std::fs::write(folder.join("installed.json"), br#"{"Sugar": {}}"#)
+        .unwrap_or_else(|e| panic!("{e}"));
+    good.sign_out(&kept.key, false)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    drop(good);
+    steer(&folder, &["name=Someone Else"]).unwrap_or_else(|e| panic!("{e}"));
+    let core = Legendary::new(
+        &data,
+        Tool::at(&data, program, pin()),
+        Arc::new(NoStatus(Arc::clone(&fake))),
+        Box::new(|_| {}),
+    );
+    let result = core.sign_in(Some(&kept.key), &|_| {}, &|| false);
+    // The fake's own file in a temporary folder, never a real one.
+    let text = std::fs::read_to_string(folder.join("user.json")).unwrap_or_default();
+    assert!(result.is_err() || !text.contains("Someone Else"));
+    assert!(!core.accounts().signed_in(&kept.key), "{result:?}");
+}
+
+/// The same account under a new display name signs in again to its row: it still owns
+/// every game the row installed. Before, a renamed account was refused for ever.
+#[test]
+fn rt_a_renamed_account_cannot_sign_in_again() {
+    let w = world();
+    let kept = sign_in(&w);
+    let e = engine(&w, Arc::new(AtomicBool::new(true)));
+    first_install(&e);
+    w.core
+        .sign_out(&kept.key, false)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    steer(
+        &w.core.accounts().folder(&kept.key),
+        &["name=Fake Player 2", "owns=Sugar"],
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let back = w.core.sign_in(Some(&kept.key), &|_| {}, &|| false);
+    assert!(back.is_ok(), "{back:?}");
+    assert_eq!(
+        w.core
+            .accounts()
+            .get(&kept.key)
+            .and_then(|a| a.name)
+            .as_deref(),
+        Some("Fake Player 2")
+    );
+}
+
+/// A list of games whose text holds a secret word before an escaped quote stays JSON
+/// after the scrubber. Before, it broke, and the account lost its count of games.
+#[test]
+fn rt_scrubbed_list_is_no_longer_json() {
+    let answer = r#"[{"app_name": "A", "metadata": {"description": "Redeem the code: \"ABC\" in the menu"}}, {"app_name": "B"}]"#;
+    assert_eq!(output::games_listed(answer), Some(2));
+    let scrubbed = scrub::scrub(answer);
+    assert_eq!(output::games_listed(&scrubbed), Some(2), "{scrubbed}");
+}
+
+/// What names the account goes too: a quoted name after "logged in as", a display name
+/// with a space, the rest of a token after an escaped quote, cookies, a user's folder.
+#[test]
+fn rt_scrubber_lets_names_and_paths_through() {
+    for (line, secret) in [
+        (
+            "[cli] INFO: Successfully logged in as \"Some Player\" via WebView",
+            "Some Player",
+        ),
+        ("displayName: Some Player", "Player"),
+        (r#"{"access_token": "abc\"REST-OF-TOKEN"}"#, "REST-OF-TOKEN"),
+        (
+            "Cookie: EPIC_SSO=abcdef123; EPIC_BEARER_TOKEN=xyz987",
+            "abcdef123",
+        ),
+    ] {
+        let out = scrub::scrub(line);
+        assert!(!out.contains(secret), "{line} -> {out}");
+    }
+    // A user's folder (the paths made from pieces: none stands in the code).
+    let bs = '\\';
+    for path in [
+        format!("C:{bs}{}{bs}RealName{bs}Games{bs}X", "Users"),
+        format!(
+            "{{\"p\": \"C:{bs}{bs}{}{bs}{bs}RealName{bs}{bs}X\"}}",
+            "Users"
+        ),
+        format!("/{}/RealName/Games", "home"),
+    ] {
+        let out = scrub::scrub(&format!("[cli] INFO: Install path: {path}"));
+        assert!(!out.contains("RealName"), "{path} -> {out}");
+    }
+}
+
+/// An uninstall that goes on after a restart, when legendary already forgot the game (the
+/// first run ended, the daemon never heard it): the goal is reached. Before, it ended
+/// `install.signed_out` and the owner stayed.
+#[test]
+fn rt_an_uninstall_that_goes_on_after_legendary_forgot_the_game_ends_well() {
+    let w = world();
+    let _signed = sign_in(&w);
+    let e = engine(&w, Arc::new(AtomicBool::new(true)));
+    first_install(&e);
+    assert_eq!(
+        e.run(&work("Sugar", Verb::Uninstall), &Ctl::default()),
+        Ok(RunEnd::Finished)
+    );
+    let again = e.run(&work("Sugar", Verb::Uninstall), &Ctl::default());
+    assert_eq!(again.map_err(|f| f.kind), Ok(RunEnd::Finished));
+    // An update or a check of its files says it is not there, never "signed out".
+    for verb in [Verb::Update, Verb::Repair] {
+        let failure = e.run(&work("Sugar", verb), &Ctl::default()).err();
+        assert_eq!(
+            failure.map(|f| f.kind),
+            Some(kinds::NOT_INSTALLED.to_owned()),
+            "{verb:?}"
+        );
+    }
+}
+
+/// Files left by an uninstall: legendary forgot the game, so the failure says the engine
+/// no longer has it (the queue forgets the owner) and names the folder that stayed.
+#[test]
+fn rt_after_files_left_the_engine_no_longer_has_the_game() {
+    let w = world();
+    let signed = sign_in(&w);
+    let e = engine(&w, Arc::new(AtomicBool::new(true)));
+    first_install(&e);
+    let target = work("Sugar", Verb::Uninstall).target;
+    let folder = e.folder(&target);
+    assert_eq!(folder, Some(w.data.join("Games").join("Sugar")));
+    steer(
+        &w.core.accounts().folder(&signed.key),
+        &["uninstall=files_left"],
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let failure = e
+        .run(&work("Sugar", Verb::Uninstall), &Ctl::default())
+        .err()
+        .unwrap_or_else(|| panic!("files left is no success"));
+    assert_eq!(failure.kind, kinds::FILES_LEFT);
+    assert!(failure.gone, "the engine no longer has it");
+    assert_eq!(
+        failure.folder.map(std::path::PathBuf::from),
+        folder,
+        "the window names the folder"
+    );
+    assert!(!e.can(&target, Verb::Uninstall));
+}
+
+/// A new sign-in whose name cannot be read is not kept either: the dedupe of "the same
+/// account twice" needs it.
+#[test]
+fn a_new_sign_in_without_a_name_is_not_kept() {
+    let w = world();
+    let program = w
+        .core
+        .tool()
+        .program()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    let pin = w
+        .core
+        .tool()
+        .pin()
+        .cloned()
+        .unwrap_or_else(|| panic!("pinned"));
+    let core = Legendary::new(
+        &w.data,
+        Tool::at(&w.data, program, pin),
+        Arc::new(NoStatus(Arc::clone(&w.spawner))),
+        Box::new(|_| {}),
+    );
+    assert_eq!(
+        core.sign_in(None, &|_| {}, &|| false).err(),
+        Some(SignInError::Failed)
+    );
+    assert!(core.accounts().list().is_empty());
+}
+
+/// Every run has a TEMP of its own, and it is gone when the run ended, however it ended
+/// (what PyInstaller unpacked, and anything else of the run's).
+#[test]
+fn a_runs_own_temp_goes_with_it() {
+    let w = world();
+    let signed = sign_in(&w);
+    let e = engine(&w, Arc::new(AtomicBool::new(true)));
+    first_install(&e);
+    steer(&w.core.accounts().folder(&signed.key), &["install=hang"])
+        .unwrap_or_else(|e| panic!("{e}"));
+    let ctl = Ctl::default();
+    ctl.stop.store(true, Ordering::Release);
+    assert_eq!(
+        e.run(&work("Sugar", Verb::Update), &ctl),
+        Ok(RunEnd::Stopped)
+    );
+    let temps: Vec<std::path::PathBuf> = w
+        .spawner
+        .calls()
+        .iter()
+        .filter_map(|c| {
+            c.env
+                .iter()
+                .find(|(k, _)| k == "TEMP")
+                .and_then(|(_, v)| v.clone())
+                .map(std::path::PathBuf::from)
+        })
+        .collect();
+    assert!(temps.len() >= 4, "{}", temps.len());
+    let mut distinct = temps.clone();
+    distinct.dedup();
+    assert_eq!(distinct.len(), temps.len(), "one TEMP per run");
+    assert!(temps.iter().all(|t| !t.exists()), "every run's TEMP went");
 }

@@ -25,7 +25,7 @@ use std::sync::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{AccountKey, AppName};
-use crate::output::installed_apps;
+use crate::output::{install_path, installed_apps};
 
 /// The file of legendary's tokens. Asobia never opens it: it only asks whether it is
 /// there (signed in), deletes it on sign-out and moves it whole to another account's folder.
@@ -161,18 +161,43 @@ impl Accounts {
     /// `None` when its list is there but cannot be read (too large, cut short by a crash
     /// of legendary, which writes it in place): that is not "no games".
     pub fn installed(&self, key: &AccountKey) -> Option<Vec<AppName>> {
+        match self.installed_text(key) {
+            Ok(None) => Some(Vec::new()),
+            Ok(Some(text)) => installed_apps(&text),
+            Err(()) => None,
+        }
+    }
+
+    /// The folder legendary installed `app` to for the account (its `install_path`), as
+    /// legendary wrote it: the caller checks it before any use.
+    pub fn install_path(&self, key: &AccountKey, app: &AppName) -> Option<String> {
+        self.installed_text(key)
+            .ok()
+            .flatten()
+            .and_then(|text| install_path(&text, app))
+    }
+
+    /// Whether every account's list of installed games can be read (none cut short or too
+    /// large), and there is at least one account: only then does "no account lists it"
+    /// mean the game is not there.
+    pub fn all_lists_readable(&self) -> bool {
+        let list = self.list();
+        !list.is_empty() && list.iter().all(|a| self.installed(&a.key).is_some())
+    }
+
+    /// The text of the account's `installed.json`: `Ok(None)` when there is none yet,
+    /// `Err` when it is there but cannot be read (too large, not a file).
+    fn installed_text(&self, key: &AccountKey) -> Result<Option<String>, ()> {
         let path = self.folder(key).join(INSTALLED_FILE);
         let meta = match std::fs::metadata(&path) {
             Ok(meta) => meta,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
-            Err(_) => return None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(()),
         };
         if !meta.is_file() || meta.len() > MAX_INSTALLED_BYTES {
-            return None;
+            return Err(());
         }
-        std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| installed_apps(&text))
+        std::fs::read_to_string(&path).map(Some).map_err(|_| ())
     }
 
     /// The account that installed `app`: the first whose legendary folder lists it.

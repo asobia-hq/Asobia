@@ -151,6 +151,11 @@ pub struct InstallJob {
     /// (`install.files_going`). Sent only when true.
     #[serde(default, skip_serializing_if = "is_false")]
     pub files_going: bool,
+    /// (1.16) A finished install of a game Asobia cannot start yet (the launch through its
+    /// engine is not built; the game's store does not list it as installed): the window
+    /// says so instead of "have fun". Sent only when true.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub start_later: bool,
 }
 
 fn is_false(b: &bool) -> bool {

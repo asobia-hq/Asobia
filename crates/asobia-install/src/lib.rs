@@ -35,8 +35,8 @@ pub mod scheduler;
 pub use engine::{Control, InstallEngine, RunEnd, Work};
 pub use fake::{FakeCall, FakeEngine, FakeGame};
 pub use queue::{
-    Added, End, Failure, Installation, Job, JobId, NotStoppable, Phase, Queue, Refused, Request,
-    Saved, SavesCopy, Stage, Stop, Target, Verb,
+    Added, End, Failure, Installation, Job, JobId, LaunchRefused, NotStoppable, Phase, Queue,
+    Refused, Request, Saved, SavesCopy, Stage, Stop, Target, Verb,
 };
 pub use scheduler::{Guard, Hooks, NoHooks, Scheduler, Sink, Timing};
 
@@ -58,6 +58,10 @@ pub mod kinds {
     /// The network switch is off (retryable: once it is on again).
     pub const NETWORK_OFF: &str = "install.network_off";
     /// An uninstall could not delete all of the game's files; what stays is to be deleted
-    /// by hand (the engine forgot the game all the same).
+    /// by hand (the engine forgot the game all the same: the failure is
+    /// [`crate::Failure::gone`]).
     pub const FILES_LEFT: &str = "install.files_left";
+    /// An update or a repair of a game the engine no longer has (its record of the game
+    /// went, outside Asobia or after files were left): there is nothing to update.
+    pub const NOT_INSTALLED: &str = "install.not_installed";
 }

@@ -112,6 +112,7 @@ mod tests {
                 },
                 engine: "fake".into(),
             }],
+            unfinished: vec!["epic-y".into()],
         };
         write(dir.path(), &saved).unwrap();
         match read(dir.path()) {

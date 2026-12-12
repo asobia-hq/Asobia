@@ -303,6 +303,7 @@ fn wire(job: &Job) -> InstallJob {
             RpcError::new(code)
         }),
         files_going: job.files_going && job.is_active(),
+        start_later: false,
     }
 }
 

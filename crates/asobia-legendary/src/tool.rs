@@ -182,15 +182,17 @@ impl Tool {
         self.dir.join("probe")
     }
 
-    /// Deletes what earlier runs of the program unpacked into its TEMP (`_MEI*`
-    /// folders). Only while no run is on its way: the daemon calls it as it starts.
+    /// Deletes what earlier runs left in its TEMP (a run's own `run-*` folder that could
+    /// not go when it ended, `_MEI*` folders of older Asobias). Only while no run is on its
+    /// way: the daemon calls it as it starts.
     pub fn clean_temp(&self) {
         let Ok(entries) = std::fs::read_dir(self.temp_dir()) else {
             return;
         };
         for entry in entries.flatten() {
             let name = entry.file_name();
-            let ours = name.to_string_lossy().starts_with("_MEI");
+            let name = name.to_string_lossy();
+            let ours = name.starts_with("_MEI") || name.starts_with("run-");
             let plain_dir = entry.file_type().is_ok_and(|t| t.is_dir());
             if ours && plain_dir {
                 let _ = std::fs::remove_dir_all(entry.path());
