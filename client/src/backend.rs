@@ -522,6 +522,18 @@ pub mod qobject {
         #[cxx_name = "isInstalled"]
         fn is_installed(self: &Backend, id: &QString) -> i32;
 
+        /// 1 when the user keeps the game out of the library, 0 when not, -1 for an unknown id
+        /// (the game page's menu: Hide or Return).
+        #[qinvokable]
+        #[cxx_name = "hiddenOf"]
+        fn hidden_of(self: &Backend, id: &QString) -> i32;
+
+        /// The protection state of a game's saves as the library's last load says
+        /// (`protected`, `off`, ...); "" for an unknown id (the game page's menu).
+        #[qinvokable]
+        #[cxx_name = "protectionOf"]
+        fn protection_of(self: &Backend, id: &QString) -> QString;
+
         /// Why a game that is not installed has no Download (protocol 1.14): `later`,
         /// `folder_missing`, `unfinished`, `store_missing` or `other`; "" when Download is offered, for an
         /// installed game and for an unknown id.
@@ -960,6 +972,13 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "smokeInstallCalls"]
         fn smoke_install_calls(self: &Backend) -> QString;
+
+        /// Smoke test only (`ASOBIA_SMOKE=1`; otherwise it does nothing): puts the given jobs
+        /// (the JSON of `installJobs`) in place of the queue's, so a probe can show cards and
+        /// pages in every state of a download. The next news of the daemon replaces them.
+        #[qinvokable]
+        #[cxx_name = "smokeSetJobs"]
+        fn smoke_set_jobs(self: Pin<&mut Backend>, json: &QString);
 
         /// Smoke test only (`ASOBIA_SMOKE=1`; otherwise it does nothing): types one key
         /// into the window, with Qt key and modifier codes.
@@ -2458,6 +2477,23 @@ impl qobject::Backend {
             .map_or(-1, |r| i32::from(r.installed))
     }
 
+    pub fn hidden_of(&self, id: &QString) -> i32 {
+        let id = id.to_string();
+        self.rows
+            .iter()
+            .find(|r| r.id == id)
+            .map_or(-1, |r| i32::from(r.hidden))
+    }
+
+    pub fn protection_of(&self, id: &QString) -> QString {
+        let id = id.to_string();
+        self.rows
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| QString::from(r.protection))
+            .unwrap_or_default()
+    }
+
     pub fn install_block_of(&self, id: &QString) -> QString {
         let id = id.to_string();
         let block = self
@@ -2770,6 +2806,13 @@ impl qobject::Backend {
             return QString::default();
         }
         QString::from(&crate::fake_daemon::install_asks().join(","))
+    }
+
+    pub fn smoke_set_jobs(self: Pin<&mut Self>, json: &QString) {
+        if std::env::var("ASOBIA_SMOKE").as_deref() != Ok("1") {
+            return;
+        }
+        self.set_install_jobs(json.clone());
     }
 
     pub fn smoke_folder_calls(&self) -> QString {

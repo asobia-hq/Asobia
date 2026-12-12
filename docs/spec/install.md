@@ -191,13 +191,23 @@ without a copy ("Delete without a copy", `skip`).
 - **Download** of a game a store's engine serves queues a job; the snackbar
   says "“X” is in the downloads". Pressed again while the job is on its way,
   it opens the downloads list instead.
-- **The card** says what happens under its title ("Downloading · 34%", "In the
-  queue", "Paused", "Paused while you play", "Copying the saves first") and
-  shows a thin bar on its cover.
-- **The game page** shows the job where Play is: what happens, the bar, "1.2 GB
-  of 3.4 GB · 18 MB/s · 12 min left" (with no size yet, the bytes so far), a
-  pause (or go on) and a cancel button. Pressed, they wait (off) until the job's
-  state moves; an uninstall whose files go has none.
+- **The card** says what happens under its title ("Downloading · 34%", "Waiting
+  my turn", "Paused", "Paused while you play", "Copying the saves first") and
+  shows a thin line along its cover's bottom edge over a soft shade. Lit, its
+  quick button stands above the line as the job's pause (or resume), with a
+  ring of the same progress around it. A download or a check of the files that
+  did not work keeps "Didn't work", the line in the error colour where it
+  stopped and Try again on the button, while it is the game's newest job in
+  `installs.list`. A job that ends done runs its line to the end and fades.
+  A game that is not on the disk says "Not on disk"; the library has an "On
+  disk" chip.
+- **The game page**'s Play becomes the job itself (kit `PlayPill`): what
+  happens and how far, filled inside; pressed it opens the downloads. Beside
+  it a pause (or resume) and a stop; under it "1.2 GB of 3.4 GB · 18 MB/s ·
+  about 12 min" (no time for the first seconds, with no size yet the bytes so
+  far), after a failure why. Pressed, pause and stop wait (off) until the
+  job's state moves; an uninstall whose files go has none. The top bar
+  repeats the pill and the pause. A `more_vert` button opens the card's menu.
 - **Play** of a game with an update, a check or a deletion on its way says why
   it waits and opens the downloads list, wherever it is pressed (page, its top
   bar, Enter, the card, Ctrl+Enter, the rail's Continue).
@@ -212,7 +222,9 @@ without a copy ("Delete without a copy", `skip`).
   files in order, off the disk, stopped (what's downloaded stays), or why it
   did not work, in the window's words (`Format.installError`).
 - **The card menu** of a game Asobia installed has "Check files" and "Delete
-  from disk".
+  from disk"; while a job of the game is on both stay, off, with the reason
+  under them. The deletion's question says the files go for good, on a red
+  button.
 
 Every string is in the nine translations (drafts but English and Russian).
 The smoke test walks it against the fake daemon (`client/qml/SmokeInstalls.qml`):
@@ -244,7 +256,9 @@ failed listing, a restart of the daemon mid-job.
 - Owners lost with a file that cannot be read: a game Asobia installed then
   reads as `install.not_ours`. The real engine keeps its own list of what it
   installed (legendary's); with it the owners are found again.
-- A failed job is told once in the snackbar, then only the last 8 ended jobs
-  of `installs.list` know it; the window shows none of them (how to show them
-  is the author's call).
+- A failed job is told once in the snackbar; its card and page keep it while
+  it is among the last 8 ended jobs of `installs.list`. There is no "seen" or
+  "dismiss" yet: a newer job of the game, or 8 newer ended jobs, end it.
+- The game's size ("Not on disk · 45.2 GB", "This frees 45.2 GB") is not in
+  the protocol yet: the window says it without the size.
 - The queue's file is written (and synced) under the queue's lock.

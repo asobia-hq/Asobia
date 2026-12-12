@@ -14,7 +14,11 @@ import Asobia.App
 // all. A game Asobia downloaded itself (protocol 1.15, `installedBy`) also gets "Check
 // files" and "Delete from disk"; the deletion asks first and says what happens to the saves
 // (a copy first; what can be copied when some can't; none when nobody knows where they are
-// or the game keeps none; and, after a copy that did not work, none if the user says so).
+// or the game keeps none; and, after a copy that did not work, none if the user says so),
+// that the files go for good, and its button is the kit's "danger" one. While Asobia works
+// on the game (a job on its way) both stay in the menu, off, with the reason under them
+// (kit Menu's `note`): the keyboard still reaches them and a screen reader reads why.
+// The game page opens the same menu from its more_vert button (showForPage).
 Menu {
     id: menu
 
@@ -37,6 +41,10 @@ Menu {
     readonly property alias uninstallDelete: uninstallDelete
     // Asobia downloaded the game itself and it is on the disk: it may check or delete it.
     readonly property bool ours: game !== null && game.installed === true && (game.installedBy || "") !== ""
+    // Asobia works on the game now (protocol 1.15): checking or deleting it waits.
+    readonly property bool busy: game !== null && shell.jobOf(game.gameId) !== null
+    //% "Wait until I'm done with this game first"
+    readonly property string busyNote: qsTrId("game.menu.wait_for_job")
     // What each item does, in the order shown (`items`).
     readonly property var actions: {
         const list = ["hide", "no_saves"]
@@ -69,14 +77,21 @@ Menu {
         // A game Asobia downloaded itself: its files can be checked, or deleted (below the
         // divider, with the removal).
         if (menu.ours) {
-            //% "Check files"
-            items.push({ label: qsTrId("game.menu.check_files"), icon: "check" })
+            items.push({
+                //% "Check files"
+                label: qsTrId("game.menu.check_files"),
+                icon: "check",
+                enabled: !menu.busy,
+                note: menu.busy ? menu.busyNote : ""
+            })
             items.push({
                 //% "Delete from disk"
                 label: qsTrId("game.menu.uninstall"),
                 icon: "delete",
                 danger: true,
-                group: "remove"
+                group: "remove",
+                enabled: !menu.busy,
+                note: menu.busy ? menu.busyNote : ""
             })
         }
         // Only a game added by hand can be removed: a store's game comes from the store.
@@ -181,7 +196,33 @@ Menu {
             installed: card.installed,
             installedBy: menu.shell.installedBy(card.gameId)
         }
+        // The focus goes back to the card (what had it when the menu opened).
+        menu.returnFocus = null
         const at = card.mapToItem(menu, x === undefined ? 0 : x, y === undefined ? 0 : y)
+        menu.show(at.x, at.y)
+    }
+
+    // Opens the menu for the game page's game (`g`, the page's game object), under `item` (its
+    // more_vert button) at `x`, `y` in the item's coordinates. The library's last load says
+    // whether the game is hidden and how its saves are kept (the page's object may be older).
+    function showForPage(g, item, x, y) {
+        if (!g || !item || !menu.canActions)
+            return
+        const hidden = menu.backend.hiddenOf(g.gameId)
+        const protection = menu.backend.protectionOf(g.gameId)
+        menu.game = {
+            gameId: g.gameId,
+            name: g.name,
+            provider: g.provider,
+            providerName: g.providerName,
+            protection: protection !== "" ? protection : g.protection,
+            hidden: hidden === 1,
+            cover: g.cover,
+            installed: menu.shell.installedNow(g),
+            installedBy: menu.shell.installedBy(g.gameId)
+        }
+        menu.returnFocus = item
+        const at = item.mapToItem(menu, x, y)
         menu.show(at.x, at.y)
     }
 
@@ -237,11 +278,11 @@ Menu {
         }
         footer: Item {
             width: parent ? parent.width : 0
-            height: 40
+            height: confirmRemove.implicitHeight
             Row {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 8
+                spacing: Theme.space100
                 Button {
                     id: confirmCancel
                     variant: "text"
@@ -295,6 +336,10 @@ Menu {
                                          : mode === "partial" ? "allow_incomplete" : "skip"
         //% "Delete “%1” from the disk?"
         title: menu.game ? qsTrId("game.uninstall_confirm.title").arg(menu.game.name) : ""
+        // The game's size on the disk, in bytes; 0 while the daemon does not tell it (the
+        // install UI's plan 6: `installs.plan`).
+        readonly property real size: menu.game && menu.game.size > 0 ? menu.game.size : 0
+        readonly property alias forGoodText: forGood
         M3Text {
             width: parent ? parent.width : 0
             role: "bodyLarge"
@@ -316,13 +361,31 @@ Menu {
             Accessible.role: Accessible.StaticText
             Accessible.name: text
         }
+        Item {
+            width: 1
+            height: Theme.space150
+        }
+        // What the deletion frees and that it is for good: the files do not go to the bin.
+        M3Text {
+            id: forGood
+            width: parent ? parent.width : 0
+            role: "bodyLarge"
+            wrapMode: Text.Wrap
+            text: uninstallConfirm.size > 0
+                  //% "This frees %1. I'll delete the files for good, not to the bin."
+                  ? qsTrId("game.uninstall_confirm.frees").arg(Format.bytes(uninstallConfirm.size))
+                  //% "I'll delete the files for good, not to the bin."
+                  : qsTrId("game.uninstall_confirm.for_good")
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+        }
         footer: Item {
             width: parent ? parent.width : 0
-            height: 40
+            height: uninstallDelete.implicitHeight
             Row {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 8
+                spacing: Theme.space100
                 Button {
                     id: uninstallCancel
                     variant: "text"
@@ -332,7 +395,7 @@ Menu {
                 }
                 Button {
                     id: uninstallDelete
-                    variant: "filled"
+                    variant: "danger"
                     label: uninstallConfirm.mode === "no_copy"
                            //% "Delete without a copy"
                            ? qsTrId("game.uninstall_confirm.delete_no_copy")

@@ -135,10 +135,100 @@ FocusScope {
     // "other"; "" when Download is offered. The button is then off and a line under it says why.
     readonly property string installBlock: game && shell && !installed ? shell.installBlockOf(game.gameId) : ""
     readonly property alias installNote: installNote
-    // Asobia's own download of the game while it is on its way (protocol 1.15), else null: the
-    // block of the job (what happens, how far, pause and cancel) stands where Play is.
+    // Asobia's own download of the game while it is on its way (protocol 1.15), else null:
+    // Play itself becomes the job (kit PlayPill: what happens and how far), its pause (or
+    // resume) and stop beside it, the bytes, the speed and the time under it.
     readonly property var job: game && shell ? shell.jobOf(game.gameId) : null
-    readonly property alias jobBlock: jobBlock
+    // The game's newest job in the queue's list, ended ones too: a download or a check of the
+    // files that did not work keeps "Try again" on the pill and the reason under it, until the
+    // player tries again (as the card, parts/GameCard.qml).
+    readonly property var lastJob: {
+        const jobs = shell && game ? shell.installJobs : []
+        let last = null
+        for (let i = 0; i < jobs.length; i++) {
+            if (jobs[i].game === game.gameId)
+                last = jobs[i]
+        }
+        return last
+    }
+    readonly property bool jobFailed: job === null && lastJob !== null && lastJob.state === "failed"
+                                      && (lastJob.verb === "install" || lastJob.verb === "repair")
+    // The pill's mode (kit PlayPill): "job", "failed", "connect" (an Epic game before Epic is
+    // signed in), "download" or "play".
+    readonly property string pillMode: job !== null ? "job"
+                                     : jobFailed ? "failed"
+                                     : !installed && installBlock === "sign_in" ? "connect"
+                                     : !installed ? "download" : "play"
+    readonly property bool jobWaiting: job !== null && (job.state === "queued" || job.state === "paused" || job.state === "held")
+    // The job can be paused (or resumed) and stopped: not an uninstall whose files already go.
+    readonly property bool jobStoppable: job !== null && job.going !== true
+    readonly property bool jobCanPause: job !== null && job.state !== "paused"
+    // Pressed, and the job's state did not move yet: its buttons wait.
+    readonly property bool jobWaits: shell ? shell.jobWaits(job) : false
+    readonly property alias pauseButton: jobPause
+    readonly property alias stopButton: jobStop
+    readonly property alias menuButton: menuButton
+    readonly property alias jobNoteItem: jobNoteText
+    // The time left shows only after Theme.etaSettle of running (the first estimates jump).
+    property bool etaSettled: false
+    property string _etaJob: ""
+    onJobChanged: {
+        const running = job !== null && job.state === "running"
+        const id = running ? job.job : ""
+        if (id !== _etaJob) {
+            etaSettled = false
+            etaTimer.stop()
+            if (running)
+                etaTimer.start()
+        }
+        _etaJob = id
+    }
+    Timer {
+        id: etaTimer
+        interval: Theme.etaSettle
+        onTriggered: detail.etaSettled = true
+    }
+    // Bumped when the job's bytes move: an unknown size's segment steps on it.
+    property int jobTick: 0
+    property real _jobDone: -1
+    readonly property real jobDoneBytes: job !== null ? job.done : -1
+    onJobDoneBytesChanged: if (jobDoneBytes !== _jobDone) { jobTick += 1; _jobDone = jobDoneBytes }
+    // The pill pressed: what it does in its mode.
+    function pillPressed() {
+        switch (pillMode) {
+        case "job":
+            shell.downloads.openList(Theme.keyboard)
+            break
+        case "failed":
+            if (lastJob.verb === "repair")
+                shell.repair(game)
+            else
+                shell.install(game)
+            break
+        case "connect":
+            shell.openSettings()
+            break
+        case "download":
+            shell.install(game)
+            break
+        default:
+            shell.play(game)
+        }
+    }
+    readonly property string pillLabel: {
+        switch (pillMode) {
+        case "job": return Format.jobState(job)
+        //% "Try again"
+        case "failed": return qsTrId("downloads.retry")
+        //% "Connect Epic"
+        case "connect": return qsTrId("epic.connect")
+        }
+        return Format.playLabel(playState, installed)
+    }
+    // The line under the pill: the bytes, the speed and the time left; after a failure why.
+    readonly property string jobNote: job !== null ? Format.jobDetail(job, etaSettled)
+                                        : jobFailed ? Format.installError(lastJob.error || "", game ? game.name : "")
+                                        : ""
     // What the daemon does with the game now ("idle", "launching", "running", "exiting"),
     // and its play time and last play as the latest session left them (the shell's news).
     readonly property string playState: game ? shell.playStateOf(game.gameId) : "idle"
@@ -1102,105 +1192,107 @@ FocusScope {
                             opacity: riseActions.value
                             transform: Translate { y: (detail.plain ? 0 : Theme.openRiseActions) * (1 - riseActions.value) }
 
-                            Button {
+                            // Play, Download, Connect Epic, Try again, or the job itself: one
+                            // pill that changes, never hides (the install UI's plan 3.4). Pressed
+                            // during a job it opens the downloads; the pause is the button beside
+                            // it, so a second click after Download breaks nothing.
+                            PlayPill {
                                 id: playButton
-                                visible: detail.job === null
-                                size: "medium"
-                                variant: "filled"
-                                icon: Format.playIcon(detail.playState, detail.installed)
-                                label: Format.playLabel(detail.playState, detail.installed)
+                                mode: detail.pillMode
+                                label: detail.pillLabel
+                                playIcon: Format.playIcon(detail.playState, true)
+                                progress: Format.jobProgress(detail.job)
+                                tick: detail.jobTick
+                                waiting: detail.jobWaiting
+                                tone: "art"
+                                contentArt: page.onArt
                                 // Off (and out of the Tab order) when there is no Download to
                                 // offer: the line below says why.
-                                enabled: detail.installed || detail.installBlock === ""
-                                Accessible.description: installNote.visible ? installNote.text : ""
-                                onClicked: detail.installed ? detail.shell.play(detail.game) : detail.shell.install(detail.game)
+                                enabled: detail.pillMode !== "download" || detail.installBlock === ""
+                                accessibleName: detail.pillMode === "job"
+                                                //% "Open downloads. “%1”: %2"
+                                                ? qsTrId("game.pill.open_downloads").arg(detail.game ? detail.game.name : "").arg(label)
+                                                : label
+                                Accessible.description: installNote.visible ? installNote.text
+                                                        : jobNoteText.visible ? jobNoteText.text : ""
+                                onClicked: detail.pillPressed()
+                            }
+                            // The job's pause (or resume) and stop, only while it is on (an
+                            // uninstall whose files already go ends by itself: none). Pressed, they
+                            // wait (off) until the job's state moves.
+                            IconButton {
+                                id: jobPause
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: detail.jobStoppable
+                                enabled: !detail.jobWaits
+                                size: Theme.space700
+                                variant: "art"
+                                contentArt: page.onArt
+                                icon: detail.jobCanPause ? "pause" : "download"
+                                tip: detail.jobCanPause
+                                     //% "Pause"
+                                     ? qsTrId("downloads.pause")
+                                     //% "Resume"
+                                     : qsTrId("downloads.resume")
+                                onClicked: if (detail.job) detail.shell.controlJob(detail.jobCanPause ? "pause" : "resume", detail.job)
+                            }
+                            IconButton {
+                                id: jobStop
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: detail.jobStoppable
+                                enabled: !detail.jobWaits
+                                size: Theme.space700
+                                variant: "art"
+                                contentArt: page.onArt
+                                icon: "close"
+                                //% "Stop"
+                                tip: qsTrId("downloads.stop")
+                                onClicked: if (detail.job) detail.shell.controlJob("cancel", detail.job)
                             }
                             // No saves or mods button here (the author, 03.12.2026): the saves have
                             // their own tab under the hero, mods come later. The folder stays, for a
                             // game that is installed: a game that is not has no folder to show.
-                            // A download on its way (Asobia's own): what it does, how far, its
-                            // pause (or go on) and cancel.
-                            Row {
-                                id: jobBlock
-                                visible: detail.job !== null
-                                spacing: Theme.space150
-                                readonly property bool canPause: detail.job !== null
-                                                                 && (detail.job.state === "queued" || detail.job.state === "running"
-                                                                     || detail.job.state === "held")
-                                // An uninstall whose files already go ends by itself: no buttons.
-                                readonly property bool stoppable: detail.job !== null && detail.job.going !== true
-                                // Pressed, and the job's state did not move yet.
-                                readonly property bool waits: detail.shell.jobWaits(detail.job)
-                                readonly property alias pauseButton: jobPause
-                                readonly property alias cancelButton: jobCancel
-                                readonly property alias stateText: jobState
-                                Column {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: Math.min(Theme.downloadsWidth, page.infoW - 2 * (Theme.space700 + Theme.space150))
-                                    spacing: Theme.space75
-                                    M3Text {
-                                        id: jobState
-                                        width: parent.width
-                                        role: "titleMedium"
-                                        color: page.onArt
-                                        elide: Text.ElideRight
-                                        text: Format.jobState(detail.job)
-                                        Accessible.role: Accessible.StaticText
-                                        Accessible.name: text
-                                    }
-                                    DownloadBar {
-                                        width: parent.width
-                                        progress: Format.jobProgress(detail.job)
-                                        waiting: detail.job !== null && detail.job.state !== "running"
-                                        label: jobState.text
-                                    }
-                                    M3Text {
-                                        width: parent.width
-                                        visible: text !== ""
-                                        role: "bodyMedium"
-                                        color: page.onArtQuiet
-                                        elide: Text.ElideRight
-                                        text: Format.jobDetail(detail.job)
-                                    }
-                                }
-                                IconButton {
-                                    id: jobPause
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    visible: jobBlock.stoppable
-                                    enabled: !jobBlock.waits
-                                    size: 56
-                                    variant: "tonal"
-                                    icon: jobBlock.canPause ? "pause" : "play_arrow"
-                                    tip: jobBlock.canPause
-                                         //% "Pause"
-                                         ? qsTrId("downloads.pause")
-                                         //% "Go on"
-                                         : qsTrId("downloads.resume")
-                                    onClicked: if (detail.job) detail.shell.controlJob(jobBlock.canPause ? "pause" : "resume", detail.job)
-                                }
-                                IconButton {
-                                    id: jobCancel
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    visible: jobBlock.stoppable
-                                    enabled: !jobBlock.waits
-                                    size: 56
-                                    variant: "tonal"
-                                    icon: "close"
-                                    //% "Cancel"
-                                    tip: qsTrId("downloads.cancel")
-                                    onClicked: if (detail.job) detail.shell.controlJob("cancel", detail.job)
-                                }
-                            }
                             IconButton {
                                 id: folderButton
+                                anchors.verticalCenter: parent.verticalCenter
                                 visible: detail.shell.installedNow(detail.game)
-                                size: 56
+                                size: Theme.space700
                                 variant: "tonal"
                                 icon: "folder_open"
                                 //% "Game folder"
                                 tip: qsTrId("game.folder")
                                 onClicked: detail.shell.openFolder(detail.game)
                             }
+                            // The same menu as the card's (parts/GameMenu.qml): hide, saves, check
+                            // files, delete from the disk. Only where the daemon has the actions.
+                            IconButton {
+                                id: menuButton
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: detail.backend.canGameActions && detail.game !== null
+                                size: Theme.space700
+                                variant: "tonal"
+                                icon: "more_vert"
+                                //% "More"
+                                tip: qsTrId("game.more")
+                                onClicked: detail.shell.gameMenu.showForPage(detail.game, menuButton,
+                                                                            menuButton.width / 2, menuButton.height)
+                            }
+                        }
+
+                        // Under the pill during a job: "12.9 GB of 38.1 GB · 18 MB/s · about 24
+                        // min" (no time for the first Theme.etaSettle); after a failure why, in
+                        // plain words.
+                        M3Text {
+                            id: jobNoteText
+                            visible: text !== ""
+                            width: Math.min(implicitWidth, page.infoW)
+                            topPadding: Theme.space150
+                            role: "bodyMedium"
+                            color: page.onArtQuiet
+                            wrapMode: Text.Wrap
+                            opacity: riseActions.value
+                            font.features: ({ "tnum": 1 })
+                            text: detail.jobNote
                         }
 
                         // Why there is no Download (protocol 1.14), in plain words.
@@ -1621,24 +1713,44 @@ FocusScope {
                     }
                 ]
                 actions: [
-                    Button {
+                    // The hero's pill again, its own size (no wider than its label needs), once
+                    // the hero's has gone under the bar: the same mode, words and progress.
+                    PlayPill {
                         id: barPlay
                         readonly property real shown: barPlayIn.value
-                        variant: "filled"
-                        icon: playButton.icon
+                        anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                        height: Theme.space500
+                        minWidth: 0
+                        mode: playButton.mode
                         label: playButton.label
-                        Accessible.name: label
+                        playIcon: playButton.playIcon
+                        progress: playButton.progress
+                        tick: playButton.tick
+                        waiting: playButton.waiting
+                        enabled: playButton.enabled
+                        accessibleName: playButton.accessibleName
                         opacity: shown
                         visible: shown > 0.01
-                        onClicked: playButton.clicked()
+                        onClicked: detail.pillPressed()
                         Spring {
                             id: barPlayIn
                             motion: "effectsDefault"
                             epsilon: 0.005
-                            // Not while a job stands where Play is (Play is gone then).
-                            target: topBar.raised && page.playGone && playButton.visible ? 1 : 0
+                            target: topBar.raised && page.playGone ? 1 : 0
                             onTargetChanged: if (Theme.reducedMotion) snap()
                         }
+                    },
+                    // The job's pause beside the bar's pill, as beside the hero's.
+                    IconButton {
+                        id: barPause
+                        anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                        opacity: barPlay.shown
+                        visible: barPlay.visible && detail.jobStoppable
+                        enabled: !detail.jobWaits
+                        variant: "tonal"
+                        icon: jobPause.icon
+                        tip: jobPause.tip
+                        onClicked: jobPause.clicked()
                     }
                 ]
             }
