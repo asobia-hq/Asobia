@@ -2014,10 +2014,6 @@
             <source>Resume</source>
             <translation>Reprendre</translation>
         </message>
-        <message id="downloads.cancel">
-            <source>Cancel</source>
-            <translation>Annuler</translation>
-        </message>
         <message id="game.menu.check_files">
             <source>Check files</source>
             <translation>Vérifier les fichiers</translation>
@@ -2660,6 +2656,10 @@
                 <numerusform>Je vois %n jeu</numerusform>
                 <numerusform>Je vois %n jeux</numerusform>
             </translation>
+        </message>
+        <message id="library.filter_off">
+            <source>Take this filter off</source>
+            <translation>Retirer ce filtre</translation>
         </message>
     </context>
 </TS>

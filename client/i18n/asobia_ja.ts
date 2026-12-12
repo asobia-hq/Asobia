@@ -1996,10 +1996,6 @@
             <source>Resume</source>
             <translation>再開</translation>
         </message>
-        <message id="downloads.cancel">
-            <source>Cancel</source>
-            <translation>キャンセル</translation>
-        </message>
         <message id="game.menu.check_files">
             <source>Check files</source>
             <translation>ファイルを確認</translation>
@@ -2637,6 +2633,10 @@
             <translation>
                 <numerusform>%n 本のゲームが見えます</numerusform>
             </translation>
+        </message>
+        <message id="library.filter_off">
+            <source>Take this filter off</source>
+            <translation>このフィルターを外す</translation>
         </message>
     </context>
 </TS>

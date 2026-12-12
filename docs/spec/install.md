@@ -17,7 +17,7 @@ the fake engine; no OS, no protocol, no store), `crates/asobia-daemon/src/instal
 (the methods, the copy of the saves, the queue's file, the watch of launches),
 `crates/asobia-rpc/src/methods/installs.rs` (the wire types). The window:
 `client/src/install_link.rs`, `client/qml/parts/Downloads.qml`,
-`client/qml/parts/DownloadBar.qml`. Protocol: `ipc.md`, 1.15, feature
+`client/qml/parts/InstallDialog.qml`, kit `ProgressLine` and `PlayPill`. Protocol: `ipc.md`, 1.15, feature
 `installs`.
 
 ```text
@@ -234,6 +234,14 @@ without a copy ("Delete without a copy", `skip`).
   under them. The deletion's question says the files go for good, on a red
   button.
 
+- **A failure's one fix** (`Format.jobFix`: Turn on the games' switch, Pick
+  another drive, Pick a folder, Sign in again, Try now, Try again) is the same
+  on the card's quick button, the game page's pill, the pane's row and the
+  snackbar (`Main.retryJob`); a failure that only waits for the player (the
+  switch off, the disk full midway) keeps the waiting colour and words. The
+  game page's "Connect Epic" and Download of an Epic game before an account
+  ask the consent, sign in, then ask "Download “X”?".
+
 Every string is in the nine translations (drafts but English and Russian).
 The smoke test walks it against the fake daemon (`client/qml/SmokeInstalls.qml`):
 queue, card, the rail's Downloads, Ctrl+J and Esc on the pane, pause and go on
@@ -253,8 +261,9 @@ failed listing, a restart of the daemon mid-job.
   With the fake engine the window's fake daemon marks the game itself.
 - Starting a game legendary installed (`launch.no_plan` until the launch
   through legendary comes).
-- The folder dialog before a download ("needs 45 GB, D has 120 GB free"),
-  forbidden folders, Windows components a game needs, `update_available`.
+- The real daemon's side of the Download dialog ("needs 45 GB, D has 120 GB
+  free", forbidden folders, Windows components a game needs), and
+  `update_available`.
   Epic games go to `Games` in the user's home folder (the daemon's
   `--epic-games-dir` only); legendary checks the free space first
   (`install.no_space`).

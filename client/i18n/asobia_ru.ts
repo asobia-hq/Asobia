@@ -2035,10 +2035,6 @@
             <source>Resume</source>
             <translation>Продолжить</translation>
         </message>
-        <message id="downloads.cancel">
-            <source>Cancel</source>
-            <translation>Отменить</translation>
-        </message>
         <message id="game.menu.check_files">
             <source>Check files</source>
             <translation>Проверить файлы</translation>

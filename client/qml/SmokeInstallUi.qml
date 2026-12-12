@@ -34,6 +34,7 @@ Item {
     readonly property string willow: "epic-willowpass-5c0f3a9d1e2b4c67"
     readonly property string hollow: "steam-900004"
     readonly property string lantern: "steam-900001"
+    readonly property string saltwind: "steam-900005"
     readonly property real gb: 1024 * 1024 * 1024
     property var steps: []
 
@@ -52,7 +53,9 @@ Item {
             job(lighthouse, "install", "paused", 21.5 * gb, 35.8 * gb),
             job(zinnia, "repair", "failed", 1.4 * gb, 3.2 * gb, { error: "install.unreachable" }),
             job(willow, "update", "held", 0.3 * gb, 1.2 * gb),
-            job(hollow, "repair", "running", 0.31 * gb, 0)
+            job(hollow, "repair", "running", 0.31 * gb, 0),
+            // Waiting for the player: the games' switch is off (its line in the waiting colour).
+            job(saltwind, "install", "failed", 4 * gb, 30 * gb, { error: "install.network_off" })
         ]
     }
 

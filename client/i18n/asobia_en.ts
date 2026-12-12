@@ -2017,10 +2017,6 @@
             <source>Resume</source>
             <translation>Resume</translation>
         </message>
-        <message id="downloads.cancel">
-            <source>Cancel</source>
-            <translation>Cancel</translation>
-        </message>
         <message id="game.menu.check_files">
             <source>Check files</source>
             <translation>Check files</translation>

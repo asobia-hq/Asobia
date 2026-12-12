@@ -253,9 +253,12 @@ events thread (`install_link.rs`, `Jobs`: the backend lists the queue at each lo
 events were dropped, applies only the newest listing it asked for and only news newer than it,
 and tries a listing that fails twice more before it lets the news through over what it knew).
 `Backend.installJobs` is the queue as one JSON array, `Main.qml` reads it into `installJobs`,
-`activeJobs` and `jobOf(id)`. The card says what happens under its title and shows a bar on its
-cover (`parts/DownloadBar.qml`); the game page shows the job where Play is, with a pause (or go
-on) and a cancel (their buttons wait, off, until the job's state moves). The rail's Downloads
+`activeJobs` and `jobOf(id)`. The card says what happens under its title and shows a line on its
+cover (kit `ProgressLine`, with its pause above it in a ring); the game page's Play becomes the
+job itself (kit `PlayPill`), with a pause (or resume) and a stop beside it (their buttons wait,
+off, until the job's state moves). Download of a game Asobia downloads itself asks "Download
+“X”?" first (`parts/InstallDialog.qml`) when the daemon can plan; a failure keeps its one fix
+(`Format.jobFix`, `Main.retryJob`) on the card, the page, the pane's row and the snackbar alike. The rail's Downloads
 (kit `NavRail`, `jobs*`) stands above the theme and the settings while a job is on its way or an
 end is not seen yet: a ring of the progress of all jobs by bytes, a count from two jobs on, "!"
 for a failure not seen, `download_done` when all is done and not seen. It, Ctrl+J and Play of a
@@ -659,7 +662,7 @@ taken without its animations running, so a viewer or a dialog that opens with a 
 caught at its start: take those with the visible window.
 
 `ASOBIA_PROBE=installdialog` (`qml/SmokeInstallDialog.qml`, offscreen, the real window shown
-there) saves into `ASOBIA_GALLERY_DIR`: the Download dialog with one, two, three and five
+there) saves into `ASOBIA_GALLERY_DIR`: the Download dialog with one, two, three, four and five
 drives (dark and light, 1280x800; two and three also at 600x800, two at 1920x1080), with no
 drive that has room, a folder of Windows refused, "Download next", two accounts and saves found
 later, and the loading indicator while the room is checked; "Trailers and network" with

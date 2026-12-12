@@ -439,11 +439,8 @@ QtObject {
     readonly property real cardTextHeight: 54          // title and fact under a cover
     readonly property real cardCaptionGap: 8           // from a cover down to its title
     // A download's line (M3's linear progress indicator: a 4 px track), on a cover, on the
-    // game page and in the downloads list; the list's width at most.
+    // game page and in the downloads pane (kit ProgressLine).
     readonly property real downloadBarHeight: 4
-    // The downloads panel's width before the side pane (kit SidePane) takes it over; the
-    // surfaces still read it until they move to the pane's paneFixedExpanded / paneFixedLarge.
-    readonly property real downloadsWidth: 360
     // M3 Expressive progress (kit ProgressLine, CircularProgress, PlayPill): the gap between
     // the fill and the rest of the track, and the stop dot at the track's end (both 4).
     readonly property real progressGap: space50

@@ -1996,10 +1996,6 @@
             <source>Resume</source>
             <translation>继续</translation>
         </message>
-        <message id="downloads.cancel">
-            <source>Cancel</source>
-            <translation>取消</translation>
-        </message>
         <message id="game.menu.check_files">
             <source>Check files</source>
             <translation>检查文件</translation>
@@ -2637,6 +2633,10 @@
             <translation>
                 <numerusform>我看到 %n 款游戏</numerusform>
             </translation>
+        </message>
+        <message id="library.filter_off">
+            <source>Take this filter off</source>
+            <translation>移除此筛选</translation>
         </message>
     </context>
 </TS>

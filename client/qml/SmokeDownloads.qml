@@ -93,8 +93,6 @@ Item {
                         } })
             // ---- step 6: the pane
             for (const s of [[960, 600], [1280, 800], [1920, 1080]]) {
-                if (!dark && s[0] === 1920)
-                    continue
                 const size = s[0] + "x" + s[1]
                 list.push({ name: "pane/busy-" + size + "-" + t, w: s[0], h: s[1], dark: dark,
                             setup: () => { queue(busy, { j5: "failed" }); shell.openDownloads() } })

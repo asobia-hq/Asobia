@@ -1996,10 +1996,6 @@
             <source>Resume</source>
             <translation>계속</translation>
         </message>
-        <message id="downloads.cancel">
-            <source>Cancel</source>
-            <translation>취소</translation>
-        </message>
         <message id="game.menu.check_files">
             <source>Check files</source>
             <translation>파일 확인</translation>
@@ -2637,6 +2633,10 @@
             <translation>
                 <numerusform>게임 %n개가 보여요</numerusform>
             </translation>
+        </message>
+        <message id="library.filter_off">
+            <source>Take this filter off</source>
+            <translation>이 필터 해제</translation>
         </message>
     </context>
 </TS>

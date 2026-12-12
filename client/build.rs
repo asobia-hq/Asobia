@@ -41,7 +41,6 @@ const QML_FILES: &[&str] = &[
     "qml/parts/FilterSheet.qml",
     "qml/parts/LaunchSheet.qml",
     "qml/parts/GameMenu.qml",
-    "qml/parts/DownloadBar.qml",
     "qml/parts/Downloads.qml",
     "qml/parts/WindowControls.qml",
     "qml/parts/AddGame.qml",

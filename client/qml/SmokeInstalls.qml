@@ -416,6 +416,7 @@ Item {
                 // no settings (`fail`): there the switch never reaches it.
                 if (smoke.fake === "fail") {
                     steps = []
+                    Theme.keyboard = false
                     s.done()
                     return "wait"
                 }
@@ -452,6 +453,9 @@ Item {
                 return waitUntil(() => s.job() === null, 5000)
             },
             () => {
+                // The walk pressed keys (Ctrl+J, Enter on a drive): the rest of the smoke test
+                // starts from the mouse, as before it, so a focus that comes back reveals nothing.
+                Theme.keyboard = false
                 s.done()
             }
         ]

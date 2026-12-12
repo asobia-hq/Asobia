@@ -8,7 +8,7 @@ import Asobia.App
 // (parts/EpicCard.qml, parts/EpicAccounts.qml), in the real window on the offscreen platform,
 // saved with grabToImage into ASOBIA_GALLERY_DIR, one PNG per scene:
 //
-//   dialog-<drives>-<theme>-<w>   one, two, three and five drives (three and more in a column)
+//   dialog-<drives>-<theme>-<w>   one, two, three, four and five drives (three and more in a column)
 //   dialog-full, -refused, -next, -accounts, -checking   no drive with room; a folder of
 //                                 Windows; "Download next"; two accounts and saves found later;
 //                                 the loading indicator in Download's place
@@ -50,6 +50,7 @@ Item {
         "1": plan([disk("C", "", 412, 953)], "C", { windowsParts: false }),
         "2": plan([system, games], "D"),
         "3": plan([system, games, disk("E", "Media", 1800, 3726)], "D"),
+        "4": plan([system, games, disk("E", "Media", 1800, 3726), disk("F", "Backup", 3, 465)], "D"),
         "5": plan([system, games, disk("E", "Media", 1800, 3726), disk("F", "Backup", 3, 465),
                    disk("G", "Archive", 600, 1863)], "D"),
         "full": plan([system, disk("D", "Games", 3, 931)], "D"),
@@ -69,7 +70,7 @@ Item {
         const list = []
         for (const dark of [true, false]) {
             const t = dark ? "dark" : "light"
-            for (const n of ["1", "2", "3", "5"])
+            for (const n of ["1", "2", "3", "4", "5"])
                 list.push({ name: "dialog-" + n + "-" + t + "-1280", kind: "dialog", plan: n, dark: dark, w: 1280, h: 800 })
             list.push({ name: "settings-network-" + t, kind: "settings", dark: dark, w: 1280, h: 800 })
             list.push({ name: "states-" + t, kind: "states", dark: dark, w: 1280, h: 900 })
