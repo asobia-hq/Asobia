@@ -228,7 +228,7 @@ Item {
     }
     readonly property bool epicShown: page.backend.canEpic && page.epic.tool !== undefined
     readonly property string epicSignInState: page.epic.signIn ? page.epic.signIn.state : ""
-    readonly property bool epicSigningIn: ["downloading", "waiting", "reading"].indexOf(epicSignInState) >= 0
+    readonly property bool epicSigningIn: ["downloading", "waiting", "waiting_code", "reading"].indexOf(epicSignInState) >= 0
     // The Epic rows: the card (parts/EpicCard.qml: connect, waiting, connected, a sign-in
     // that went), then, once there is an account, "Epic accounts": each account (its games,
     // Sign out; a signed-out one: Sign in), then Add.
@@ -266,7 +266,7 @@ Item {
                         : page.epicSigningIn
                           //% "Waiting for you to sign in to Epic…"
                           ? qsTrId("settings.epic.signing_in")
-                          //% "You sign in in Epic's own window. I'll download Epic games through legendary."
+                          //% "You sign in on Epic's own page. I'll download Epic games through legendary."
                           : qsTrId("settings.epic.add.body"),
             unsupported: unsupported,
             keywords: "epic account legendary add sign in аккаунт эпик добавить войти"

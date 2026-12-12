@@ -677,6 +677,12 @@ QtObject {
         case "epic.other_account": return qsTrId("epic.error.other_account")
         //% "This account is signed in already. To sign in again, sign it out first."
         case "epic.already_signed_in": return qsTrId("epic.error.already_signed_in")
+        //% "I can't find a code in this. Copy the code Epic shows after you sign in, or the whole page, and paste it again."
+        case "epic.code_bad": return qsTrId("epic.error.code_bad")
+        //% "I couldn't open my sign-in window on this computer. Try signing in with the browser."
+        case "epic.window_unavailable": return qsTrId("epic.error.window_unavailable")
+        //% "The sign-in isn't waiting for a code any more. Start it again."
+        case "epic.not_waiting": return qsTrId("epic.error.not_waiting")
         }
         return errorKind(kind)
     }

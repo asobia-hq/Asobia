@@ -31,7 +31,7 @@ client/
     add_game.rs             adding a game of your own: what a drag carries, inspect, add (plain Rust)
     fake_launch.rs          its made-up launches (nothing is ever started)
     fake_install.rs         its queue of downloads: the real queue with the fake engine (nothing is downloaded)
-    fake_epic.rs            its Epic accounts: a made-up legendary and sign-in (no program, no window)
+    fake_epic.rs            its Epic accounts: a made-up legendary and sign-in, both ways (no program, window or browser)
     saves_link.rs           the Saves page: the 1.6 saves.* methods it may call, restore ends (plain Rust)
     fake_saves.rs           the fake daemon's copies, places, pins and restores (nothing on disk)
     library_rows.rs         rows of the grid: search, filters, sort, the stores (plain Rust)
@@ -75,7 +75,8 @@ client/
     parts/SettingsState.qml the settings' values and what each one changes
     parts/SettingsNav.qml   the settings page's list of sections
     parts/SettingsEntry.qml one row of the settings page, made from its data
-    parts/EpicAccounts.qml  Epic accounts: the consent (and legendary's facts), the sign-in's steps, "Epic connected", sign-out
+    parts/EpicAccounts.qml  Epic accounts: the consent (and legendary's facts), the sign-in's steps (Asobia's window or
+                            the browser and a pasted code), "Epic connected", sign-out
     parts/EpicCard.qml      the settings' Epic card: Connect Epic, the wait, the account, a sign-in that went
     parts/InstallDialog.qml "Download “X”?": the drives, the folder, the saves, Windows' parts (draft installs.plan)
     parts/DriveCard.qml     one drive of the Download dialog (kit ChoiceCard with the drive's bar)
@@ -334,7 +335,7 @@ wait for the sign-in (with Cancel), the account (its letter, its name, "I see 42
 letter pops in once), a band for a sign-in that went (Sign in again) and "Couldn't sign in"
 (Try again). Connect, Add and a game's Connect Epic (`Main.qml` `connectEpic`; the game's
 Download asks its question once connected) always ask first: "Connect Epic?", Epic's sign-in
-in a window of its own, the password never seen, only the sign-in kept, and "How it works",
+page in a window of Asobia's, the password never seen, only the sign-in kept, and "How it works",
 which opens About, "Other people's programs" (legendary, its licence and source). Once there
 is an account, "Epic accounts" lists (protocol 1.17, feature `epic_accounts`;
 `docs/spec/legendary.md`) each account with its games and how many are installed, Sign out
@@ -346,14 +347,36 @@ are `parts/EpicAccounts.qml`, hosted by the shell: before legendary is downloade
 also says what legendary is (its version, its licence `GPL-3.0-or-later`, the source of exactly
 that version, that Epic sees it as its own launcher), and only "Open Epic sign-in" sends
 `epic.sign_in {get_tool}`; from the card the dialog closes there and the card waits; then the dialog follows the daemon's steps (downloading legendary,
-waiting while legendary's own sign-in window is open, reading the account) and ends with "Epic
+waiting while Asobia's own sign-in window is open, reading the account) and ends with "Epic
 connected": the account's letter on a circle that grows in on a spring, its name, its games
 and how many are installed. Cancel (or Esc) cancels the sign-in; a failure says why in words,
-with Try again. "About" names legendary with its licence and source. The fake daemon's
+with Try again. "About" names legendary with its licence and source.
+
+The sign-in window is Asobia's (the daemon's helper, named after no store: later stores whose
+program signs in with a code from a web page use it too), never Epic's or legendary's. A daemon
+with protocol 1.18 (feature `epic_sign_in_ways`, `Backend.canEpicWays`) also signs in through
+the system browser:
+
+| Where | What the player sees |
+|---|---|
+| the window waits (dialog or card) | "Sign in with the browser": the window way is cancelled and the browser way starts, in the dialog |
+| the browser way (`waiting_code`) | 1) "Open the sign-in page" (the daemon's `browser_url`, opened only when it is an `https:` address), 2) "After you sign in, Epic shows a page with a code...", the field "Code from Epic" and Sign in (or Enter) |
+| a paste without the code (`epic.code_bad`) | said under the field in the error colour; the sign-in keeps waiting |
+| the window cannot open (`epic.window_unavailable`) | "Sign in through the browser?": why, and the browser way at once (also when the card waited) |
+
+The pasted text is a secret for a few minutes: it lives only in the field, goes to the daemon
+on Sign in (`Backend.epicSignInCode`, `epic.sign_in_code`) and the field is cleared at once; it
+is never kept in a property, never logged, and `epic_link.rs` wipes its own copy once sent
+(text over 4 KiB is refused there, unsent). The fake daemon's
 legendary (`fake_epic.rs`) "downloads" and "signs in" in a few steps
-(`ASOBIA_FAKE_EPIC_STEP_MS`, 400 by default); the `fail` mode fails the first sign-in, the
+(`ASOBIA_FAKE_EPIC_STEP_MS`, 400 by default); its browser way "opens"
+`https://example.invalid/sign-in` and takes only its own made-up code (alone, in a `code=`
+address or in a JSON page), and `Backend.smokeEpicWindow(false)` (smoke test only) makes its
+window unavailable; the `fail` mode fails the first sign-in, the
 `hostile` mode has an account with a 5000-character name full of markup. The smoke test walks
-it at the start of the settings walk (`qml/SmokeSettings.qml`).
+it at the start of the settings walk (`qml/SmokeSettings.qml`; both ways, a bad paste, the
+window unavailable, the keyboard's path and the names; the page button's opener is replaced
+there, so no browser opens). `ASOBIA_PROBE=settingswalk` runs only the settings walk.
 ### Adding a game of your own
 
 A program (`.exe`) or its shortcut (`.lnk`) dropped anywhere on the window, or picked with the

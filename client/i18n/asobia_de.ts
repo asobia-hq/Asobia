@@ -2103,8 +2103,8 @@
             <translation>Ich warte, bis du dich bei Epic anmeldest …</translation>
         </message>
         <message id="settings.epic.add.body">
-            <source>You sign in in Epic's own window. I'll download Epic games through legendary.</source>
-            <translation>Du meldest dich in Epics eigenem Fenster an. Epic-Spiele lade ich über legendary herunter.</translation>
+            <source>You sign in on Epic's own page. I'll download Epic games through legendary.</source>
+            <translation>Du meldest dich auf Epics eigener Seite an. Epic-Spiele lade ich über legendary herunter.</translation>
         </message>
         <message id="settings.licence.legendary">
             <source>Downloads Epic games. A program of its own, downloaded only when you add an Epic account, never changed. Its source: %1</source>
@@ -2225,8 +2225,8 @@
             <translation>Von „%1“ abmelden?</translation>
         </message>
         <message id="epic.ask.body">
-            <source>To download Epic games, I'll download legendary (%1) from GitHub. It's a separate open program; I run it as it is, without changes. Then Epic's own sign-in window opens.</source>
-            <translation>Um Epic-Spiele herunterzuladen, lade ich legendary (%1) von GitHub herunter. Das ist ein eigenes, offenes Programm; ich starte es so, wie es ist, ohne Änderungen. Dann öffnet sich Epics eigenes Anmeldefenster.</translation>
+            <source>To download Epic games, I'll download legendary (%1) from GitHub. It's a separate open program; I run it as it is, without changes. Then I'll open Epic's sign-in page.</source>
+            <translation>Um Epic-Spiele herunterzuladen, lade ich legendary (%1) von GitHub herunter. Das ist ein eigenes, offenes Programm; ich starte es so, wie es ist, ohne Änderungen. Dann öffne ich die Anmeldeseite von Epic.</translation>
         </message>
         <message id="epic.ask.honest">
             <source>Epic will see it as its own launcher. Heroic and others work this way, but Epic never officially allowed it.</source>
@@ -2245,8 +2245,8 @@
             <translation>Ich schaue, welche Spiele dein Konto hat.</translation>
         </message>
         <message id="epic.progress.waiting.body">
-            <source>Epic's sign-in window is open. Sign in there, and I'll take it from here.</source>
-            <translation>Epics Anmeldefenster ist offen. Melde dich dort an, den Rest mache ich.</translation>
+            <source>Sign in to Epic in the Asobia window that opened. I'll take it from here.</source>
+            <translation>Melde dich im Asobia-Fenster, das sich geöffnet hat, bei Epic an. Den Rest mache ich.</translation>
         </message>
         <message id="epic.progress.waiting.as">
             <source>Sign in to Epic as “%1”</source>
@@ -2563,8 +2563,8 @@
             <translation>Ich lade Epic-Spiele selbst herunter, ohne deren Launcher. Aus: Ich lade kein Spiel herunter, und die Downloads warten, bis du es wieder einschaltest.</translation>
         </message>
         <message id="epic.consent.body">
-            <source>I&apos;ll open Epic&apos;s sign-in page in a window of its own. You sign in there, I never see the password. I keep only the sign-in.</source>
-            <translation>Ich öffne Epics Anmeldeseite in einem eigenen Fenster. Du meldest dich dort an, das Passwort sehe ich nie. Ich behalte nur die Anmeldung.</translation>
+            <source>I'll open Epic's sign-in page in a window of mine. You sign in right on Epic's page, I never see the password. I keep only the sign-in.</source>
+            <translation>Ich öffne Epics Anmeldeseite in einem Fenster von mir. Du meldest dich direkt auf Epics Seite an, das Passwort sehe ich nie. Ich behalte nur die Anmeldung.</translation>
         </message>
         <message id="epic.consent.how">
             <source>How it works</source>
@@ -2575,8 +2575,8 @@
             <translation>Epic-Anmeldung öffnen</translation>
         </message>
         <message id="epic.card.waiting">
-            <source>Waiting for you to sign in to Epic in its window</source>
-            <translation>Ich warte, bis du dich im Epic-Fenster anmeldest</translation>
+            <source>Waiting for you to sign in to Epic in the Asobia window</source>
+            <translation>Ich warte, bis du dich im Asobia-Fenster bei Epic anmeldest</translation>
         </message>
         <message id="epic.consent.title">
             <source>Connect Epic?</source>
@@ -2712,6 +2712,54 @@
         <message id="shell.start_later">
             <source>I can't start “%1” myself yet. That's coming soon.</source>
             <translation>„%1“ kann ich noch nicht selbst starten. Das kommt bald.</translation>
+        </message>
+        <message id="epic.error.code_bad">
+            <source>I can't find a code in this. Copy the code Epic shows after you sign in, or the whole page, and paste it again.</source>
+            <translation>Ich finde hier keinen Code. Kopiere den Code, den Epic nach der Anmeldung zeigt, oder die ganze Seite, und füge ihn noch einmal ein.</translation>
+        </message>
+        <message id="epic.error.window_unavailable">
+            <source>I couldn't open my sign-in window on this computer. Try signing in with the browser.</source>
+            <translation>Ich konnte mein Anmeldefenster auf diesem Computer nicht öffnen. Versuch, dich über den Browser anzumelden.</translation>
+        </message>
+        <message id="epic.error.not_waiting">
+            <source>The sign-in isn't waiting for a code any more. Start it again.</source>
+            <translation>Die Anmeldung wartet nicht mehr auf einen Code. Starte sie noch einmal.</translation>
+        </message>
+        <message id="epic.unavailable.title">
+            <source>Sign in through the browser?</source>
+            <translation>Über den Browser anmelden?</translation>
+        </message>
+        <message id="epic.progress.browser.body">
+            <source>Getting Epic's sign-in page ready…</source>
+            <translation>Ich bereite die Anmeldeseite von Epic vor…</translation>
+        </message>
+        <message id="epic.code.step_page">
+            <source>1. Open Epic's sign-in page in your browser and sign in there.</source>
+            <translation>1. Öffne die Anmeldeseite von Epic in deinem Browser und melde dich dort an.</translation>
+        </message>
+        <message id="epic.code.open_page">
+            <source>Open the sign-in page</source>
+            <translation>Anmeldeseite öffnen</translation>
+        </message>
+        <message id="epic.code.step_paste">
+            <source>2. After you sign in, Epic shows a page with a code. Copy the code (or the whole page) and paste it here.</source>
+            <translation>2. Nach der Anmeldung zeigt Epic eine Seite mit einem Code. Kopiere den Code (oder die ganze Seite) und füge ihn hier ein.</translation>
+        </message>
+        <message id="epic.code.label">
+            <source>Code from Epic</source>
+            <translation>Code von Epic</translation>
+        </message>
+        <message id="epic.unavailable.body">
+            <source>I couldn't open my sign-in window on this computer. Let's go through your browser instead: I'll open Epic's sign-in page there, and you bring me the code Epic shows.</source>
+            <translation>Ich konnte mein Anmeldefenster auf diesem Computer nicht öffnen. Lass es uns über deinen Browser machen: Ich öffne dort die Anmeldeseite von Epic, und du bringst mir den Code, den Epic zeigt.</translation>
+        </message>
+        <message id="epic.browser">
+            <source>Sign in with the browser</source>
+            <translation>Mit dem Browser anmelden</translation>
+        </message>
+        <message id="epic.card.waiting_code">
+            <source>Waiting for the code from your browser</source>
+            <translation>Ich warte auf den Code aus deinem Browser</translation>
         </message>
     </context>
 </TS>

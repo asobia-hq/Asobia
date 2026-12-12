@@ -2085,8 +2085,8 @@
             <translation>正在等你登录 Epic…</translation>
         </message>
         <message id="settings.epic.add.body">
-            <source>You sign in in Epic's own window. I'll download Epic games through legendary.</source>
-            <translation>你在 Epic 自己的窗口中登录。我会通过 legendary 下载 Epic 游戏。</translation>
+            <source>You sign in on Epic's own page. I'll download Epic games through legendary.</source>
+            <translation>你在 Epic 自己的页面上登录。我会通过 legendary 下载 Epic 游戏。</translation>
         </message>
         <message id="settings.licence.legendary">
             <source>Downloads Epic games. A program of its own, downloaded only when you add an Epic account, never changed. Its source: %1</source>
@@ -2205,8 +2205,8 @@
             <translation>退出“%1”？</translation>
         </message>
         <message id="epic.ask.body">
-            <source>To download Epic games, I'll download legendary (%1) from GitHub. It's a separate open program; I run it as it is, without changes. Then Epic's own sign-in window opens.</source>
-            <translation>为了下载 Epic 游戏，我会从 GitHub 下载 legendary（%1）。它是一个独立的开源程序，我会原样运行，不做任何修改。之后会打开 Epic 自己的登录窗口。</translation>
+            <source>To download Epic games, I'll download legendary (%1) from GitHub. It's a separate open program; I run it as it is, without changes. Then I'll open Epic's sign-in page.</source>
+            <translation>为了下载 Epic 游戏，我会从 GitHub 下载 legendary（%1）。它是一个独立的开源程序，我会原样运行，不做任何修改。之后我会打开 Epic 的登录页面。</translation>
         </message>
         <message id="epic.ask.honest">
             <source>Epic will see it as its own launcher. Heroic and others work this way, but Epic never officially allowed it.</source>
@@ -2225,8 +2225,8 @@
             <translation>正在查看你的账户里有哪些游戏。</translation>
         </message>
         <message id="epic.progress.waiting.body">
-            <source>Epic's sign-in window is open. Sign in there, and I'll take it from here.</source>
-            <translation>Epic 的登录窗口已打开。在那里登录，剩下的交给我。</translation>
+            <source>Sign in to Epic in the Asobia window that opened. I'll take it from here.</source>
+            <translation>在打开的 Asobia 窗口中登录 Epic。剩下的交给我。</translation>
         </message>
         <message id="epic.progress.waiting.as">
             <source>Sign in to Epic as “%1”</source>
@@ -2541,8 +2541,8 @@
             <translation>我会自己下载 Epic 游戏，不需要它们的启动器。关闭后：我不下载任何游戏，下载会等到你重新开启。</translation>
         </message>
         <message id="epic.consent.body">
-            <source>I&apos;ll open Epic&apos;s sign-in page in a window of its own. You sign in there, I never see the password. I keep only the sign-in.</source>
-            <translation>我会在单独的窗口里打开 Epic 的登录页面。你在那里登录，我永远看不到密码。我只保留登录状态。</translation>
+            <source>I'll open Epic's sign-in page in a window of mine. You sign in right on Epic's page, I never see the password. I keep only the sign-in.</source>
+            <translation>我会在我自己的窗口里打开 Epic 的登录页面。你直接在 Epic 的页面上登录，我永远看不到密码。我只保留登录状态。</translation>
         </message>
         <message id="epic.consent.how">
             <source>How it works</source>
@@ -2553,8 +2553,8 @@
             <translation>打开 Epic 登录</translation>
         </message>
         <message id="epic.card.waiting">
-            <source>Waiting for you to sign in to Epic in its window</source>
-            <translation>正在等你在 Epic 的窗口里登录</translation>
+            <source>Waiting for you to sign in to Epic in the Asobia window</source>
+            <translation>正在等你在 Asobia 的窗口里登录 Epic</translation>
         </message>
         <message id="epic.consent.title">
             <source>Connect Epic?</source>
@@ -2689,6 +2689,54 @@
         <message id="shell.start_later">
             <source>I can't start “%1” myself yet. That's coming soon.</source>
             <translation>我还不能自己启动“%1”。很快就可以了。</translation>
+        </message>
+        <message id="epic.error.code_bad">
+            <source>I can't find a code in this. Copy the code Epic shows after you sign in, or the whole page, and paste it again.</source>
+            <translation>我在这里找不到代码。复制登录后 Epic 显示的代码（或整个页面），再粘贴一次。</translation>
+        </message>
+        <message id="epic.error.window_unavailable">
+            <source>I couldn't open my sign-in window on this computer. Try signing in with the browser.</source>
+            <translation>我无法在这台电脑上打开我的登录窗口。试试用浏览器登录吧。</translation>
+        </message>
+        <message id="epic.error.not_waiting">
+            <source>The sign-in isn't waiting for a code any more. Start it again.</source>
+            <translation>登录已经不再等待代码了。请重新开始。</translation>
+        </message>
+        <message id="epic.unavailable.title">
+            <source>Sign in through the browser?</source>
+            <translation>通过浏览器登录？</translation>
+        </message>
+        <message id="epic.progress.browser.body">
+            <source>Getting Epic's sign-in page ready…</source>
+            <translation>正在准备 Epic 的登录页面…</translation>
+        </message>
+        <message id="epic.code.step_page">
+            <source>1. Open Epic's sign-in page in your browser and sign in there.</source>
+            <translation>1. 在浏览器中打开 Epic 的登录页面并登录。</translation>
+        </message>
+        <message id="epic.code.open_page">
+            <source>Open the sign-in page</source>
+            <translation>打开登录页面</translation>
+        </message>
+        <message id="epic.code.step_paste">
+            <source>2. After you sign in, Epic shows a page with a code. Copy the code (or the whole page) and paste it here.</source>
+            <translation>2. 登录后，Epic 会显示一个带有代码的页面。复制代码（或整个页面）并粘贴到这里。</translation>
+        </message>
+        <message id="epic.code.label">
+            <source>Code from Epic</source>
+            <translation>来自 Epic 的代码</translation>
+        </message>
+        <message id="epic.unavailable.body">
+            <source>I couldn't open my sign-in window on this computer. Let's go through your browser instead: I'll open Epic's sign-in page there, and you bring me the code Epic shows.</source>
+            <translation>我无法在这台电脑上打开我的登录窗口。那就用你的浏览器吧：我会在浏览器里打开 Epic 的登录页面，你把 Epic 显示的代码带回来给我。</translation>
+        </message>
+        <message id="epic.browser">
+            <source>Sign in with the browser</source>
+            <translation>用浏览器登录</translation>
+        </message>
+        <message id="epic.card.waiting_code">
+            <source>Waiting for the code from your browser</source>
+            <translation>正在等待来自浏览器的代码</translation>
         </message>
     </context>
 </TS>

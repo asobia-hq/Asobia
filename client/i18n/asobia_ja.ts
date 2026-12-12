@@ -2085,8 +2085,8 @@
             <translation>Epic へのサインインを待っています…</translation>
         </message>
         <message id="settings.epic.add.body">
-            <source>You sign in in Epic's own window. I'll download Epic games through legendary.</source>
-            <translation>サインインは Epic 自身のウィンドウで行います。Epic のゲームは legendary でダウンロードします。</translation>
+            <source>You sign in on Epic's own page. I'll download Epic games through legendary.</source>
+            <translation>サインインは Epic 自身のページで行います。Epic のゲームは legendary でダウンロードします。</translation>
         </message>
         <message id="settings.licence.legendary">
             <source>Downloads Epic games. A program of its own, downloaded only when you add an Epic account, never changed. Its source: %1</source>
@@ -2205,8 +2205,8 @@
             <translation>「%1」からサインアウトしますか？</translation>
         </message>
         <message id="epic.ask.body">
-            <source>To download Epic games, I'll download legendary (%1) from GitHub. It's a separate open program; I run it as it is, without changes. Then Epic's own sign-in window opens.</source>
-            <translation>Epic のゲームをダウンロードするために、GitHub から legendary（%1）をダウンロードします。独立したオープンなプログラムで、変更せずにそのまま実行します。その後、Epic 自身のサインイン画面が開きます。</translation>
+            <source>To download Epic games, I'll download legendary (%1) from GitHub. It's a separate open program; I run it as it is, without changes. Then I'll open Epic's sign-in page.</source>
+            <translation>Epic のゲームをダウンロードするために、GitHub から legendary（%1）をダウンロードします。独立したオープンなプログラムで、変更せずにそのまま実行します。その後、Epic のサインインページを開きます。</translation>
         </message>
         <message id="epic.ask.honest">
             <source>Epic will see it as its own launcher. Heroic and others work this way, but Epic never officially allowed it.</source>
@@ -2225,8 +2225,8 @@
             <translation>アカウントにどのゲームがあるか確認しています。</translation>
         </message>
         <message id="epic.progress.waiting.body">
-            <source>Epic's sign-in window is open. Sign in there, and I'll take it from here.</source>
-            <translation>Epic のサインイン画面が開いています。そこでサインインしてください。あとは私が続けます。</translation>
+            <source>Sign in to Epic in the Asobia window that opened. I'll take it from here.</source>
+            <translation>開いた Asobia のウィンドウで Epic にサインインしてください。あとは私が続けます。</translation>
         </message>
         <message id="epic.progress.waiting.as">
             <source>Sign in to Epic as “%1”</source>
@@ -2541,8 +2541,8 @@
             <translation>Epic のゲームを、そのランチャーなしで私がダウンロードします。オフ：ゲームは一切ダウンロードせず、もう一度オンにするまで待ちます。</translation>
         </message>
         <message id="epic.consent.body">
-            <source>I&apos;ll open Epic&apos;s sign-in page in a window of its own. You sign in there, I never see the password. I keep only the sign-in.</source>
-            <translation>Epic のサインインページを別のウィンドウで開きます。そこでサインインしてね。パスワードは私には見えません。保存するのはサインインだけです。</translation>
+            <source>I'll open Epic's sign-in page in a window of mine. You sign in right on Epic's page, I never see the password. I keep only the sign-in.</source>
+            <translation>Epic のサインインページを私のウィンドウで開きます。Epic のページで直接サインインしてね。パスワードは私には見えません。保存するのはサインインだけです。</translation>
         </message>
         <message id="epic.consent.how">
             <source>How it works</source>
@@ -2553,8 +2553,8 @@
             <translation>Epic のサインインを開く</translation>
         </message>
         <message id="epic.card.waiting">
-            <source>Waiting for you to sign in to Epic in its window</source>
-            <translation>Epic のウィンドウでサインインするのを待っています</translation>
+            <source>Waiting for you to sign in to Epic in the Asobia window</source>
+            <translation>Asobia のウィンドウで Epic にサインインするのを待っています</translation>
         </message>
         <message id="epic.consent.title">
             <source>Connect Epic?</source>
@@ -2689,6 +2689,54 @@
         <message id="shell.start_later">
             <source>I can't start “%1” myself yet. That's coming soon.</source>
             <translation>「%1」はまだ私から起動できません。もうすぐできるようになります。</translation>
+        </message>
+        <message id="epic.error.code_bad">
+            <source>I can't find a code in this. Copy the code Epic shows after you sign in, or the whole page, and paste it again.</source>
+            <translation>ここにコードが見つかりません。サインイン後に Epic が表示するコード（またはページ全体）をコピーして、もう一度貼り付けてください。</translation>
+        </message>
+        <message id="epic.error.window_unavailable">
+            <source>I couldn't open my sign-in window on this computer. Try signing in with the browser.</source>
+            <translation>このパソコンでは私のサインイン画面を開けませんでした。ブラウザーでサインインしてみてください。</translation>
+        </message>
+        <message id="epic.error.not_waiting">
+            <source>The sign-in isn't waiting for a code any more. Start it again.</source>
+            <translation>サインインはもうコードを待っていません。もう一度始めてください。</translation>
+        </message>
+        <message id="epic.unavailable.title">
+            <source>Sign in through the browser?</source>
+            <translation>ブラウザーでサインインしますか？</translation>
+        </message>
+        <message id="epic.progress.browser.body">
+            <source>Getting Epic's sign-in page ready…</source>
+            <translation>Epic のサインインページを準備しています…</translation>
+        </message>
+        <message id="epic.code.step_page">
+            <source>1. Open Epic's sign-in page in your browser and sign in there.</source>
+            <translation>1. ブラウザーで Epic のサインインページを開いて、そこでサインインしてください。</translation>
+        </message>
+        <message id="epic.code.open_page">
+            <source>Open the sign-in page</source>
+            <translation>サインインページを開く</translation>
+        </message>
+        <message id="epic.code.step_paste">
+            <source>2. After you sign in, Epic shows a page with a code. Copy the code (or the whole page) and paste it here.</source>
+            <translation>2. サインインすると、Epic がコードの書かれたページを表示します。コード（またはページ全体）をコピーして、ここに貼り付けてください。</translation>
+        </message>
+        <message id="epic.code.label">
+            <source>Code from Epic</source>
+            <translation>Epic のコード</translation>
+        </message>
+        <message id="epic.unavailable.body">
+            <source>I couldn't open my sign-in window on this computer. Let's go through your browser instead: I'll open Epic's sign-in page there, and you bring me the code Epic shows.</source>
+            <translation>このパソコンでは私のサインイン画面を開けませんでした。代わりにブラウザーを使いましょう。そこで Epic のサインインページを開くので、Epic が表示するコードを持ってきてください。</translation>
+        </message>
+        <message id="epic.browser">
+            <source>Sign in with the browser</source>
+            <translation>ブラウザーでサインイン</translation>
+        </message>
+        <message id="epic.card.waiting_code">
+            <source>Waiting for the code from your browser</source>
+            <translation>ブラウザーからのコードを待っています</translation>
         </message>
     </context>
 </TS>

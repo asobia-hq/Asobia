@@ -141,7 +141,8 @@ SettingRow {
     // whose sign-in went; Add (kind "epic_add") starts a sign-in. The shell hosts the dialogs
     // (parts/EpicAccounts.qml); the button is handed over, so the focus comes back to it. A
     // sign-in on its way without its dialog (the window came back while it ran) gets Stop on
-    // the Add row: nothing else could end it but legendary's own window.
+    // the Add row: nothing else could end it but the sign-in window (or the browser way's
+    // dialog, which is gone).
     Button {
         id: epicButton
         visible: e.kind === "epic_account" || e.kind === "epic_add"

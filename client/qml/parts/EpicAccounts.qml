@@ -7,24 +7,32 @@ import Asobia.App
 // the whole window and opened from the settings' Epic card (parts/EpicCard.qml) and its
 // "Epic accounts" rows (parts/SettingsEntry.qml), or from a game's "Connect Epic":
 //
-//   Connect or Add             -> "ask", the consent: "Connect Epic?", Epic's own sign-in
-//        window, the password never seen, only the sign-in kept, "How it works" (About,
-//        Other people's programs); with legendary not here yet also what it is (version,
-//        licence, the source of exactly that version) and that Epic sees it as its own
-//        launcher; Open Epic sign-in / Cancel
+//   Connect or Add             -> "ask", the consent: "Connect Epic?", Epic's page in a
+//        window of Asobia's, the password never seen, only the sign-in kept, "How it works"
+//        (About, Other people's programs); with legendary not here yet also what it is
+//        (version, licence, the source of exactly that version) and that Epic sees it as its
+//        own launcher; Open Epic sign-in / Cancel
 //   from the settings' card    -> the card waits and greets itself (`inline`): the dialog
 //        closes once the sign-in started
 //   Open Epic sign-in          -> "progress": downloading legendary, then waiting while
-//        legendary's own sign-in window is open (Epic's page in it), then reading; Cancel or
-//        Esc (a click on the scrim does nothing here: it may only bring this window forward
-//        from Epic's)
+//        Asobia's sign-in window is open (Epic's page in it; the window is not Epic's and is
+//        named after no store), then reading; Cancel or Esc (a click on the scrim does
+//        nothing here: it may only bring this window forward from the sign-in window)
+//   Sign in with the browser   -> (protocol 1.18, `backend.canEpicWays`) the window way is
+//        cancelled and the browser way starts: "code", 1) Open the sign-in page (the system
+//        browser, `browserUrl`), 2) paste the code Epic shows (or its whole page), Sign in;
+//        a paste with no code says so under the field and the sign-in keeps waiting
+//   window unavailable         -> "unavailable": the sign-in window could not open (no
+//        WebView2, say); why, and the browser way at once
 //   done                       -> "connected": the account's picture (its letter for now),
 //        its name, how many games it has and how many are installed; Done
 //   failed                     -> "failed": why, in the window's words; Try again / Close
 //   Sign out                   -> "sign_out": the question first; Sign out / Cancel
 //
-// The steps come from the daemon's state (`backend.epicState`), never guessed here. No code
-// and no token pass through the window: the sign-in happens in legendary's window.
+// The steps come from the daemon's state (`backend.epicState`), never guessed here. No token
+// passes through the window. The browser way's paste is a secret for a few minutes: it lives
+// only in the field, goes to the daemon on Sign in (`backend.epicSignInCode`) and the field
+// is cleared at once; it is never kept in a property or logged.
 ModalDialog {
     id: dialog
 
@@ -53,6 +61,27 @@ ModalDialog {
     property bool forGame: false
     // A sign-in this dialog started ended with an account.
     signal connected()
+
+    // How the sign-in this dialog follows gets its code: "window" (Asobia's sign-in window)
+    // or "browser" (the system browser and a pasted code; protocol 1.18).
+    property string way: "window"
+    // The window way was cancelled to start the browser way, which starts once the daemon
+    // says the window way ended.
+    property bool switching: false
+    // A paste was sent and the daemon did not answer yet.
+    property bool codeSending: false
+    // Why the last paste was refused (`epic.code_bad`, ...), "" when it was not.
+    property string codeError: ""
+    // The daemon has the browser way.
+    readonly property bool canBrowser: backend.canEpicWays
+    // The page the browser way opens: only a plain https address the daemon sent.
+    readonly property string browserUrl: {
+        const url = signIn && phase === "waiting_code" ? signIn.browserUrl || "" : ""
+        return url.indexOf("https://") === 0 ? url : ""
+    }
+    // How a page opens in the system browser (the smoke test puts a recorder in its place:
+    // it never opens a browser).
+    property var openExternally: url => Qt.openUrlExternally(url)
 
     readonly property var epic: {
         try {
@@ -107,19 +136,64 @@ ModalDialog {
         mode = next
         open = true
     }
-    function begin(getTool) {
+    // Starts a sign-in the way asked for ("window" when not given). The browser way always
+    // shows in the dialog: the card has no field for the code.
+    function begin(getTool, wayAsked) {
         errorKind = ""
+        codeError = ""
+        codeSending = false
+        switching = false
+        way = wayAsked === "browser" ? "browser" : "window"
         starting = true
         cancelLater = false
         connecting = true
+        if (way === "browser")
+            inline = false
         if (inline) {
             open = false
-            //% "Waiting for you to sign in to Epic in its window"
+            //% "Waiting for you to sign in to Epic in the Asobia window"
             Accessible.announce(qsTrId("epic.card.waiting"))
         } else {
             show("progress")
         }
-        backend.epicSignIn(getTool, account)
+        backend.epicSignIn(getTool, account, way)
+    }
+    // "Sign in with the browser": a window way on its way is cancelled first (the daemon
+    // runs one sign-in at a time), and the browser way starts once it ended (onPhaseChanged).
+    // `from` gets the focus back when the dialog closes (the card's button).
+    function useBrowser(from) {
+        if (from)
+            returnFocus = from
+        inline = false
+        const running = ["downloading", "waiting"].indexOf(phase) >= 0
+        if (!running && !starting) {
+            begin(toolMissing, "browser")
+            return
+        }
+        way = "browser"
+        codeError = ""
+        switching = true
+        connecting = true
+        show("progress")
+        if (starting)
+            cancelLater = true
+        else
+            backend.epicSignInCancel()
+    }
+    // Sends the field's text as the code and clears the field at once: the text is in no
+    // property of the dialog and goes nowhere else.
+    function sendCode() {
+        if (codeSending || phase !== "waiting_code" || codeInput.text.trim() === "")
+            return
+        codeSending = true
+        codeError = ""
+        const text = codeInput.text
+        codeInput.clear()
+        backend.epicSignInCode(text)
+    }
+    function openPage() {
+        if (browserUrl !== "")
+            openExternally(browserUrl)
     }
     // "How it works": the settings at About, where the programs Asobia runs are listed.
     function showHow() {
@@ -132,24 +206,38 @@ ModalDialog {
                 page.goToSection(index)
         })
     }
-    // Closing while a sign-in is on its way cancels it (legendary's window closes too).
+    // Closing while a sign-in is on its way cancels it (Asobia's sign-in window closes too,
+    // or the wait for a code ends).
     function close() {
-        if (mode === "progress") {
+        if (mode === "progress" || mode === "code") {
+            switching = false
             if (starting)
                 cancelLater = true
-            else if (["downloading", "waiting", "reading"].indexOf(phase) >= 0)
+            else if (["downloading", "waiting", "waiting_code", "reading"].indexOf(phase) >= 0)
                 backend.epicSignInCancel()
         }
+        codeInput.clear()
         open = false
     }
     onDismissed: close()
-    // While legendary's window is open the user works there: a click that brings this window
-    // forward lands on the scrim and must not cancel the sign-in.
-    scrimDismisses: mode !== "progress"
+    // While the sign-in window or the browser is open the user works there: a click that
+    // brings this window forward lands on the scrim and must not cancel the sign-in.
+    scrimDismisses: mode !== "progress" && mode !== "code"
 
     // The daemon's steps move the dialog on.
     onPhaseChanged: {
-        if (connecting && ["done", "failed", "cancelled"].indexOf(phase) >= 0) {
+        const ended = ["done", "failed", "cancelled"].indexOf(phase) >= 0
+        // The window way ended after "Sign in with the browser": the browser way starts now.
+        if (switching && ended) {
+            switching = false
+            if (phase !== "done") {
+                connecting = false
+                if (open)
+                    begin(toolMissing, "browser")
+                return
+            }
+        }
+        if (connecting && ended) {
             connecting = false
             if (phase === "done")
                 connected()
@@ -157,10 +245,25 @@ ModalDialog {
                 open = false
                 return
             }
+            // The sign-in window could not open while the card waited: the dialog comes back
+            // with the browser way.
+            if (!open && phase === "failed" && signIn.error === "epic.window_unavailable" && canBrowser) {
+                errorKind = signIn.error
+                inline = false
+                show("unavailable")
+                return
+            }
         }
-        if (!open || mode !== "progress")
+        if (!open || (mode !== "progress" && mode !== "code"))
             return
-        if (phase === "done") {
+        if (phase === "waiting_code") {
+            if (mode !== "code") {
+                mode = "code"
+                Qt.callLater(focusFirst)
+            }
+        } else if (["downloading", "waiting", "reading"].indexOf(phase) >= 0) {
+            mode = "progress"
+        } else if (phase === "done") {
             mode = "connected"
             // The picture grows from small (with less motion it is simply there).
             if (Theme.reducedMotion)
@@ -171,7 +274,8 @@ ModalDialog {
         } else if (phase === "failed") {
             errorKind = signIn.error || ""
             // legendary went (or cannot be read) since the state was read: ask first.
-            mode = errorKind === "epic.tool_missing" ? "ask" : "failed"
+            mode = errorKind === "epic.tool_missing" ? "ask"
+                 : errorKind === "epic.window_unavailable" && canBrowser ? "unavailable" : "failed"
             Qt.callLater(focusFirst)
         } else if (phase === "cancelled") {
             open = false
@@ -180,22 +284,56 @@ ModalDialog {
     Connections {
         target: dialog.backend
         function onEpicActed(action, kind) {
+            let closedMeanwhile = false
             if (action === "sign_in") {
                 dialog.starting = false
+                closedMeanwhile = dialog.cancelLater
                 const cancel = dialog.cancelLater && kind === ""
                 dialog.cancelLater = false
                 if (cancel)
                     dialog.backend.epicSignInCancel()
             }
-            if (kind === "")
-                return
-            if (action === "sign_in" && dialog.open && dialog.mode === "progress") {
-                // legendary went missing since the state was read: ask first.
-                if (kind === "epic.tool_missing") {
-                    dialog.mode = "ask"
-                } else {
+            if (action === "sign_in_code") {
+                dialog.codeSending = false
+                if (kind === "")
+                    return
+                if (kind === "epic.not_waiting" && dialog.open && dialog.mode === "code") {
+                    // The sign-in that waited is gone (it ran out of time, say).
                     dialog.errorKind = kind
                     dialog.mode = "failed"
+                    Qt.callLater(dialog.focusFirst)
+                } else {
+                    // A wrong paste: said under the field, the sign-in keeps waiting.
+                    dialog.codeError = kind
+                    Qt.callLater(() => codeInput.forceActiveFocus(Qt.OtherFocusReason))
+                }
+                return
+            }
+            if (kind === "")
+                return
+            if (action === "sign_in") {
+                // Refused at once: no sign-in started. A window way refused while it was being
+                // switched for the browser way: the browser way starts now all the same.
+                dialog.connecting = false
+                if (dialog.switching) {
+                    dialog.switching = false
+                    if (dialog.open)
+                        dialog.begin(dialog.toolMissing, "browser")
+                    return
+                }
+                // The card waited in place of the dialog: the refusal comes in the dialog.
+                const shown = dialog.open && (dialog.mode === "progress" || dialog.mode === "code")
+                const fromCard = !dialog.open && dialog.inline && !closedMeanwhile
+                if (!shown && !fromCard)
+                    return
+                // legendary went missing since the state was read: ask first.
+                if (kind === "epic.tool_missing") {
+                    dialog.show("ask")
+                } else {
+                    dialog.errorKind = kind
+                    if (kind === "epic.window_unavailable" && dialog.canBrowser)
+                        dialog.inline = false
+                    dialog.show(kind === "epic.window_unavailable" && dialog.canBrowser ? "unavailable" : "failed")
                 }
                 Qt.callLater(dialog.focusFirst)
             } else if (action === "sign_out") {
@@ -229,6 +367,11 @@ ModalDialog {
             if (account !== "" && accountName !== "") return qsTrId("epic.progress.waiting.as").arg(accountName)
             //% "Sign in to Epic"
             return qsTrId("epic.progress.waiting")
+        case "code":
+            if (account !== "" && accountName !== "") return qsTrId("epic.progress.waiting.as").arg(accountName)
+            return qsTrId("epic.progress.waiting")
+        //% "Sign in through the browser?"
+        case "unavailable": return qsTrId("epic.unavailable.title")
         //% "Epic connected"
         case "connected": return qsTrId("epic.connected.title")
         //% "Epic isn't connected"
@@ -248,7 +391,7 @@ ModalDialog {
             width: parent.width
             role: "bodyLarge"
             wrapMode: Text.Wrap
-            //% "I'll open Epic's sign-in page in a window of its own. You sign in there, I never see the password. I keep only the sign-in."
+            //% "I'll open Epic's sign-in page in a window of mine. You sign in right on Epic's page, I never see the password. I keep only the sign-in."
             text: qsTrId("epic.consent.body")
             Accessible.role: Accessible.StaticText
             Accessible.name: text
@@ -258,7 +401,7 @@ ModalDialog {
             visible: dialog.toolMissing
             role: "bodyMedium"
             wrapMode: Text.Wrap
-            //% "To download Epic games, I'll download legendary (%1) from GitHub. It's a separate open program; I run it as it is, without changes. Then Epic's own sign-in window opens."
+            //% "To download Epic games, I'll download legendary (%1) from GitHub. It's a separate open program; I run it as it is, without changes. Then I'll open Epic's sign-in page."
             text: qsTrId("epic.ask.body").arg(Format.bytes(dialog.tool.size || 0))
             Accessible.role: Accessible.StaticText
             Accessible.name: text
@@ -325,6 +468,7 @@ ModalDialog {
             }
         }
         M3Text {
+            id: progressText
             width: parent.width
             role: "bodyLarge"
             wrapMode: Text.Wrap
@@ -338,12 +482,156 @@ ModalDialog {
                 //% "I'm looking at which games your account has."
                 case "reading": return qsTrId("epic.progress.reading.body")
                 }
-                //% "Epic's sign-in window is open. Sign in there, and I'll take it from here."
+                if (dialog.way === "browser")
+                    //% "Getting Epic's sign-in page ready…"
+                    return qsTrId("epic.progress.browser.body")
+                //% "Sign in to Epic in the Asobia window that opened. I'll take it from here."
                 return qsTrId("epic.progress.waiting.body")
             }
             Accessible.role: Accessible.StaticText
             Accessible.name: text
         }
+    }
+
+    // ---- "code": the browser way. 1) the page, 2) the code pasted back.
+    Column {
+        width: parent ? parent.width : 0
+        spacing: Theme.space200
+        visible: dialog.mode === "code"
+        M3Text {
+            width: parent.width
+            role: "bodyLarge"
+            wrapMode: Text.Wrap
+            //% "1. Open Epic's sign-in page in your browser and sign in there."
+            text: qsTrId("epic.code.step_page")
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+        }
+        Button {
+            id: pageButton
+            variant: "tonal"
+            icon: "link"
+            enabled: dialog.browserUrl !== "" && dialog.mode === "code"
+            //% "Open the sign-in page"
+            label: qsTrId("epic.code.open_page")
+            Accessible.description: dialog.browserUrl
+            onClicked: dialog.openPage()
+        }
+        M3Text {
+            width: parent.width
+            role: "bodyLarge"
+            wrapMode: Text.Wrap
+            //% "2. After you sign in, Epic shows a page with a code. Copy the code (or the whole page) and paste it here."
+            text: qsTrId("epic.code.step_paste")
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+        }
+        // The field for the code: M3's filled text field, in the error colour while a paste
+        // was refused.
+        Item {
+            id: codeField
+            width: parent.width
+            height: Theme.space700
+            readonly property bool focused: codeInput.activeFocus
+            readonly property bool wrong: dialog.codeError !== ""
+            readonly property color accent: wrong ? Theme.error : focused ? Theme.primary : Theme.contentSurfaceVariant
+            Surface {
+                anchors.fill: parent
+                role: "surfaceContainerHighest"
+                topLeftRadius: Theme.cornerExtraSmall
+                topRightRadius: Theme.cornerExtraSmall
+                bottomLeftRadius: 0
+                bottomRightRadius: 0
+                radius: 0
+            }
+            StateLayer {
+                topLeftRadius: Theme.cornerExtraSmall
+                topRightRadius: Theme.cornerExtraSmall
+                bottomLeftRadius: 0
+                bottomRightRadius: 0
+                hovered: codeHover.hovered && !codeField.focused
+            }
+            HoverHandler {
+                id: codeHover
+                cursorShape: Qt.IBeamCursor
+            }
+            TapHandler {
+                onTapped: codeInput.forceActiveFocus(Qt.MouseFocusReason)
+            }
+            M3Text {
+                id: codeLabel
+                x: Theme.space200
+                y: Theme.space100
+                role: "bodySmall"
+                color: codeField.accent
+                //% "Code from Epic"
+                text: qsTrId("epic.code.label")
+            }
+            TextInput {
+                id: codeInput
+                x: Theme.space200
+                y: Theme.space300 + Theme.space25
+                width: codeField.width - 2 * Theme.space200
+                color: Theme.contentSurface
+                selectionColor: Theme.alpha(Theme.primary, 0.4)
+                selectedTextColor: Theme.contentSurface
+                font.family: Theme.flex
+                font.pixelSize: Theme.typeScale.bodyLarge[0]
+                font.letterSpacing: Theme.typeScale.bodyLarge[2]
+                font.variableAxes: ({ "wght": Theme.typeScale.bodyLarge[3], "opsz": Theme.typeScale.bodyLarge[0] })
+                // As M3Text: even glyph spacing in the software renderer too.
+                font.hintingPreference: Font.PreferVerticalHinting
+                renderType: Theme.textRenderType
+                clip: true
+                selectByMouse: true
+                // Above what the daemon reads (4 KiB), so a longer paste is refused in words
+                // rather than cut to a size that may lose the code.
+                maximumLength: 8192
+                inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase | Qt.ImhSensitiveData
+                activeFocusOnTab: dialog.mode === "code"
+                enabled: dialog.mode === "code"
+                Accessible.role: Accessible.EditableText
+                Accessible.name: codeLabel.text
+                Accessible.description: codeField.wrong ? codeErrorText.text : ""
+                // A new paste puts the refusal of the last one away.
+                onTextEdited: dialog.codeError = ""
+                Keys.onReturnPressed: dialog.sendCode()
+                Keys.onEnterPressed: dialog.sendCode()
+            }
+            // The active indicator: thicker while typing, in the error colour after a refusal.
+            Surface {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: codeField.focused || codeField.wrong ? 2 : 1
+                role: codeField.wrong ? "error" : codeField.focused ? "primary" : "contentSurfaceVariant"
+                antialiasing: false
+            }
+        }
+        M3Text {
+            id: codeErrorText
+            width: parent.width
+            visible: codeField.wrong
+            leftPadding: Theme.space200
+            role: "bodySmall"
+            color: Theme.error
+            wrapMode: Text.Wrap
+            text: Format.epicError(dialog.codeError)
+            Accessible.role: Accessible.AlertMessage
+            Accessible.name: text
+        }
+    }
+
+    // ---- "unavailable": the sign-in window could not open; the browser way instead
+    M3Text {
+        width: parent ? parent.width : 0
+        visible: dialog.mode === "unavailable"
+        role: "bodyLarge"
+        wrapMode: Text.Wrap
+        //% "I couldn't open my sign-in window on this computer. Let's go through your browser instead: I'll open Epic's sign-in page there, and you bring me the code Epic shows."
+        text: qsTrId("epic.unavailable.body")
+        Accessible.role: Accessible.StaticText
+        Accessible.name: text
     }
 
     // ---- "connected": the picture, the name, the games
@@ -452,6 +740,18 @@ ModalDialog {
             label: qsTrId("epic.consent.how")
             onClicked: dialog.showHow()
         }
+        // While Asobia's sign-in window waits: the other way, through the browser.
+        Button {
+            id: browserButton
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            visible: dialog.mode === "progress" && dialog.phase === "waiting" && dialog.way === "window"
+                     && !dialog.switching && dialog.canBrowser
+            variant: "text"
+            //% "Sign in with the browser"
+            label: qsTrId("epic.browser")
+            onClicked: dialog.useBrowser(null)
+        }
         Row {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
@@ -465,6 +765,7 @@ ModalDialog {
                     case "ask": return qsTrId("epic.cancel")
                     //% "Close"
                     case "failed": return qsTrId("epic.failed.close")
+                    case "unavailable": return qsTrId("epic.failed.close")
                     }
                     //% "Cancel"
                     return qsTrId("epic.cancel")
@@ -475,11 +776,15 @@ ModalDialog {
                 id: mainButton
                 variant: "filled"
                 visible: dialog.mode !== "progress"
+                enabled: dialog.mode !== "code"
+                         || (codeInput.text.trim() !== "" && !dialog.codeSending && dialog.phase === "waiting_code")
                 icon: ""
                 label: {
                     switch (dialog.mode) {
                     //% "Open Epic sign-in"
                     case "ask": return qsTrId("epic.consent.open")
+                    case "code": return qsTrId("settings.epic.sign_in")
+                    case "unavailable": return qsTrId("epic.browser")
                     //% "Done"
                     case "connected": return qsTrId("epic.connected.done")
                     //% "Try again"
@@ -491,10 +796,18 @@ ModalDialog {
                 onClicked: {
                     switch (dialog.mode) {
                     case "ask":
-                        dialog.begin(dialog.toolMissing)
+                        dialog.begin(dialog.toolMissing, "window")
                         break
                     case "failed":
-                        dialog.begin(dialog.tool.state === "missing" || dialog.tool.state === "bad")
+                        // Again the way that failed (a browser way that ran out of time, say).
+                        dialog.begin(dialog.tool.state === "missing" || dialog.tool.state === "bad",
+                                     dialog.way === "browser" && dialog.canBrowser ? "browser" : "window")
+                        break
+                    case "code":
+                        dialog.sendCode()
+                        break
+                    case "unavailable":
+                        dialog.begin(dialog.toolMissing, "browser")
                         break
                     case "sign_out":
                         dialog.open = false
@@ -511,4 +824,9 @@ ModalDialog {
     readonly property alias mainButton: mainButton
     readonly property alias secondButton: secondButton
     readonly property alias howButton: howButton
+    readonly property alias browserButton: browserButton
+    readonly property alias progressText: progressText
+    readonly property alias pageButton: pageButton
+    readonly property alias codeInput: codeInput
+    readonly property alias codeErrorText: codeErrorText
 }

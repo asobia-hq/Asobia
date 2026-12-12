@@ -9,7 +9,9 @@ import Asobia.App
 //
 //   not connected  -> two lines and Connect Epic (the consent, parts/EpicAccounts.qml; the
 //                     card then waits in place of a dialog)
-//   waiting        -> a loading indicator, "Waiting for you to sign in...", Cancel
+//   waiting        -> a loading indicator, "Waiting for you to sign in...", Cancel; while
+//                     Asobia's sign-in window is open also "Sign in with the browser"
+//                     (protocol 1.18), which goes on in the dialog
 //   connected      -> the first signed-in account's picture (its letter for now), its name,
 //                     how many games I see; the picture pops in once on arrival (with less
 //                     motion it is simply there)
@@ -43,6 +45,7 @@ Surface {
     readonly property var shown: signedIn.length > 0 ? signedIn[0] : null
     readonly property alias connectButton: connectButton
     readonly property alias cancelButton: cancelButton
+    readonly property alias browserButton: browserButton
     readonly property alias againButton: againButton
 
     role: "surfaceContainer"
@@ -128,7 +131,7 @@ Surface {
             onClicked: card.shell.epicAccounts.add(againButton, true, false)
         }
 
-        // ---- waiting for the sign-in in Epic's window
+        // ---- waiting for the sign-in in Asobia's sign-in window (or for the browser's code)
         Item {
             width: parent.width
             visible: card.look === "waiting"
@@ -148,23 +151,40 @@ Surface {
                 anchors.verticalCenter: parent.verticalCenter
                 role: "bodyLarge"
                 wrapMode: Text.Wrap
-                text: card.signIn && card.signIn.state === "downloading"
-                      //% "Getting ready for the Epic sign-in"
-                      ? qsTrId("epic.card.tool")
-                      : card.signIn && card.signIn.state === "reading"
-                        ? qsTrId("epic.progress.reading.body")
-                        //% "Waiting for you to sign in to Epic in its window"
-                        : qsTrId("epic.card.waiting")
+                text: {
+                    switch (card.signIn ? card.signIn.state : "") {
+                    //% "Getting ready for the Epic sign-in"
+                    case "downloading": return qsTrId("epic.card.tool")
+                    case "reading": return qsTrId("epic.progress.reading.body")
+                    //% "Waiting for the code from your browser"
+                    case "waiting_code": return qsTrId("epic.card.waiting_code")
+                    }
+                    //% "Waiting for you to sign in to Epic in the Asobia window"
+                    return qsTrId("epic.card.waiting")
+                }
                 Accessible.role: Accessible.StaticText
                 Accessible.name: text
             }
         }
-        Button {
-            id: cancelButton
+        Row {
             visible: card.look === "waiting"
-            variant: "text"
-            label: qsTrId("epic.cancel")
-            onClicked: card.backend.epicSignInCancel()
+            spacing: Theme.space100
+            Button {
+                id: cancelButton
+                visible: card.look === "waiting"
+                variant: "text"
+                label: qsTrId("epic.cancel")
+                onClicked: card.backend.epicSignInCancel()
+            }
+            // The other way while the sign-in window waits: the dialog takes it over.
+            Button {
+                id: browserButton
+                visible: card.look === "waiting" && card.signIn !== null && card.signIn.state === "waiting"
+                         && card.backend.canEpicWays
+                variant: "text"
+                label: qsTrId("epic.browser")
+                onClicked: card.shell.epicAccounts.useBrowser(browserButton)
+            }
         }
 
         // ---- connected: the picture, the name, the games
