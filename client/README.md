@@ -618,6 +618,17 @@ With less motion on, so each part stands at its state. `ASOBIA_SMOKE_ONLY=instal
 their walk (states, motion and keyboard paths), which the ordinary walk runs after the
 downloads' walk.
 
+`ASOBIA_PROBE=jobs` counts the frames the download parts draw (`qml/SmokeInstallKit.qml`): two
+lines, two rings and two Plays (a known size and an unknown one) in the gallery's window, with
+motion on, and a fake daemon that ticks every 1.5 s. Frames are counted in each state: active
+(new numbers: frames, but none later than 1.1 s after a tick), standing (the same numbers: none),
+paused (waiting, ticks still bumped: none), frozen (one still frame per tick, no spring), the
+window hidden (none) and minimised (no spring; the offscreen platform still draws a minimised
+window, so one still frame per tick). It logs `jobs probe <state>: frames N, ticks N, late N,
+moving N` and fails on more. `smoke.ps1` runs it on the GPU (`QT_QUICK_BACKEND=rhi`) after the
+ordinary scenario; the software renderer draws a ring's new arc in two frames, which the probe
+allows there. It is built on the gallery, not on the window's own surfaces.
+
 `ASOBIA_PROBE=video` and `ASOBIA_PROBE=videobench` (same environment) check clipped video on the
 GPU. The software renderer draws no video, and a grab of a hidden window makes a new graphics
 device every time, so these render `qml/VideoBench.qml` (four card-sized videos: at rest, lit,

@@ -15,6 +15,9 @@ QtObject {
     property real progress: 0
     property int tick: 0
     property bool still: false
+    // The job stands (queued, paused, waiting, failed): a tick moves nothing, so an owner that
+    // bumps `tick` on every daemon tick still draws no frame while it stands.
+    property bool resting: false
     readonly property bool unknown: progress < 0
     // The fill, 0..1 (0 while the size is unknown).
     readonly property real fill: Math.max(0, Math.min(1, fillSpring.value))
@@ -28,11 +31,9 @@ QtObject {
     }
 
     onTickChanged: {
-        if (!unknown)
+        if (!unknown || resting)
             return
         phaseSpring.target = Math.round(phaseSpring.target) + 1
-        if (still)
-            phaseSpring.snap()
     }
     onStillChanged: {
         if (still) {
@@ -45,11 +46,12 @@ QtObject {
         motion: "progressGlide"
         epsilon: 0.0005
         target: m.unknown ? 0 : Math.max(0, Math.min(1, m.progress))
-        onTargetChanged: if (m.still) snap()
+        still: m.still
     }
     property Spring phaseSpring: Spring {
         motion: "progressGlide"
         epsilon: 0.002
         target: 0
+        still: m.still
     }
 }

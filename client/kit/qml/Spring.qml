@@ -22,6 +22,10 @@ FrameAnimation {
     // Stop (and emit `settled`) on the frame the value reaches the target, with no overshoot:
     // for a flight that must end exactly where something else takes over.
     property bool landOnTarget: false
+    // Lands on a new target at once instead of moving (less motion, a hidden owner). Set here
+    // rather than snapping in the owner's own onTargetChanged: that one runs after the spring
+    // has started, and a start and stop in one go still costs the window a frame.
+    property bool still: false
     readonly property bool moving: running
     property bool _ready: false
 
@@ -53,7 +57,14 @@ FrameAnimation {
         value = target
         _ready = true
     }
-    onTargetChanged: if (_ready) kick()
+    onTargetChanged: {
+        if (!_ready)
+            return
+        if (still)
+            snap()
+        else
+            kick()
+    }
 
     onTriggered: {
         let dt = frameTime

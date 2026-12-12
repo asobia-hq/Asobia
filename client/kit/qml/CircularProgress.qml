@@ -51,6 +51,7 @@ Item {
         progress: ring.progress
         tick: ring.tick
         still: ring.still
+        resting: ring.waiting || ring.failed
     }
     ColourSpring {
         id: fillTone

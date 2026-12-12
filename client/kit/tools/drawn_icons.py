@@ -3,6 +3,7 @@
 Run (from the client folder): python -I kit/tools/drawn_icons.py
 It writes kit/qml/DrawnGlyphs.qml: one SVG path per icon name, which the kit's Icon
 draws as a stroke (kit/qml/Icon.qml). Edit the shapes here, never the generated file.
+Solid icons ("add", "pause") are not strokes: Icon.qml draws them as plain bars.
 
 The shapes sit on the Material Symbols grid (24 by 24) and are drawn as strokes of
 width STROKE with round ends and joins, which is how a Rounded symbol of weight 400
@@ -152,19 +153,6 @@ def picture_shape():
     pen.arc(5.5, 5.5, 2, 180, 270)
     pen.close()
     pen.move(7, 17).line(10.5, 12.5).line(13, 15.5).line(14.5, 13.5).line(17, 17)
-    return pen
-
-
-def pause_shape():
-    """Two upright bars (Material's "pause"), as outlines."""
-    pen = Pen()
-    for x in (6.5, 14):
-        pen.move(x + 1, 5.5).line(x + 2.5, 5.5)
-        pen.arc(x + 2.5, 6.5, 1, 270, 360).line(x + 3.5, 17.5)
-        pen.arc(x + 2.5, 17.5, 1, 0, 90).line(x + 1, 18.5)
-        pen.arc(x + 1, 17.5, 1, 90, 180).line(x, 6.5)
-        pen.arc(x + 1, 6.5, 1, 180, 270)
-        pen.close()
     return pen
 
 
@@ -382,7 +370,6 @@ def glyphs():
         "chevron_left": chevron(True),
         "chevron_right": chevron(False),
         "hide_image": with_slash(picture_shape()),
-        "pause": pause_shape(),
         "volume_up": volume_up_shape(),
         "volume_off": with_slash(speaker(Pen())),
         "videocam_off": with_slash(camera_shape()),

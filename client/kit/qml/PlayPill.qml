@@ -111,6 +111,7 @@ Item {
         progress: pill.progress
         tick: pill.tick
         still: pill.still
+        resting: !pill.job || pill.waiting
     }
     // The fill: from the start up to the progress, or for an unknown size a third of the
     // width that moves to the other end on each tick (with less motion it stands in the middle).
@@ -122,7 +123,7 @@ Item {
         motion: "spatialDefault"
         epsilon: 0.5
         target: pill.needed
-        onTargetChanged: if (pill.still) snap()
+        still: pill.still
     }
     Spring {
         id: squeeze

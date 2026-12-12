@@ -16,10 +16,12 @@ Text {
     property int weight: 400    // kept for call sites; the static instances are weight 400
     // Icons the bundled subset of the font has no glyphs for yet (kit/assets/fonts/NOTICE.txt)
     // are drawn here instead. "add" (the plus): two bars of the glyph's own measures (14 by 2
-    // of 24). The others are round strokes on the glyph's 24 by 24 grid (DrawnGlyphs, made by
-    // kit/tools/drawn_icons.py), always in the outline style: `filled` does not change them.
+    // of 24). "pause": two solid bars with round ends (4 by 14 of 24, 4 apart), as the symbol
+    // has them in both styles; drawn as outlines they read as "00". The others are round
+    // strokes on the glyph's 24 by 24 grid (DrawnGlyphs, made by kit/tools/drawn_icons.py),
+    // always in the outline style: `filled` does not change them.
     readonly property string drawnPath: DrawnGlyphs.paths[name] ?? ""
-    readonly property bool drawn: name === "add" || drawnPath !== ""
+    readonly property bool drawn: name === "add" || name === "pause" || drawnPath !== ""
 
     text: drawn ? "" : name
     Repeater {
@@ -31,6 +33,22 @@ Text {
             anchors.centerIn: parent
             width: index === 0 ? long : thick
             height: index === 0 ? thick : long
+            radius: thick / 2
+            color: icon.color
+            antialiasing: true
+        }
+    }
+    Repeater {
+        model: icon.name === "pause" ? 2 : 0
+        delegate: Rectangle {
+            required property int index
+            readonly property real long: Math.round(icon.size * 14 / 24)
+            readonly property real thick: Math.max(2, Math.round(icon.size * 4 / 24))
+            readonly property real apart: Math.max(2, Math.round(icon.size * 4 / 24))
+            x: Math.round((icon.size - 2 * thick - apart) / 2) + index * (thick + apart)
+            y: Math.round((icon.size - long) / 2)
+            width: thick
+            height: long
             radius: thick / 2
             color: icon.color
             antialiasing: true

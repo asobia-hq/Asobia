@@ -401,8 +401,15 @@ Item {
                             && close(l.trackColour.a, Theme.artTrackOpacity, 0.02))
                 l.frozen = true
                 l.failed = true
-                smoke.check("line: on art a failure takes the error that reads there (the dark scheme's)",
+                smoke.check("line: on dark art a failure takes the error that reads there (the dark scheme's)",
                             sameColour(l.fillColour, Theme.darkError))
+                // The light island (dark ink): the light scheme's error, in either theme.
+                const keptInk = l.contentArt
+                l.contentArt = Theme.darkSurface
+                smoke.check("line: on the light island a failure takes the light scheme's error",
+                            sameColour(l.fillColour, Theme.lightError)
+                            && !sameColour(Theme.lightError, Theme.darkError))
+                l.contentArt = keptInk
                 l.waiting = true
                 l.failed = false
                 smoke.check("line: on art waiting is the art's colour at artWaitingOpacity",
@@ -955,8 +962,11 @@ Item {
                                : galleryWindow.scene === "choices" ? choicesScene
                                : galleryWindow.scene === "rail" ? railScene
                                : galleryWindow.scene === "pane" ? paneScene
-                               : galleryWindow.scene === "misc" ? miscScene : null
+                               : galleryWindow.scene === "misc" ? miscScene
+                               : galleryWindow.scene === "jobs" ? jobsScene : null
             }
+            // The jobs probe counts the frames this window draws.
+            onFrameSwapped: if (k.jobsCounting) k.countJobFrame()
         }
     }
     property int choiceCount: 1
@@ -1031,6 +1041,235 @@ Item {
                 smoke.check("install kit gallery: " + sh.name + " grabbed", false)
                 k.failedShots += 1
                 k.nextShot()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ the jobs probe
+    // ASOBIA_PROBE=jobs (plan of the install UI, 2.1: motion only on the daemon's ticks). The
+    // parts of a download (two lines, two rings, two Plays: a known size and an unknown one)
+    // stand in the gallery's window with less motion off, and a fake daemon ticks every
+    // `jobTickMs`. The frames that window draws are counted in each state:
+    // - active: new numbers and a tick each time. Frames, but only around the ticks: none
+    //   later than `jobLateMs` after a tick (the glides are over by then);
+    // - standing: ticks with the same numbers and no tick bump. No frame;
+    // - paused: the jobs waiting, ticks with the same numbers and a tick bump (an owner that
+    //   bumps on every daemon tick). No frame;
+    // - frozen (the window visible, the parts `frozen`): new numbers and a tick each time. No
+    //   frame of motion (no spring runs); a new number lands at once, so one frame per tick
+    //   (two on the software renderer, which draws a ring's new arc in two);
+    // - hidden: the window hidden, new numbers and ticks. No frame, no spring runs;
+    // - minimised: no spring runs. The offscreen platform still draws a minimised window, so
+    //   there a new number costs a frame as when frozen (at most one per tick); a real screen
+    //   draws none. Skipped (the log says so) where the platform does not minimise.
+    // Each state logs "jobs probe <state>: frames N, ticks N, late N, moving N" (moving: 50 ms
+    // samples with a part's spring running); the run fails when paused, standing, frozen or
+    // hidden draws more than allowed. smoke.ps1 runs it on the GPU after the ordinary walk.
+    readonly property int jobTickMs: 1500
+    readonly property int jobLateMs: 1100
+    property real jobP: 0.2
+    property int jobTick: 0
+    property bool jobWaiting: false
+    property bool jobFrozen: false
+    property var jobParts: []
+    // The frames one still change (a number landing at once) may cost.
+    property int jobFramesPerChange: 1
+    property bool jobsCounting: false
+    property int jobFrames: 0
+    property int jobTicks: 0
+    property int jobLate: 0
+    property int jobMoving: 0
+    property real jobLastTick: 0
+    function countJobFrame() {
+        jobFrames += 1
+        if (jobLastTick > 0 && Date.now() - jobLastTick > jobLateMs)
+            jobLate += 1
+    }
+    function anyJobSpringRunning() {
+        return jobParts.some(p => p.motion.fillSpring.running || p.motion.phaseSpring.running)
+    }
+    Timer {
+        id: jobDaemon
+        interval: k.jobTickMs
+        repeat: true
+        // What the next ticks bring: new numbers, and a bump of `tick`.
+        property bool newNumbers: true
+        property bool bump: true
+        onTriggered: {
+            // Without new numbers the tick repeats the old ones: nothing changes.
+            if (newNumbers)
+                k.jobP = Math.min(0.95, k.jobP + 0.05)
+            if (bump)
+                k.jobTick += 1
+            k.jobLastTick = Date.now()
+            if (k.jobsCounting)
+                k.jobTicks += 1
+        }
+    }
+    Timer {
+        id: jobSampler
+        interval: 50
+        repeat: true
+        running: k.jobsCounting
+        onTriggered: if (k.anyJobSpringRunning()) k.jobMoving += 1
+    }
+    // Between the counted states the ticks bring nothing, so a glide never runs into one.
+    function jobQuiet() {
+        jobDaemon.newNumbers = false
+        jobDaemon.bump = false
+        return "next"
+    }
+    function jobPhase(name, newNumbers, bump, ms, verdict) {
+        return [
+            () => {
+                jobDaemon.newNumbers = newNumbers
+                jobDaemon.bump = bump
+                jobFrames = 0
+                jobTicks = 0
+                jobLate = 0
+                jobMoving = 0
+                jobsCounting = true
+                return "next"
+            },
+            ms,
+            () => {
+                jobsCounting = false
+                jobQuiet()
+                backend.log("jobs probe " + name + ": frames " + jobFrames + ", ticks " + jobTicks
+                            + ", late " + jobLate + ", moving " + jobMoving)
+                verdict(jobFrames, jobTicks, jobLate, jobMoving)
+                return "next"
+            }]
+    }
+    function jobsProbe() {
+        smoke.hangGuard.interval = 180000
+        smoke.hangGuard.restart()
+        Theme.reducedMotion = false
+        Theme.setDark(true, false)
+        gallery = galleryComponent.createObject(k)
+        gallery.width = 900
+        gallery.height = 420
+        gallery.scene = "jobs"
+        gallery.visible = true
+        jobDaemon.start()
+        const settle = 1600
+        steps = [].concat(
+            [settle],
+            jobPhase("active", true, true, 6 * jobTickMs, (f, t, late, m) => {
+                smoke.check("jobs probe: active, frames while the numbers move (" + f + " frames, " + t + " ticks)", f > 0 && t > 0)
+                smoke.check("jobs probe: active, no frame later than " + jobLateMs + " ms after a tick (" + late + ")", late === 0)
+            }),
+            [jobQuiet, settle],
+            jobPhase("standing", false, false, 3 * jobTickMs, (f, t, late, m) => {
+                smoke.check("jobs probe: standing numbers, no frame (" + f + ")", f === 0 && m === 0)
+            }),
+            [() => { jobWaiting = true; return "next" }, settle],
+            jobPhase("paused", false, true, 3 * jobTickMs, (f, t, late, m) => {
+                smoke.check("jobs probe: paused, no frame though ticks come (" + f + ")", f === 0 && m === 0)
+            }),
+            [() => { jobFrozen = true; jobWaiting = false; return "next" }, settle],
+            jobPhase("frozen", true, true, 3 * jobTickMs, (f, t, late, m) => {
+                smoke.check("jobs probe: frozen, no spring runs (" + m + " samples)", m === 0)
+                smoke.check("jobs probe: frozen, a new number lands in one still frame per tick, no motion ("
+                            + f + " frames, " + t + " ticks)", f <= t * jobFramesPerChange)
+            }),
+            [() => { jobFrozen = false; return "next" }, settle,
+             () => { gallery.visible = false; return "next" }, 300],
+            jobPhase("hidden", true, true, 3 * jobTickMs, (f, t, late, m) => {
+                smoke.check("jobs probe: window hidden, no frame and no spring (" + f + " frames, " + m + " samples)", f === 0 && m === 0)
+            }),
+            [() => { gallery.visible = true; gallery.showMinimized(); return "next" }, 300,
+             () => {
+                if (gallery.visibility === Window.Minimized)
+                    return "next"
+                backend.log("jobs probe minimised: skipped, the platform (" + Qt.platform.pluginName + ") does not minimise")
+                steps.splice(0, 3)
+                return "next"
+            }],
+            jobPhase("minimised", true, true, 3 * jobTickMs, (f, t, late, m) => {
+                smoke.check("jobs probe: window minimised, no spring runs (" + m + " samples)", m === 0)
+                smoke.check("jobs probe: window minimised, at most one still frame per tick ("
+                            + f + " frames, " + t + " ticks)", f <= t * jobFramesPerChange)
+            }),
+            [() => {
+                jobDaemon.stop()
+                gallery.visible = false
+                smoke.finish()
+                return "next"
+            }])
+        next()
+    }
+    Component {
+        id: jobsScene
+        Item {
+            id: jobsRoot
+            Component.onCompleted: k.jobParts = [knownLine, unknownLine, knownRing, unknownRing, knownPill, unknownPill]
+            Binding {
+                target: k
+                property: "jobFramesPerChange"
+                // The software renderer draws a ring's new arc in two frames (measured
+                // 12.12.2026: one per change with the rings hidden or on the GPU).
+                value: jobsRoot.GraphicsInfo.api === GraphicsInfo.Software ? 2 : 1
+            }
+            Surface {
+                anchors.fill: parent
+                role: "surface"
+            }
+            Column {
+                x: 24
+                y: 24
+                spacing: 24
+                ProgressLine {
+                    id: knownLine
+                    width: Theme.paneFixedLarge
+                    progress: k.jobP
+                    tick: k.jobTick
+                    waiting: k.jobWaiting
+                    frozen: k.jobFrozen
+                }
+                ProgressLine {
+                    id: unknownLine
+                    width: Theme.paneFixedLarge
+                    progress: -1
+                    tick: k.jobTick
+                    waiting: k.jobWaiting
+                    frozen: k.jobFrozen
+                }
+                Row {
+                    spacing: 24
+                    CircularProgress {
+                        id: knownRing
+                        progress: k.jobP
+                        tick: k.jobTick
+                        waiting: k.jobWaiting
+                        frozen: k.jobFrozen
+                    }
+                    CircularProgress {
+                        id: unknownRing
+                        progress: -1
+                        tick: k.jobTick
+                        waiting: k.jobWaiting
+                        frozen: k.jobFrozen
+                    }
+                }
+                PlayPill {
+                    id: knownPill
+                    mode: "job"
+                    label: k.jobWaiting ? k.waitingText : k.percentText(k.jobP)
+                    progress: k.jobP
+                    tick: k.jobTick
+                    waiting: k.jobWaiting
+                    frozen: k.jobFrozen
+                }
+                PlayPill {
+                    id: unknownPill
+                    mode: "job"
+                    label: qsTrId("install.state.saves")
+                    progress: -1
+                    tick: k.jobTick
+                    waiting: k.jobWaiting
+                    frozen: k.jobFrozen
+                }
             }
         }
     }

@@ -60,6 +60,7 @@ Item {
         progress: line.progress
         tick: line.tick
         still: line.still
+        resting: line.waiting || line.failed
     }
     ColourSpring {
         id: fillTone

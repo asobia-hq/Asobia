@@ -130,9 +130,13 @@ QtObject {
     readonly property color darkSurface: _role(roleCount)
     readonly property color darkContentSurface: _role(roleCount + 1)
     readonly property color darkContentSurfaceVariant: _role(roleCount + 2)
-    // A failure on a game's art (kit ProgressLine, CircularProgress): the light theme's
-    // `error` is too dark for the art's dark island.
+    // And one of the light scheme's, in either theme (after the dark extras).
+    readonly property var _lightExtras: [12]
+    // A failure on a game's art (kit ProgressLine, CircularProgress): the error that reads on
+    // it whatever the theme: the dark scheme's (light) on dark art, the light scheme's (dark)
+    // on the light island.
     readonly property color darkError: _role(roleCount + 3)
+    readonly property color lightError: _role(roleCount + 4)
 
     // What stands on a game's art, worked out from the colour the page gives for it
     // (`contentArt`: light on dark art, the light theme's dark ink on a light island):
@@ -143,7 +147,7 @@ QtObject {
         return inkIsLight(contentArt) ? darkSurface : (dark ? contentSurface : surface)
     }
     function artErrorFor(contentArt) {
-        return inkIsLight(contentArt) || dark ? darkError : error
+        return inkIsLight(contentArt) ? darkError : lightError
     }
 
     // packed: "#source,<37 dark roles>,<37 light roles>" from Backend.requestScheme().
@@ -175,9 +179,9 @@ QtObject {
     }
     function _retarget(animate) {
         const scheme = dark ? _schemeDark : _schemeLight
-        if (scheme.length !== roleCount || _schemeDark.length !== roleCount)
+        if (scheme.length !== roleCount || _schemeDark.length !== roleCount || _schemeLight.length !== roleCount)
             return
-        const hex = scheme.concat(_darkExtras.map(i => _schemeDark[i]))
+        const hex = scheme.concat(_darkExtras.map(i => _schemeDark[i]), _lightExtras.map(i => _schemeLight[i]))
         const now = _state
         if (now.hex.length === hex.length && now.hex.every((h, i) => h === hex[i]))
             return

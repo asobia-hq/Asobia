@@ -1010,6 +1010,9 @@ Item {
             // ASOBIA_PROBE=installkit: the gallery of the kit's download parts.
             if (smoke.probe === "installkit")
                 installKit.pictures()
+            // ASOBIA_PROBE=jobs: the frames the download parts draw per state (SmokeInstallKit.qml).
+            if (smoke.probe === "jobs")
+                installKit.jobsProbe()
             if (smoke.probe === "marquee")
                 marqueeProbe.start()
             if (smoke.probe === "picker")
