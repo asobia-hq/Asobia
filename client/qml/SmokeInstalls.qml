@@ -9,12 +9,16 @@ import Asobia.App
 // Zinnia Falls is the Epic game it downloads.
 //
 // It checks: Download of Zinnia Falls queues a job (the snackbar says so) and asks nothing of
-// Zephyr Vale, which keeps no Download; the card says what happens and shows a bar; the
+// Zephyr Vale, which keeps no Download; the card says what happens and shows its line, its
+// quick button turns pause and stands above the line; the
 // downloads button comes, has a name and a keyboard path, opens its list with the focus on the
 // row's first button, and Esc closes it again; pause and go on; the game page shows the job
-// instead of Play; the download ends installed by Asobia, the snackbar says so and the button
-// goes; "Check files" fails in words (the fake store does not answer); "Delete from disk" asks
-// first, says it copies the saves, copies them; Play is refused while the deletion is on its
+// on Play itself (kit PlayPill) with resume and stop beside it; the download ends installed by
+// Asobia, the page's pill is Play again, the snackbar says so and the button goes; "Check
+// files" fails in words (the fake store does not answer) and the card keeps "Didn't work" with
+// Try again; "Delete from disk" asks first, says it copies the saves and that the files go for
+// good, on the danger button, copies them; meanwhile the menu's Check files and Delete are off
+// and say why; Play is refused while the deletion is on its
 // way (and says why); once the files go its row has no pause and no cancel; then the game is
 // not installed again; a cancelled download says what's downloaded stays, and the game stays
 // not installed.
@@ -83,9 +87,16 @@ Item {
             },
             () => {
                 const c = s.card()
-                smoke.check("downloads: the card says it downloads and shows a bar (" + (c ? c.fact : "no card") + ")",
-                            c !== null && c.job !== null && c.jobBar.visible
+                smoke.check("downloads: the card says it downloads and shows its line (" + (c ? c.fact : "no card") + ")",
+                            c !== null && c.job !== null && c.lineJob !== null && c.jobLine.progress >= 0
                             && c.fact.startsWith(qsTrId("install.state.downloading")))
+                const q = c ? c.quickItem : null
+                smoke.check("downloads: the card's quick button is the pause, above the line, its ring round it ("
+                            + (c ? c.quickMode + ", " + c.quickHitItem.Accessible.name : "") + ")",
+                            c !== null && c.quickMode === "pause"
+                            && c.quickHitItem.Accessible.name === qsTrId("card.pause_named").arg(c.name)
+                            && q.y + q.height <= c.coverItem.height - Theme.space150 - Theme.downloadBarHeight - Theme.space100 + 0.5
+                            && !c.jobRing.standalone)
                 const d = shell.downloads
                 smoke.check("downloads: the button shows, named, on the Tab path (" + d.button.label + ")",
                             d.shown && d.visible && d.button.Accessible.name !== "" && d.button.activeFocusOnTab)
@@ -122,26 +133,35 @@ Item {
             1600,
             () => {
                 const detail = shell.gamePage
-                smoke.check("downloads: the page shows the job instead of Play",
-                            detail.jobBlock.visible && !detail.playButton.visible
-                            && detail.jobBlock.stateText.text === qsTrId("install.state.paused")
-                            && detail.jobBlock.pauseButton.Accessible.name === qsTrId("downloads.resume"))
+                const pill = detail.playButton
+                smoke.check("downloads: the page's Play is the job itself, resume and stop beside it ("
+                            + pill.mode + ", " + pill.label + ")",
+                            pill.visible && pill.mode === "job" && pill.waiting
+                            && pill.label === qsTrId("install.state.paused")
+                            && pill.Accessible.name === qsTrId("game.pill.open_downloads").arg(backend.gameName(zinnia)).arg(pill.label)
+                            && detail.pauseButton.visible && detail.pauseButton.icon === "download"
+                            && detail.pauseButton.Accessible.name === qsTrId("downloads.resume")
+                            && detail.stopButton.visible && detail.stopButton.Accessible.name === qsTrId("downloads.stop"))
+                smoke.check("downloads: the page's Tab path: pill, pause, stop",
+                            pill.nextItemInFocusChain(true) === detail.pauseButton
+                            && detail.pauseButton.nextItemInFocusChain(true) === detail.stopButton)
                 smoke.shot("-page-download")
-                detail.jobBlock.pauseButton.clicked()
+                detail.pauseButton.clicked()
                 return waitUntil(() => s.job() !== null && s.job().state === "running", 5000)
             },
             () => {
-                smoke.check("downloads: go on from the page runs the job again",
+                smoke.check("downloads: resume from the page runs the job again",
                             s.job() !== null && s.job().state === "running"
-                            && shell.gamePage.jobBlock.pauseButton.Accessible.name === qsTrId("downloads.pause"))
+                            && shell.gamePage.pauseButton.Accessible.name === qsTrId("downloads.pause")
+                            && !shell.gamePage.playButton.waiting)
                 return waitUntil(() => s.job() === null && backend.isInstalled(zinnia) === 1, 20000)
             },
             () => {
                 smoke.check("downloads: the download ends installed by Asobia",
                             backend.isInstalled(zinnia) === 1 && shell.installedBy(zinnia) === "fake")
-                smoke.check("downloads: the page shows Play again",
-                            !shell.gamePage.jobBlock.visible && shell.gamePage.playButton.visible
-                            && shell.gamePage.installed)
+                smoke.check("downloads: the page's pill is Play again, no pause or stop (" + shell.gamePage.playButton.mode + ")",
+                            shell.gamePage.playButton.mode === "play" && !shell.gamePage.pauseButton.visible
+                            && !shell.gamePage.stopButton.visible && shell.gamePage.installed)
                 return waitUntil(() => shell.snackbar.message === qsTrId("install.done.install").arg(backend.gameName(zinnia)), 3000)
             },
             () => {
@@ -166,6 +186,12 @@ Item {
                 smoke.check("downloads: a failed check of files says why in words (" + shell.snackbar.message + ")",
                             shell.snackbar.message === qsTrId("install.error.unreachable")
                             && backend.isInstalled(zinnia) === 1)
+                const f = s.card()
+                smoke.check("downloads: the card keeps the failure: Didn't work, the line in the error colour, Try again ("
+                            + (f ? f.fact + ", " + f.quickMode : "no card") + ")",
+                            f !== null && f.failed && f.fact === qsTrId("install.state.failed")
+                            && f.jobLine.failed && f.quickMode === "retry"
+                            && f.quickHitItem.Accessible.name === qsTrId("card.retry_named").arg(f.name))
                 const c = s.card()
                 const menu = c ? s.menuFor(c) : null
                 if (menu)
@@ -177,6 +203,9 @@ Item {
                 smoke.check("downloads: Delete from disk asks first and says it copies the saves",
                             menu.uninstallDialog.open && menu.uninstallDialog.title === qsTrId("game.uninstall_confirm.title").arg(backend.gameName(zinnia)))
                 smoke.check("downloads: nothing is deleted before the yes", backend.isInstalled(zinnia) === 1 && s.job() === null)
+                smoke.check("downloads: the question says the files go for good, on the danger button",
+                            menu.uninstallDialog.forGoodText.text === qsTrId("game.uninstall_confirm.for_good")
+                            && menu.uninstallDelete.variant === "danger")
                 smoke.shot("-uninstall-question")
                 menu.uninstallDelete.clicked()
                 return waitUntil(() => s.job() !== null && s.job().stage === "saves", 5000)
@@ -185,6 +214,20 @@ Item {
                 smoke.check("downloads: the saves are copied first (" + Format.jobState(s.job()) + ")",
                             s.job() !== null && s.job().verb === "uninstall"
                             && Format.jobState(s.job()) === qsTrId("install.state.saves"))
+                // Meanwhile the menu keeps Check files and Delete, off, and says why.
+                const c = s.card()
+                const menu = c ? s.menuFor(c) : null
+                const repair = menu ? menu.items[menu.actions.indexOf("repair")] : null
+                const remove = menu ? menu.items[menu.actions.indexOf("uninstall")] : null
+                smoke.check("downloads: while Asobia works on the game, Check files and Delete are off and say why",
+                            repair !== null && remove !== null && repair.enabled === false && remove.enabled === false
+                            && repair.note === qsTrId("game.menu.wait_for_job") && remove.note === repair.note)
+                if (menu) {
+                    const row = menu.rowAt(menu.actions.indexOf("repair"))
+                    smoke.check("downloads: the item that is off still takes the focus and reads its reason",
+                                row !== null && row.focusable && row.Accessible.description === repair.note)
+                    menu.close()
+                }
                 // Play while it is on its way: refused in words, no launch asked for.
                 shell.play(s.game())
                 return waitUntil(() => shell.snackbar.message === qsTrId("shell.play_busy").arg(backend.gameName(zinnia)), 3000)

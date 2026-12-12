@@ -63,6 +63,7 @@ client/
     SmokeAddGame.qml        its walk through adding a game of one's own
     SmokeInstalls.qml       its walk through Asobia's own downloads
     SmokeInstallKit.qml     its walk through the kit's download parts, and their gallery (ASOBIA_PROBE=installkit)
+    SmokeInstallUi.qml      pictures of the window's download surfaces in every state (ASOBIA_PROBE=installui)
     SmokeTabs.qml           its walk through the game page's tabs
     VideoBench.qml          the smoke test's scene of clipped videos (probes, bench)
     SmokeCovers.qml         its check of covers at every screen scale, on the GPU (scene: CoverBench.qml)
@@ -617,6 +618,17 @@ theme, and saves each with `grabToImage` into
 With less motion on, so each part stands at its state. `ASOBIA_SMOKE_ONLY=installkit` runs only
 their walk (states, motion and keyboard paths), which the ordinary walk runs after the
 downloads' walk.
+
+`ASOBIA_PROBE=installui` takes pictures of the window's own download surfaces
+(`qml/SmokeInstallUi.qml`) against the fake daemon: the backend puts made-up jobs in place
+(`Backend.smokeSetJobs`, smoke test only), so cards stand downloading, paused, failed, held and
+of an unknown size at once (lit by the keyboard: the quick button turns pause, resume or Try
+again inside its ring), a done line holding and gone, the "On disk" chip, the game page's
+PlayPill in each mode with pause and stop beside it (and the top bar's copy), the page's menu
+with Check files and Delete off while a job is on, and the deletion's question; dark and light,
+at `ASOBIA_WINDOW`'s size, one PNG per scene into `ASOBIA_GALLERY_DIR`. On the offscreen
+platform all in one run (software: no hero art); with `ASOBIA_PROBE_HIDDEN=1` and
+`QT_QUICK_BACKEND=rhi` one picture per run (`ASOBIA_PROBE_ONLY`), as the GPU draws it.
 
 `ASOBIA_PROBE=jobs` counts the frames the download parts draw (`qml/SmokeInstallKit.qml`): two
 lines, two rings and two Plays (a known size and an unknown one) in the gallery's window, with
