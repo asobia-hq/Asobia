@@ -260,10 +260,12 @@ impl Row {
             accounts: account_rows(game),
             play_state: play_state_name(game.state),
             hidden: game.hidden,
-            install_block: if game.installed {
-                ""
-            } else {
-                game.install_block.map_or("", install_block_name)
+            // An installed game keeps only "start_later" (Asobia downloaded it but cannot
+            // start it yet): Play must not be promised. Every other reason is about Download.
+            install_block: match (game.installed, game.install_block) {
+                (true, Some(InstallBlock::StartLater)) => "start_later",
+                (true, _) => "",
+                (false, block) => block.map_or("", install_block_name),
             },
             installed_by: game
                 .installed_by
@@ -888,6 +890,10 @@ mod tests {
 
     #[test]
     fn a_reason_for_no_download_is_kept_only_for_a_game_that_is_not_installed() {
+        // ... but an installed game Asobia cannot start yet keeps "start_later": no Play is
+        // promised for it (the author's 20 Minutes Till Dawn, 13.12.2026).
+        let mut later = game("j", "Juliett", "epic", true, 0, None);
+        later.install_block = Some(InstallBlock::StartLater);
         let mut owned = game("e", "Echo", "epic", false, 0, None);
         owned.install_block = Some(InstallBlock::Later);
         let mut unplugged = game("f", "Foxtrot", "epic", false, 0, None);
@@ -901,12 +907,15 @@ mod tests {
         }))
         .unwrap();
         let plain = game("i", "India", "steam", false, 0, None);
-        let blocks: Vec<&str> = rows(&[owned, unplugged, odd, newer, plain])
+        let blocks: Vec<&str> = rows(&[owned, unplugged, odd, newer, plain, later])
             .0
             .iter()
             .map(|r| r.install_block)
             .collect();
-        assert_eq!(blocks, ["later", "folder_missing", "", "other", ""]);
+        assert_eq!(
+            blocks,
+            ["later", "folder_missing", "", "other", "", "start_later"]
+        );
     }
 
     #[test]
