@@ -47,16 +47,13 @@ Item {
     property int step: 0
     property bool retried: false
 
-    // Where the store sets the logo (game.get 1.14), on the open page of Lantern Tide (a hero
-    // and a logo, no place of its own): none and bottom_left keep it in its slot above Play,
-    // the three others stand it on the art, centred across it, at the top of its room, in the
-    // middle or at the bottom above the buttons; a box from the store makes it no larger. The
-    // page's own values are put back after. `short`: the window at its least height, where the
-    // logo's least height may be more than its room; it must still stay clear of the back
-    // button and of Play.
+    // The logo on the open page of Lantern Tide (a hero and a logo): in its slot above Play by
+    // the logo's gap, at the column's leading edge, clear of the back button. Whatever place
+    // the store gives it (game.get's logo_position) the page does not use (the author,
+    // 13.12.2026). `short`: the window at its least height, where the logo's least height may be
+    // more than its room; it must still stay clear of the back button and of Play.
     function checkLogoPlaces(d, short) {
         const lb = d.logoBoxItem, play = d.playButton, back = d.backButton
-        const was = [d.logoPin, d.logoWidthPct, d.logoHeightPct]
         const near = (a, b) => Math.abs(a - b) <= 1
         const prefix = short ? "page, short window (" + Math.round(d.height) + " px): " : "page: "
         // Play's column (its row's parent) lays itself out at the next polish: forced here, so
@@ -68,39 +65,19 @@ Item {
         if (!short)
             smoke.check("page: the logo comes before Play for a screen reader (items " + kids.indexOf(lb) + " and "
                         + kids.indexOf(column) + ")", kids.indexOf(lb) >= 0 && kids.indexOf(lb) < kids.indexOf(column))
-        for (const pin of ["", "bottom_left", "upper_center", "center_center", "bottom_center"]) {
-            d.logoPin = pin
-            column.forceLayout()
-            const r = lb.mapToItem(d, 0, 0, lb.width, lb.height)
-            const playTop = play.mapToItem(d, 0, 0).y
-            const roomTop = back.mapToItem(d, 0, back.height).y + Theme.space200
-            const roomBottom = playTop - Theme.gameLogoGap
-            const art = d.heroItem.mapToItem(d, 0, 0, d.heroItem.width, d.heroItem.height)
-            const centred = near(r.x + r.width / 2, art.x + art.width / 2)
-            const inSlot = pin === "" || pin === "bottom_left"
-            const placed = inSlot ? near(r.y + r.height, roomBottom) && !centred
-                         : pin === "upper_center" ? centred && near(r.y, roomTop)
-                         : pin === "center_center" ? centred && near(r.y + r.height / 2, (roomTop + roomBottom) / 2)
-                         : centred && near(r.y + r.height, roomBottom)
-            const backBottom = back.mapToItem(d, 0, back.height).y
-            const clear = short ? r.y >= backBottom && r.y + r.height <= playTop
-                                : r.y >= roomTop - 1 && r.y + r.height <= roomBottom + 1
-            smoke.check(prefix + "the logo placed by the store's word \"" + (pin === "" ? "none" : pin) + "\" ("
-                        + Math.round(r.x) + ", " + Math.round(r.y) + ", " + Math.round(r.width) + " x " + Math.round(r.height)
-                        + "; room " + Math.round(roomTop) + " to " + Math.round(roomBottom) + ", back button to "
-                        + Math.round(backBottom) + ", Play from " + Math.round(playTop) + ")",
-                        lb.visible && d.logoImage.visible && placed && clear)
-        }
-        d.logoPin = "center_center"
-        d.logoWidthPct = 10
-        d.logoHeightPct = 100
-        smoke.check(prefix + "the store's box for the logo makes it no wider than its share of the art ("
-                    + Math.round(lb.width) + " px of " + Math.round(d.heroItem.width) + ")",
-                    lb.width <= d.heroItem.width * 0.10 + 1 && lb.width > 0)
-        d.logoPin = was[0]
-        d.logoWidthPct = was[1]
-        d.logoHeightPct = was[2]
         column.forceLayout()
+        const r = lb.mapToItem(d, 0, 0, lb.width, lb.height)
+        const playAt = play.mapToItem(d, 0, 0)
+        const roomTop = back.mapToItem(d, 0, back.height).y + Theme.space200
+        const roomBottom = playAt.y - Theme.gameLogoGap
+        const backBottom = back.mapToItem(d, 0, back.height).y
+        const clear = short ? r.y >= backBottom && r.y + r.height <= playAt.y
+                            : r.y >= roomTop - 1 && r.y + r.height <= roomBottom + 1
+        smoke.check(prefix + "the logo stands above Play at its leading edge ("
+                    + Math.round(r.x) + ", " + Math.round(r.y) + ", " + Math.round(r.width) + " x " + Math.round(r.height)
+                    + "; room " + Math.round(roomTop) + " to " + Math.round(roomBottom) + ", back button to "
+                    + Math.round(backBottom) + ", Play at " + Math.round(playAt.x) + ", " + Math.round(playAt.y) + ")",
+                    lb.visible && d.logoImage.visible && near(r.y + r.height, roomBottom) && near(r.x, playAt.x) && clear)
     }
 
     function check(name, ok) {
@@ -2922,17 +2899,17 @@ import Asobia.App
                                 ok && detail.onlineTrailer !== "")
                     smoke.check("online trailer: the loading indicator shows while it is on its way", onlineSawIndicator)
                     // Saltwind Harbor has a logo and no hero art, and Steam's place for its logo at
-                    // the bottom centre (src/fake_daemon.rs): centred across the page, above Play
-                    // by the logo's gap, over the game's colours.
+                    // the bottom centre (src/fake_daemon.rs), which the page does not use: above
+                    // Play by the logo's gap, at its leading edge, over the game's colours.
                     const lb = detail.logoBoxItem, play = detail.playButton
                     const r = lb.mapToItem(detail, 0, 0, lb.width, lb.height)
-                    const playTop = play.mapToItem(detail, 0, 0).y
-                    smoke.check("page without hero art: the logo stands where the store sets it (" + (detail.logoPin || "none")
-                                + ", " + Math.round(r.x) + ", " + Math.round(r.y) + ", " + Math.round(r.width) + " x "
-                                + Math.round(r.height) + "; Play from " + Math.round(playTop) + ")",
-                                detail.logoPin === "bottom_center" && detail.hero === "" && detail.logoImage.visible
-                                && Math.abs(r.x + r.width / 2 - detail.heroItem.width / 2) <= 1
-                                && Math.abs(r.y + r.height - (playTop - Theme.gameLogoGap)) <= 1)
+                    const playAt = play.mapToItem(detail, 0, 0)
+                    smoke.check("page without hero art: the logo stands above Play, not where the store sets it ("
+                                + Math.round(r.x) + ", " + Math.round(r.y) + ", " + Math.round(r.width) + " x "
+                                + Math.round(r.height) + "; Play at " + Math.round(playAt.x) + ", " + Math.round(playAt.y) + ")",
+                                detail.hero === "" && detail.logoImage.visible
+                                && Math.abs(r.x - playAt.x) <= 1
+                                && Math.abs(r.y + r.height - (playAt.y - Theme.gameLogoGap)) <= 1)
                     if (smoke.backend.env("ASOBIA_FAKE_ONLINE_TRAILER") !== "")
                         return undefined
                     smoke.check("online trailer: it plays before the download is complete (the download was "
@@ -4099,11 +4076,15 @@ import Asobia.App
                     smoke.check("less motion: the hero art is not zoomed",
                                 flight.maxZoom <= 1.0001)
                     smoke.check("less motion: the card keeps its cover (no window flies)", shell.flyingId === "")
-                    smoke.check("page: the logo's place comes from game.get (Paper Comet: " + (d.logoPin || "none") + ", "
-                                + d.logoWidthPct + " x " + d.logoHeightPct + " %)",
-                                d.logoPin === "center_center" && d.logoWidthPct === 40 && d.logoHeightPct === 60
-                                && d.logoBoxItem.visible
-                                && Math.abs(d.logoBoxItem.x + d.logoBoxItem.width / 2 - d.heroItem.width / 2) <= 1)
+                    // Paper Comet's store says the middle of the art, 40 x 60 % (src/fake_daemon.rs):
+                    // the page keeps its logo above Play all the same.
+                    const pcPlay = d.playButton.mapToItem(d, 0, 0)
+                    const pcLogo = d.logoBoxItem.mapToItem(d, 0, 0, d.logoBoxItem.width, d.logoBoxItem.height)
+                    smoke.check("page: the store's place for the logo is not used, it stands above Play (Paper Comet: "
+                                + Math.round(pcLogo.x) + ", " + Math.round(pcLogo.y + pcLogo.height) + "; Play at "
+                                + Math.round(pcPlay.x) + ", " + Math.round(pcPlay.y) + ")",
+                                d.logoBoxItem.visible && Math.abs(pcLogo.x - pcPlay.x) <= 1
+                                && Math.abs(pcLogo.y + pcLogo.height - (pcPlay.y - Theme.gameLogoGap)) <= 1)
                     smoke.shot("-less-motion-open")
                     shell.closeDetail()
                 },

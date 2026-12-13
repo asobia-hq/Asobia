@@ -1707,21 +1707,14 @@ carry paths on purpose and never go into a log or an error.
 store sets the game's logo on its wide art (Steam's `logo_position` from
 appinfo, `providers.md` "Store art"), sent only with a logo of that store
 (the daemon has it for Steam games; the last Steam scan's, held in memory,
-so a page opened before the first scan of a run has none). `bottom_left`,
-or none, is the page's own place: in the column at the bottom left, above
-Play. `upper_center`, `center_center` and `bottom_center` stand the logo
-on the art by itself, centred across it: at the top of the room under the
-back button, in the middle of that room, or at its bottom above the
-buttons (the buttons and the meta line stay at the bottom left).
-`width_pct` and `height_pct` are the box the store gives the logo, as a
-share of the width and the height of the hero's box (the area the art is
-drawn to fill, cropped as it must be, as Steam's own library measures
-it): the logo is never larger than that box, nor than the page's own
-limits (it is still sized by its area). A pin the window does not know
-(from a newer daemon) is read as none. The window reads the place
-leniently: a percent with a fraction is rounded, one that is no number is
-not said, and a place that does not read at all is none; it never fails
-the whole `game.get`. A daemon before 1.14 leaves the field out.
+so a page opened before the first scan of a run has none). The window
+does not use it since 13.12.2026: its logo always stands in the column at
+the bottom left, above Play (Steam's Play is on a bar under the art, the
+window's is on the art; a logo in the middle came apart from it). The
+field stays for other windows and for later. It reads leniently: a
+percent with a fraction is rounded, one that is no number is not said,
+and a place that does not read at all is none; it never fails the whole
+`game.get`. A daemon before 1.14 leaves the field out.
 
 **Launching** (1.4, feature `launch`). `game.launch` starts a game through the
 launch pipeline (`docs/spec/launch.md`: a copy of the saves before, follow the game,

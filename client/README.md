@@ -613,8 +613,7 @@ on the cover's rectangle, its spring swings past by less than 1 %, the hero art 
 its zoom, the library recedes and blurs during the motion only (no blur once covered, none at
 rest), the window casts a shadow while it flies, the logo, the actions and the ledger rise in
 that order, the page at rest is drawn without the window's texture, the hero and the logo
-from `game.get` load, the logo stands where the store sets it (all four places and none, the
-store's box), the art stands still at rest with the page's top-left corner rounded over it, Play is the 56 px pill, the ledger lists the accounts
+from `game.get` load, the logo stands above Play whatever place the store gives it, the art stands still at rest with the page's top-left corner rounded over it, Play is the 56 px pill, the ledger lists the accounts
 and the snapshots, the art ends in exactly the page's colour; on Back the content is gone
 before the window has shrunk much and the window lands on the cover; a game with only a
 cover, one with nothing (the game's colours) and one that is not installed (Download, the
@@ -1301,16 +1300,13 @@ The QML rules of the agent notes apply; the short version:
   add-ons, achievements or theme card until the daemon has them; one tab of content is no tab
   bar. The header's stand-ins: no hero, the cover blurred into a field of its colours, or the
   game's colours; no logo, the title in words.
-- **The logo stands where the store sets it** (`game.get`'s `logo_position`, protocol 1.14;
-  Steam's `logo_position` from appinfo). None or `bottom_left`: in its slot of the column at
-  the bottom left, above Play (`logoSlot` in `pages/Game.qml`). `upper_center`,
-  `center_center` and `bottom_center`: the logo leaves the column (`page.logoFree`) and stands
-  on the art centred across it, at the top of the room under the back button, in its middle,
-  or at its bottom `Theme.gameLogoGap` above the buttons; the buttons and the meta line stay at
-  the bottom left. The store's box (`width_pct`, `height_pct` of the art) only caps its size:
-  the logo is still sized by its area within the page's limits. The smoke test moves Lantern
-  Tide's logo through the four places and none, checks the box, and reads Paper Comet's place
-  from the fake daemon.
+- **The logo always stands above Play**, in its slot of the column at the bottom left
+  (`logoSlot` in `pages/Game.qml`), sized by its area within the page's limits. The store's
+  place for it (`game.get`'s `logo_position`, protocol 1.14; Steam's from appinfo) is not used:
+  Steam's Play is on a bar under the art, ours is on the art, and a logo in the middle came
+  apart from it and covered the art (the author, 13.12.2026; it followed the store from
+  12.12.2026). The smoke test checks Lantern Tide's logo, and Paper Comet's and Saltwind
+  Harbor's, whose stores (the fake daemon) give other places.
 - **Effects cost nothing at rest.** The library's blur (a `MultiEffect` layer) and the
   window's texture exist only while the page grows or shrinks; at rest nothing on the page
   moves except the trailer.
