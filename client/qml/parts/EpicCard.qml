@@ -11,7 +11,9 @@ import Asobia.App
 //                     card then waits in place of a dialog)
 //   waiting        -> a loading indicator, "Waiting for you to sign in...", Cancel; while
 //                     Asobia's sign-in window is open also "Sign in with the browser"
-//                     (protocol 1.18), which goes on in the dialog
+//                     (protocol 1.18), which goes on in the dialog; while the browser way
+//                     waits for the code, "Paste the code" (the dialog's field again, when
+//                     the dialog went: the window came back, say)
 //   connected      -> the first signed-in account's picture (its letter for now), its name,
 //                     how many games I see; the picture pops in once on arrival (with less
 //                     motion it is simply there)
@@ -46,6 +48,7 @@ Surface {
     readonly property alias connectButton: connectButton
     readonly property alias cancelButton: cancelButton
     readonly property alias browserButton: browserButton
+    readonly property alias pasteButton: pasteButton
     readonly property alias againButton: againButton
 
     role: "surfaceContainer"
@@ -184,6 +187,15 @@ Surface {
                 variant: "text"
                 label: qsTrId("epic.browser")
                 onClicked: card.shell.epicAccounts.useBrowser(browserButton)
+            }
+            // The browser way waits for the code: the field for it, in the dialog.
+            Button {
+                id: pasteButton
+                visible: card.look === "waiting" && card.signIn !== null && card.signIn.state === "waiting_code"
+                variant: "tonal"
+                //% "Paste the code"
+                label: qsTrId("epic.card.paste_code")
+                onClicked: card.shell.epicAccounts.showCode(pasteButton)
             }
         }
 

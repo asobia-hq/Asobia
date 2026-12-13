@@ -591,8 +591,10 @@ impl Epic {
         }
     }
 
-    /// The browser way: waits for `epic.sign_in_code` to hand a code, up to [`CODE_WAIT`].
+    /// The browser way: waits for `epic.sign_in_code` to hand a code, as long as the window
+    /// way waits ([`CODE_WAIT`], [`SignInWindow::wait`]).
     fn wait_for_paste(&self, stop: &dyn Fn() -> bool) -> Result<Code, CodeError> {
+        let wait = self.window.wait();
         let started = Instant::now();
         let outcome = loop {
             if let Some(code) = self.slot().pasted.take() {
@@ -601,7 +603,7 @@ impl Epic {
             if stop() {
                 break Err(CodeError::Cancelled);
             }
-            if started.elapsed() > CODE_WAIT {
+            if started.elapsed() > wait {
                 break Err(CodeError::TimedOut);
             }
             std::thread::sleep(Duration::from_millis(50));

@@ -57,6 +57,9 @@ $global:AsobiaDaemonExe = Join-Path $env:CARGO_TARGET_DIR 'release\asobia-daemon
 $global:AsobiaSteamPluginExe = Join-Path $env:CARGO_TARGET_DIR 'release\asobia-plugin-steam.exe'
 # The Epic provider, the same way (the daemon starts it only when Epic's data folder is there).
 $global:AsobiaEpicPluginExe = Join-Path $env:CARGO_TARGET_DIR 'release\asobia-plugin-epic.exe'
+# Asobia's sign-in window (docs/spec/sign-in-window.md): the daemon looks for it next to itself
+# only; without it the window way of signing in is "unavailable" and only the browser way works.
+$global:AsobiaSignInExe = Join-Path $env:CARGO_TARGET_DIR 'release\asobia-signin.exe'
 # The fake daemon gives a few games our synthetic trailers (src/fake_daemon.rs); a folder set
 # beforehand wins.
 if ($null -eq $env:ASOBIA_FAKE_TRAILERS) {

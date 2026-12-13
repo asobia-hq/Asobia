@@ -2738,5 +2738,9 @@
             <source>Waiting for the code from your browser</source>
             <translation>브라우저에서 코드가 오기를 기다리고 있어요</translation>
         </message>
+        <message id="epic.card.paste_code">
+            <source>Paste the code</source>
+            <translation>코드 붙여넣기</translation>
+        </message>
     </context>
 </TS>

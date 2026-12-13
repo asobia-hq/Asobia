@@ -3,9 +3,9 @@
 //! the code shows up. There is no other way to make one: the window program and the daemon
 //! name a recipe by its id ([`find`]), never by an address.
 //!
-//! | Recipe | Store's program | The window opens | The code is caught | Code |
-//! |---|---|---|---|---|
-//! | `epic` | legendary (`auth --code <code>`) | Epic's sign-in page, as Epic's launcher (`EpicGamesLauncher` in the user agent) | the redirect to `https://localhost/launcher/authorized?code=<code>` (never loaded), or the JSON page `https://www.epicgames.com/id/api/redirect` (its `authorizationCode`) | 32 hex digits |
+//! | Recipe | Store's program | The window opens | The code is caught | Store's own pages | Code |
+//! |---|---|---|---|---|---|
+//! | `epic` | legendary (`auth --code <code>`) | Epic's sign-in page, as Epic's launcher (`EpicGamesLauncher` in the user agent) | the redirect to `https://localhost/launcher/authorized?code=<code>` (never loaded), or the JSON page `https://www.epicgames.com/id/api/redirect` (its `authorizationCode`) | `www.epicgames.com`, `epicgames.com` | 32 hex digits |
 //!
 //! **The next rows** (written down, not added: each needs its own check of the store's
 //! flow before it goes in):
@@ -77,6 +77,10 @@ pub struct Recipe {
     pub redirects: &'static [Redirect],
     /// The pages that show the code as JSON.
     pub pages: &'static [JsonPage],
+    /// The hosts of the store's own sign-in pages, exact and lowercase. The window takes a
+    /// redirect only while it shows a page of one of them: any other page could start the
+    /// redirect with a code of its own (`catch::navigation_from`).
+    pub origins: &'static [&'static str],
 }
 
 /// Epic Games, for legendary.
@@ -98,6 +102,9 @@ pub const EPIC: Recipe = Recipe {
         path: "/id/api/redirect",
         field: "authorizationCode",
     }],
+    // Epic's sign-in pages (`/id/login`, `/id/api/redirect`) and the bare domain, which
+    // sends to them.
+    origins: &["www.epicgames.com", "epicgames.com"],
 };
 
 /// Every recipe.
@@ -131,6 +138,16 @@ mod tests {
             for p in recipe.pages {
                 assert_eq!(p.host, p.host.to_ascii_lowercase());
                 assert!(p.path.starts_with('/'));
+                // The JSON page is one of the store's own pages.
+                assert!(recipe.origins.contains(&p.host), "{}", p.host);
+            }
+            // The page the window opens is one of the store's own.
+            let window = url::Url::parse(recipe.window_url).unwrap_or_else(|e| panic!("{e}"));
+            assert!(recipe.origins.iter().any(|o| window.host_str() == Some(*o)));
+            for origin in recipe.origins {
+                assert_eq!(*origin, origin.to_ascii_lowercase());
+                // A catch host is never one of the store's own pages.
+                assert!(recipe.redirects.iter().all(|r| r.host != *origin));
             }
         }
     }

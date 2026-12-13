@@ -480,7 +480,11 @@ Item {
                             && Qt.colorEqual(d.codeErrorText.color, Theme.error)
                             && d.codeErrorText.text === qsTrId("epic.error.code_bad")
                             && d.phase === "waiting_code" && d.mode === "code" && d.open)
-                smoke.check("epic: the field is cleared once sent", d.codeInput.text === "")
+                smoke.check("epic: the field is cleared once sent, its undo history too",
+                            d.codeInput.text === "" && !d.codeInput.canUndo)
+                smoke.check("epic: the page button's description is only where it leads ("
+                            + d.pageButton.Accessible.description + ")",
+                            d.pageButton.Accessible.description === "example.invalid")
                 smoke.shot("-epic-code-bad")
             },
             // The picture is taken at the next frame: the next paste waits for it.
@@ -495,8 +499,8 @@ Item {
             () => {
                 const d = shell.epicAccounts
                 smoke.check("epic: the pasted page signs in (" + d.mode + ")",
-                            d.mode === "connected" && d.codeInput.text === "" && d.codeError === ""
-                            && epicRows() === s.epicBefore + 1)
+                            d.mode === "connected" && d.codeInput.text === "" && !d.codeInput.canUndo
+                            && d.codeError === "" && epicRows() === s.epicBefore + 1)
                 s.browserAccount = d.signIn ? d.signIn.account : ""
                 click(d.mainButton)
             },
@@ -584,6 +588,31 @@ Item {
             () => {
                 smoke.check("epic: the card's browser way goes on in the dialog",
                             shell.epicAccounts.open && shell.epicAccounts.mode === "code")
+                // The dialog goes while the sign-in waits on (as after the window came back
+                // to a daemon that waits): the card brings the field back.
+                shell.epicAccounts.open = false
+            },
+            300,
+            () => {
+                const card = epicCard()
+                smoke.check("epic: while the browser way waits, the card offers the field again, with a name",
+                            card !== null && card.look === "waiting" && shell.epicAccounts.phase === "waiting_code"
+                            && card.pasteButton.visible && !card.browserButton.visible
+                            && card.pasteButton.Accessible.name === qsTrId("epic.card.paste_code"))
+                if (card)
+                    reveal(card.pasteButton)
+            },
+            150,
+            () => {
+                const card = epicCard()
+                if (card)
+                    click(card.pasteButton)
+            },
+            () => waitUntil(() => shell.epicAccounts.open && shell.epicAccounts.mode === "code", 3000),
+            () => {
+                smoke.check("epic: Paste the code opens the field for the same sign-in",
+                            shell.epicAccounts.open && shell.epicAccounts.mode === "code"
+                            && shell.epicAccounts.phase === "waiting_code")
                 click(shell.epicAccounts.secondButton)
             },
             () => waitUntil(() => !shell.epicAccounts.open && shell.epicAccounts.phase === "cancelled", 4000),

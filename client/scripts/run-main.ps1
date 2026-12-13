@@ -70,7 +70,7 @@ if ($Rebuild -or $built -ne $commit -or -not (Test-Path $appUi)) {
         cargo build --release
         if ($LASTEXITCODE -ne 0) { $failed = 'the window' }
         if (-not $failed) {
-            cargo build --release -p asobia-daemon -p asobia-plugin-steam -p asobia-plugin-epic `
+            cargo build --release -p asobia-daemon -p asobia-plugin-steam -p asobia-plugin-epic -p asobia-signin `
                 --manifest-path (Join-Path $src 'Cargo.toml')
             if ($LASTEXITCODE -ne 0) { $failed = 'the daemon' }
         }
@@ -84,7 +84,8 @@ if ($Rebuild -or $built -ne $commit -or -not (Test-Path $appUi)) {
             Write-Host "The window or daemon of main is still running: close the window, wait half a minute for the daemon, then start again to get $commit." -ForegroundColor Yellow
         } else {
             New-Item -ItemType Directory -Force -Path $app | Out-Null
-            foreach ($exe in 'asobia-ui.exe', 'asobia-daemon.exe', 'asobia-plugin-steam.exe', 'asobia-plugin-epic.exe') {
+            # The sign-in window goes next to the daemon too: it looks for it only there.
+            foreach ($exe in 'asobia-ui.exe', 'asobia-daemon.exe', 'asobia-plugin-steam.exe', 'asobia-plugin-epic.exe', 'asobia-signin.exe') {
                 Copy-Item (Join-Path $release $exe) (Join-Path $app $exe) -Force
             }
             Set-Content -Path $builtMark -Value $commit -NoNewline

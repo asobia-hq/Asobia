@@ -13,6 +13,7 @@
 //! | `unavailable` | no WebView2: exits 3 |
 //! | `hang` | waits until it is killed |
 //! | `garbage` | prints a line that is no code, exits 0 |
+//! | `noise` | prints a line that is no code (as a message of WebView2's might be), then as `code` |
 //! | `late` | waits 200 ms, then as `code` |
 //!
 //! Like WebView2 it leaves a file in its data folder ([`DATA_FILE`]), so a test sees the
@@ -71,6 +72,10 @@ pub fn main_with(
             exit::CLOSED
         }
         "garbage" => print(out, r#"{"code":"not a code"}"#),
+        "noise" => {
+            print(out, "[webview2] a message of its own");
+            print(out, &program::code_line(&fake_code()))
+        }
         "late" => {
             if !sleep(Duration::from_millis(200)) {
                 return exit::CLOSED;
@@ -116,6 +121,18 @@ mod tests {
         let (code, line) = run("garbage", dir.path());
         assert_eq!(code, exit::CAUGHT);
         assert_eq!(program::read_code_line(&crate::recipe::EPIC, &line), None);
+        let (code, lines) = run("noise", dir.path());
+        assert_eq!(code, exit::CAUGHT);
+        let lines: Vec<&str> = lines.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            program::read_code_line(&crate::recipe::EPIC, lines[0]),
+            None
+        );
+        assert_eq!(
+            program::read_code_line(&crate::recipe::EPIC, lines[1]),
+            Some(fake_code())
+        );
         assert_eq!(
             run("code", &dir.path().join("gone")).0,
             exit::BAD_ARGS,

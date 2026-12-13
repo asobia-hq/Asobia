@@ -17,6 +17,7 @@ if ($Path) {
     if (Test-Path $AsobiaDaemonExe) { $paths += $AsobiaDaemonExe }
     if (Test-Path $AsobiaSteamPluginExe) { $paths += $AsobiaSteamPluginExe }
     if (Test-Path $AsobiaEpicPluginExe) { $paths += $AsobiaEpicPluginExe }
+    if (Test-Path $AsobiaSignInExe) { $paths += $AsobiaSignInExe }
 }
 
 function Test-Binary([string]$file) {

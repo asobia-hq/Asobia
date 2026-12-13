@@ -77,16 +77,19 @@ subsystem) started through the daemon's own tool process
 | size | 520 by 720 logical pixels (at least 360 by 480), centered on its screen, brought to the front (the player just asked for it) |
 | title | "Asobia · Epic Games · <host of the page shown>": the player sees where they type |
 | profile | WebView2's data in `--data`, a folder of this sign-in only |
+| SmartScreen | on: the switches are given (`--disable-features=msWebOOUI,msPdfOOUI`), which replaces wry's own, whose list also turns SmartScreen off; the player types a password here and any `https` site may load |
 | developer tools | off |
 | downloads | refused |
 | permissions (camera, microphone, place, notifications) | refused |
-| a new window | not opened: the address loads in the same view by the same rules |
-| navigation | `https` only; the recipe's redirect is caught as the navigation starts and never loaded |
+| a new window | not opened: the address loads in the same view by the same rules, but a redirect with a code from it is dropped (any frame may ask for a new window) |
+| navigation | `https` only; the recipe's redirect is caught as the navigation starts and never loaded, and taken only while the view shows one of the store's own pages |
+| a redirect dropped | the store's page loads again, once (a social sign-in may redirect from its own site; a player signed in gets the redirect from the store's page then) |
 | the JSON page | read only when the page's own address is the recipe's page; the address is read together with the text and checked again, with the view's address, when the text comes back |
 
 There is no message bridge from pages to the program (no `window.ipc`): the
 program asks the JSON page for its text itself (WebView2's `ExecuteScript`),
-and only that page.
+and only that page. A navigation is the one thing a page can make the
+program see, which is why who asks for a redirect counts (below).
 
 ## Catches
 
@@ -101,11 +104,16 @@ reads them, then compared exactly:
 | the default port only | `https://localhost:8443/...` is someone's own server |
 | the code in the query, exactly once | a code in the `#fragment` or two `code=` words is no code |
 | a catch host and loopback addresses never load | the code must never reach a program listening on the player's computer |
+| a redirect only from the store's own page (`Recipe::origins`: `www.epicgames.com`, `epicgames.com` for `epic`), never from a new window | any page could send the window to the redirect with a code of its own, and Asobia would sign in to that person's account |
 
 **Social sign-ins** (Google, Apple, Steam, Xbox, PlayStation and others) go
 through their own hosts, so any `https` page may load in the window: only
-the catch is strict. A page there cannot reach the program (no bridge), and
-the JSON page is read only at Epic's own address.
+the catch is strict. A page there cannot hand the program a code: no bridge,
+a redirect it starts is dropped (the store's page loads again, once), and
+the JSON page is read only at Epic's own address. A frame of another site on
+Epic's own page that navigates the whole view stays a risk the window cannot
+see (WebView2 does not say which frame started a navigation); such a frame
+could read the password too.
 
 **Pasted text** (the browser way) may be the code alone, the whole JSON page
 (with what a browser adds around it: "Pretty-print", a tree view's
@@ -132,8 +140,11 @@ than 4 KiB is refused unread.
   before the start, deleted after the end (tried for five seconds, while
   WebView2's processes let go), and anything left is deleted when the daemon
   starts. Epic's cookies never outlive the sign-in.
+- Its output is read line by line (at most 256 bytes a line, 64 lines) until
+  the code line: a line that is no code (a message of WebView2's) is skipped.
 - Exit 2 is `cancelled`, 3 `epic.window_unavailable` (the dialog offers the
-  browser way), any other end without a line `epic.sign_in_failed`.
+  browser way), any other end without a code line `epic.sign_in_failed` (the
+  dialog offers the browser way then too).
   `epic.sign_in_cancel`, the network switch turning off and the daemon
   stopping end the job; ten minutes without a code is `epic.sign_in_failed`.
 - The log says the window opened, caught a code or ended with its number;
@@ -145,14 +156,21 @@ than 4 KiB is refused unread.
   every catch with real-looking and hostile addresses and pages, pastes, the
   line and the arguments; the fake window as a process.
 - `crates/asobia-daemon/tests/epic_accounts.rs`: both ways with the fake
-  window run inside the test and the fake legendary.
+  window run inside the test and the fake legendary: lines before the code,
+  the daemon stopping while a sign-in waits, no code in time (a short wait
+  given by the test), a paste while legendary downloads, a signed-out row
+  signed in again either way.
+- `crates/asobia-signin`: a redirect from another site's page or from a new
+  window is dropped (`navigation_from`).
 
 ## Not verified
 
 - **The real window was never opened**, and no real sign-in was made: the
   author signs in himself first, both ways.
 - That Epic's page works in WebView2 with this user agent and ends at the
-  localhost redirect (Heroic's code says so for its Electron window), and
+  localhost redirect (Heroic's code says so for its Electron window), that
+  it starts that redirect from its own page (`www.epicgames.com`) after a
+  social sign-in too, or at least after the one reload, and
   that social sign-ins work when their new windows load in the same view
   (a page that needs `window.opener` would not).
 - That the window comes to the front when the daemon starts it: Windows lets

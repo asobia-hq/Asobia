@@ -26,20 +26,31 @@ import Asobia.App
 //        WebView2, say); why, and the browser way at once
 //   done                       -> "connected": the account's picture (its letter for now),
 //        its name, how many games it has and how many are installed; Done
-//   failed                     -> "failed": why, in the window's words; Try again / Close
+//   failed                     -> "failed": why, in the window's words; Try again / Close;
+//        a window way that ended without a code also offers the browser way
+//   the card's "Paste the code" -> "code" again for the browser way that waits (after the
+//        window came back, say), without a new sign-in
 //   Sign out                   -> "sign_out": the question first; Sign out / Cancel
 //
 // The steps come from the daemon's state (`backend.epicState`), never guessed here. No token
 // passes through the window. The browser way's paste is a secret for a few minutes: it lives
 // only in the field, goes to the daemon on Sign in (`backend.epicSignInCode`) and the field
-// is cleared at once; it is never kept in a property or logged.
+// is cleared at once, its undo history too (`forgetCode`); it is never kept in a property or
+// logged.
 ModalDialog {
     id: dialog
 
     required property var shell
     required property var backend
 
-    // "ask", "progress", "connected", "failed", "sign_out".
+    // What the dialog shows:
+    //   "ask"          the consent before a sign-in (and what legendary is, while it is not here)
+    //   "progress"     downloading legendary, Asobia's sign-in window open, or reading
+    //   "code"         the browser way: the page to open and the field for the code
+    //   "unavailable"  the sign-in window cannot open here; the browser way instead
+    //   "connected"    the account that signed in
+    //   "failed"       why the sign-in did not work
+    //   "sign_out"     the question before a sign-out
     property string mode: "ask"
     // The account signed in again, or signed out ("" for a new one).
     property string account: ""
@@ -188,8 +199,32 @@ ModalDialog {
         codeSending = true
         codeError = ""
         const text = codeInput.text
-        codeInput.clear()
+        forgetCode()
         backend.epicSignInCode(text)
+    }
+    // Empties the field and its undo history. `clear()` is an edit Ctrl+Z takes back (the
+    // code would come back), and setting the text it already has does nothing; a new text
+    // drops the history, so an empty field gets a space first.
+    function forgetCode() {
+        if (codeInput.text === "")
+            codeInput.text = " "
+        codeInput.text = ""
+    }
+    // The card's "Paste the code": the field again for the browser way that waits for a code
+    // (the dialog went, the window came back); no new sign-in starts. `from` gets the focus
+    // back when the dialog closes.
+    function showCode(from) {
+        if (phase !== "waiting_code")
+            return
+        returnFocus = from
+        inline = false
+        way = "browser"
+        switching = false
+        connecting = true
+        codeError = ""
+        codeSending = false
+        show("code")
+        Qt.callLater(focusFirst)
     }
     function openPage() {
         if (browserUrl !== "")
@@ -216,7 +251,7 @@ ModalDialog {
             else if (["downloading", "waiting", "waiting_code", "reading"].indexOf(phase) >= 0)
                 backend.epicSignInCancel()
         }
-        codeInput.clear()
+        forgetCode()
         open = false
     }
     onDismissed: close()
@@ -514,7 +549,8 @@ ModalDialog {
             enabled: dialog.browserUrl !== "" && dialog.mode === "code"
             //% "Open the sign-in page"
             label: qsTrId("epic.code.open_page")
-            Accessible.description: dialog.browserUrl
+            // Only where it leads (the whole address is long and percent-encoded).
+            Accessible.description: dialog.browserUrl.split("/")[2] || ""
             onClicked: dialog.openPage()
         }
         M3Text {
@@ -740,13 +776,15 @@ ModalDialog {
             label: qsTrId("epic.consent.how")
             onClicked: dialog.showHow()
         }
-        // While Asobia's sign-in window waits: the other way, through the browser.
+        // While Asobia's sign-in window waits, or after it ended without a code: the other
+        // way, through the browser.
         Button {
             id: browserButton
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
-            visible: dialog.mode === "progress" && dialog.phase === "waiting" && dialog.way === "window"
-                     && !dialog.switching && dialog.canBrowser
+            visible: dialog.canBrowser && dialog.way === "window"
+                     && (dialog.mode === "progress" && dialog.phase === "waiting" && !dialog.switching
+                         || dialog.mode === "failed" && dialog.errorKind === "epic.sign_in_failed")
             variant: "text"
             //% "Sign in with the browser"
             label: qsTrId("epic.browser")

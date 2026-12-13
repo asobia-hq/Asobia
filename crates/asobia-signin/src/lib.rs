@@ -9,8 +9,9 @@
 //! ```text
 //! the window way:  the daemon starts asobia-signin.exe --recipe epic --data <folder>
 //!                  -> the store's page in a WebView2 window of its own
-//!                  -> the redirect (never loaded) or the JSON page: catch::navigation,
-//!                     catch::catch_from_page -> one line {"code":"..."} -> exit 0
+//!                  -> the redirect (never loaded, taken only from the store's own page)
+//!                     or the JSON page: catch::navigation_from, catch::catch_from_page
+//!                  -> one line {"code":"..."} -> exit 0
 //! the browser way: the system browser at Recipe::browser_url -> the store shows the code
 //!                  -> the player pastes it into Asobia -> catch::code_from_paste
 //! ```
@@ -36,7 +37,10 @@ pub mod fake;
 pub mod program;
 pub mod recipe;
 
-pub use catch::{Navigation, catch_from_page, catch_from_url, code_from_paste, navigation};
+pub use catch::{
+    Asker, Navigation, catch_from_page, catch_from_url, code_from_paste, navigation,
+    navigation_from,
+};
 pub use code::{Code, CodeFormat};
 pub use program::{Args, exit};
 pub use recipe::{EPIC, RECIPES, Recipe};

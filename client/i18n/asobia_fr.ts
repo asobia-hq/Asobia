@@ -2761,5 +2761,9 @@
             <source>Waiting for the code from your browser</source>
             <translation>J'attends le code de ton navigateur</translation>
         </message>
+        <message id="epic.card.paste_code">
+            <source>Paste the code</source>
+            <translation>Coller le code</translation>
+        </message>
     </context>
 </TS>

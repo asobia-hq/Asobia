@@ -6,10 +6,12 @@
 //! a folder of its own: <data>/tools/signin/run-<random>   (WebView2's profile goes there)
 //! start: asobia-signin --recipe epic --data <that folder>, through the same Spawner as
 //!        legendary (a Windows job, its outputs piped, no input)
-//! wait:  its line {"code":"..."} -> the code (the window is ended at once)
+//! wait:  its line {"code":"..."} -> the code (the window is ended at once); lines that are
+//!        no code (a message of WebView2's, say) are skipped, up to a limit
 //!        exit 2 -> cancelled, exit 3 -> unavailable, any other end -> failed
-//!        epic.sign_in_cancel, the network switch, the daemon stopping, ten minutes -> the
-//!        job is ended (the window and every WebView2 process with it)
+//!        epic.sign_in_cancel, the network switch, the daemon stopping, ten minutes
+//!        (`CODE_WAIT`; a test gives less) -> the job is ended (the window and every
+//!        WebView2 process with it)
 //! after: the folder deleted (tried for a few seconds: WebView2 lets go of it late)
 //! ```
 //!
@@ -53,6 +55,9 @@ const TICK: Duration = Duration::from_millis(50);
 /// How long a line may still come after the program ended.
 const LATE_LINE: Duration = Duration::from_secs(2);
 
+/// The most lines read from the program for its code; what comes after is read away unread.
+const LINES_MAX: usize = 64;
+
 /// WebView2's own variables: someone else's settings for it (another browser folder, a
 /// debugger, extra switches) never reach the sign-in's window.
 const WEBVIEW2_VARIABLES: &[&str] = &[
@@ -71,6 +76,9 @@ pub struct SignInWindow {
     spawner: Arc<dyn Spawner>,
     /// `<data>/tools/signin`: the sign-ins' own folders.
     runs: PathBuf,
+    /// The longest a sign-in waits for its code, either way: [`CODE_WAIT`] (a test gives
+    /// less, [`SignInWindow::with_wait`]).
+    wait: Duration,
 }
 
 impl SignInWindow {
@@ -89,7 +97,20 @@ impl SignInWindow {
             program,
             spawner,
             runs: runs_dir(data_dir),
+            wait: CODE_WAIT,
         }
+    }
+
+    /// The same, waiting at most `wait` for a code instead of [`CODE_WAIT`] (tests).
+    #[must_use]
+    pub fn with_wait(mut self, wait: Duration) -> Self {
+        self.wait = wait;
+        self
+    }
+
+    /// The longest a sign-in waits for its code, either way (the browser way's paste too).
+    pub fn wait(&self) -> Duration {
+        self.wait
     }
 
     /// Whether the program is there.
@@ -134,32 +155,32 @@ impl SignInWindow {
             return Err(CodeError::Unavailable);
         };
         log.line("epic: the sign-in window opened");
-        let lines = read_first_line(stdout);
+        let codes = read_code(stdout);
         drain(stderr);
         let started = Instant::now();
         let outcome = loop {
-            if let Ok(line) = lines.recv_timeout(TICK)
-                && let Some(code) = program::read_code_line(&EPIC, &line)
-            {
-                log.line("epic: the sign-in window caught a code");
-                break Ok(code);
+            match codes.recv_timeout(TICK) {
+                Ok(code) => {
+                    log.line("epic: the sign-in window caught a code");
+                    break Ok(code);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                // Its output ended without a code: the program is still looked at, at the
+                // same pace.
+                Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(TICK),
             }
             if stop() {
                 log.line("epic: the sign-in window was closed by Asobia");
                 break Err(CodeError::Cancelled);
             }
-            if started.elapsed() > CODE_WAIT {
-                log.line("epic: the sign-in window was closed after ten minutes");
+            if started.elapsed() > self.wait {
+                log.line("epic: the sign-in window was closed: no code in time");
                 break Err(CodeError::TimedOut);
             }
             if let Some(ended) = child.wait_timeout(Duration::ZERO) {
                 log.line(&format!("epic: the sign-in window ended with {ended}"));
                 break match ended {
-                    exit::CAUGHT => lines
-                        .recv_timeout(LATE_LINE)
-                        .ok()
-                        .and_then(|line| program::read_code_line(&EPIC, &line))
-                        .ok_or(CodeError::Failed),
+                    exit::CAUGHT => codes.recv_timeout(LATE_LINE).map_err(|_| CodeError::Failed),
                     exit::CLOSED => Err(CodeError::Cancelled),
                     exit::UNAVAILABLE => Err(CodeError::Unavailable),
                     _ => Err(CodeError::Failed),
@@ -199,19 +220,36 @@ fn environment() -> Vec<(OsString, Option<OsString>)> {
         .collect()
 }
 
-/// The program's first line, at most [`LINE_MAX_BYTES`] (and its end), on a thread of its
-/// own; nothing more is read. No line (it ended without one): nothing comes.
-fn read_first_line(stdout: Box<dyn Read + Send>) -> mpsc::Receiver<String> {
+/// The program's code, read from its output on a thread of its own: lines of at most
+/// [`LINE_MAX_BYTES`] (and their end), up to [`LINES_MAX`] of them, until one is the code
+/// line; a line that is no code is skipped. The code is sent once and the channel closes;
+/// no code by the end of the output (or of the limit): it closes with nothing. The rest
+/// of the output is read away unread, so a full pipe never stalls the program.
+fn read_code(stdout: Box<dyn Read + Send>) -> mpsc::Receiver<Code> {
     let (tx, rx) = mpsc::channel();
     let limit = u64::try_from(LINE_MAX_BYTES + 2).unwrap_or(u64::MAX);
     let _ = std::thread::Builder::new()
         .name("sign-in window stdout".into())
         .spawn(move || {
-            let mut line = String::new();
-            let mut reader = BufReader::new(stdout.take(limit));
-            if reader.read_line(&mut line).is_ok_and(|n| n > 0) {
-                let _ = tx.send(line);
+            let mut reader = BufReader::new(stdout);
+            for _ in 0..LINES_MAX {
+                let mut line = String::new();
+                let read = (&mut reader).take(limit).read_line(&mut line);
+                let Ok(n) = read else { break };
+                if n == 0 {
+                    break;
+                }
+                if let Some(code) = program::read_code_line(&EPIC, &line) {
+                    let _ = tx.send(code);
+                    break;
+                }
+                // A line longer than the limit: its rest is skipped, never held.
+                if !line.ends_with('\n') && reader.skip_until(b'\n').is_err() {
+                    break;
+                }
             }
+            drop(tx);
+            let _ = std::io::copy(&mut reader, &mut std::io::sink());
         });
     rx
 }

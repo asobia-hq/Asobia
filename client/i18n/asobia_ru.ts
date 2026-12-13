@@ -2783,5 +2783,9 @@
             <source>Waiting for the code from your browser</source>
             <translation>Жду код из браузера</translation>
         </message>
+        <message id="epic.card.paste_code">
+            <source>Paste the code</source>
+            <translation>Вставить код</translation>
+        </message>
     </context>
 </TS>

@@ -57,16 +57,22 @@ impl Opener for NoLinks {
 }
 
 /// The network: the pinned program at its address, nothing else. Counts what it is asked.
+/// While `held`, a download waits (up to ten seconds): legendary stays `downloading`.
 #[derive(Default)]
 struct Net {
     asked: AtomicU32,
     body: Mutex<Vec<u8>>,
+    held: AtomicBool,
 }
 
 impl Fetch for Net {
     fn get(&self, url: &HttpsUrl, _max_bytes: u64) -> Result<Vec<u8>, NetError> {
         if url.as_str() == DOWNLOAD {
             self.asked.fetch_add(1, Ordering::AcqRel);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while self.held.load(Ordering::Acquire) && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
             return Ok(self.body.lock().unwrap().clone());
         }
         Err(NetError::Unreachable)
@@ -188,6 +194,8 @@ struct Setup {
     window: Arc<FakeWindow>,
     /// The sign-in window's program is there (a file; the fake runs inside the test).
     window_there: bool,
+    /// How long a sign-in waits for its code (the daemon's ten minutes when `None`).
+    code_wait: Option<Duration>,
 }
 
 fn setup(tag: &str) -> Setup {
@@ -221,6 +229,7 @@ fn setup(tag: &str) -> Setup {
         spawner: Arc::new(FakeSpawner::new()),
         window: Arc::new(FakeWindow::new()),
         window_there: true,
+        code_wait: None,
     }
 }
 
@@ -295,14 +304,18 @@ fn start(s: &Setup, tool: Tool) -> Daemon {
     if s.window_there {
         write(&program, b"pretend this is the sign-in window");
     }
+    let mut window = SignInWindow::given(
+        &s.data,
+        Some(program),
+        Arc::new(FakeWindowSpawner(Arc::clone(&s.window))),
+    );
+    if let Some(wait) = s.code_wait {
+        window = window.with_wait(wait);
+    }
     let tooling = Tooling::Given {
         tool,
         spawner: Arc::clone(&s.spawner) as Arc<dyn asobia_legendary::Spawner>,
-        window: SignInWindow::given(
-            &s.data,
-            Some(program),
-            Arc::new(FakeWindowSpawner(Arc::clone(&s.window))),
-        ),
+        window,
     };
     let handle = thread::spawn(move || {
         run_with_parts(
@@ -1127,6 +1140,226 @@ fn the_network_switch_turned_off_ends_a_wait_for_a_paste() {
     assert_eq!(failed.error.unwrap().kind, "epic.network_off");
     assert_eq!(error_kind(paste(&client, FAKE_CODE)), "epic.not_waiting");
     assert!(auth_runs(&s).is_empty());
+    client.close();
+    stop(daemon);
+}
+
+/// The account folders under `<data>/epic` (a sign-in's own while it runs, then the kept
+/// ones).
+fn account_folders(s: &Setup) -> usize {
+    std::fs::read_dir(s.data.join("epic"))
+        .map(|d| d.flatten().filter(|e| e.path().is_dir()).count())
+        .unwrap_or(0)
+}
+
+/// Waits until the fake window was started `n` times.
+fn window_started(s: &Setup, n: usize) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while s.window.calls.lock().unwrap().len() < n {
+        assert!(Instant::now() < deadline, "the window never opened");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The window may print other lines before its code (a message of WebView2's, say): they
+/// are skipped and the code still comes.
+#[test]
+fn lines_before_the_code_are_skipped() {
+    let s = setup("noise");
+    s.window.steer("noise");
+    let daemon = start(&s, tool_there(&s));
+    let (client, events) = connect(&s);
+    client
+        .call::<EpicSignIn>(&EpicSignInParams::default())
+        .unwrap();
+    let end = sign_in_end(&events);
+    assert_eq!(end.sign_in.unwrap().state, EpicSignInPhase::Done);
+    assert_eq!(auth_runs(&s), [vec!["auth", "--code", FAKE_CODE]]);
+    client.close();
+    stop(daemon);
+}
+
+/// The daemon stopping while a sign-in waits for its code, either way: the stop does not
+/// wait for the code's time, the window is ended, and nothing of the sign-in stays.
+#[test]
+fn the_daemon_stopping_ends_a_sign_in_that_waits_for_its_code() {
+    let s = setup("stopwaiting");
+    s.window.steer("hang");
+    for way in [EpicSignInWay::Window, EpicSignInWay::Browser] {
+        let daemon = start(&s, tool_there(&s));
+        let (client, events) = connect(&s);
+        client
+            .call::<EpicSignIn>(&EpicSignInParams {
+                way: Some(way),
+                ..EpicSignInParams::default()
+            })
+            .unwrap();
+        let want = match way {
+            EpicSignInWay::Window => EpicSignInPhase::Waiting,
+            EpicSignInWay::Browser => EpicSignInPhase::WaitingCode,
+        };
+        sign_in_phase(&events, want);
+        if way == EpicSignInWay::Window {
+            window_started(&s, 1);
+        }
+        let asked = Instant::now();
+        client.close();
+        stop(daemon);
+        assert!(
+            asked.elapsed() < Duration::from_secs(15),
+            "{way:?}: the stop waited {:?}",
+            asked.elapsed()
+        );
+        assert_eq!(
+            account_folders(&s),
+            0,
+            "{way:?}: the new account's folder went"
+        );
+        assert_eq!(window_folders_left(&s), 0, "{way:?}");
+    }
+    assert!(
+        s.window.kills.load(Ordering::Acquire) >= 1,
+        "the window was ended"
+    );
+    assert!(auth_runs(&s).is_empty());
+}
+
+/// No code in time, either way: `epic.sign_in_failed`, the window is ended, the new
+/// account's folder goes, and a paste after that finds no sign-in waiting.
+#[test]
+fn a_sign_in_without_a_code_in_time_fails_and_leaves_nothing() {
+    let mut s = setup("timeout");
+    s.code_wait = Some(Duration::from_millis(300));
+    s.window.steer("hang");
+    let daemon = start(&s, tool_there(&s));
+    let (client, events) = connect(&s);
+    for way in [EpicSignInWay::Window, EpicSignInWay::Browser] {
+        client
+            .call::<EpicSignIn>(&EpicSignInParams {
+                way: Some(way),
+                ..EpicSignInParams::default()
+            })
+            .unwrap();
+        let end = sign_in_end(&events);
+        let failed = end.sign_in.unwrap();
+        assert_eq!(failed.state, EpicSignInPhase::Failed, "{way:?}");
+        assert_eq!(
+            failed.error.map(|e| e.kind).as_deref(),
+            Some("epic.sign_in_failed"),
+            "{way:?}"
+        );
+        assert!(end.accounts.is_empty(), "{way:?}");
+        assert_eq!(
+            account_folders(&s),
+            0,
+            "{way:?}: the new account's folder went"
+        );
+        assert_eq!(error_kind(paste(&client, FAKE_CODE)), "epic.not_waiting");
+    }
+    assert!(s.window.kills.load(Ordering::Acquire) >= 1);
+    assert_eq!(window_folders_left(&s), 0);
+    assert!(auth_runs(&s).is_empty());
+    client.close();
+    stop(daemon);
+}
+
+/// A paste while legendary is still downloading finds no sign-in waiting for one; the
+/// browser way takes pastes once the download is over.
+#[test]
+fn a_paste_while_legendary_downloads_is_refused() {
+    let s = setup("pastedownloading");
+    s.net.held.store(true, Ordering::Release);
+    let daemon = start(&s, tool_to_download(&s, BODY));
+    let (client, events) = connect(&s);
+    client
+        .call::<EpicSignIn>(&EpicSignInParams {
+            get_tool: true,
+            ..browser_way()
+        })
+        .unwrap();
+    sign_in_phase(&events, EpicSignInPhase::Downloading);
+    assert_eq!(error_kind(paste(&client, FAKE_CODE)), "epic.not_waiting");
+    s.net.held.store(false, Ordering::Release);
+    sign_in_phase(&events, EpicSignInPhase::WaitingCode);
+    paste(&client, FAKE_CODE).unwrap();
+    let end = sign_in_end(&events);
+    assert_eq!(end.sign_in.unwrap().state, EpicSignInPhase::Done);
+    assert_eq!(auth_runs(&s), [vec!["auth", "--code", FAKE_CODE]]);
+    client.close();
+    stop(daemon);
+}
+
+/// A row signed out (kept for the game legendary installed through it) signed in again: a
+/// window closed leaves the row as it was (folder, game, signed out), and a paste on the
+/// browser way signs the same row in.
+#[test]
+fn a_signed_out_row_signs_in_again_either_way() {
+    let s = setup("again");
+    let daemon = start(&s, tool_there(&s));
+    let (client, events) = connect(&s);
+    client
+        .call::<EpicSignIn>(&EpicSignInParams::default())
+        .unwrap();
+    let key = sign_in_end(&events).sign_in.unwrap().account.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while listed(&client, &s.game).install_block.is_some() {
+        assert!(Instant::now() < deadline, "Download never came");
+        thread::sleep(Duration::from_millis(50));
+    }
+    client
+        .call::<GameInstall>(&GameRef {
+            game: GameId(s.game.clone()),
+        })
+        .unwrap();
+    assert_eq!(job_end(&events).state, InstallPhase::Done);
+    client
+        .call::<EpicSignOut>(&EpicAccountRef {
+            account: key.clone(),
+        })
+        .unwrap();
+    let out = accounts(&client);
+    assert_eq!(out.accounts.len(), 1);
+    assert!(!out.accounts[0].signed_in);
+    let again = || EpicSignInParams {
+        account: Some(key.clone()),
+        ..EpicSignInParams::default()
+    };
+
+    // The window way, closed: the row stays as it was. (The events so far still carry the
+    // first sign-in's end: read away first.)
+    while events.recv_timeout(Duration::from_millis(100)).is_ok() {}
+    s.window.steer("closed");
+    client.call::<EpicSignIn>(&again()).unwrap();
+    let end = sign_in_end(&events);
+    assert_eq!(end.sign_in.unwrap().state, EpicSignInPhase::Cancelled);
+    assert_eq!(end.accounts.len(), 1);
+    let row = &end.accounts[0];
+    assert_eq!(
+        (row.account.as_str(), row.signed_in, row.installed),
+        (key.as_str(), false, 1)
+    );
+    assert!(
+        s.data.join("epic").join(&key).is_dir(),
+        "the row's folder stays"
+    );
+    assert_eq!(account_folders(&s), 1);
+
+    // The browser way: the paste signs the same row in.
+    client
+        .call::<EpicSignIn>(&EpicSignInParams {
+            way: Some(EpicSignInWay::Browser),
+            ..again()
+        })
+        .unwrap();
+    sign_in_phase(&events, EpicSignInPhase::WaitingCode);
+    paste(&client, &json_page(FAKE_CODE)).unwrap();
+    let end = sign_in_end(&events);
+    let done = end.sign_in.unwrap();
+    assert_eq!(done.state, EpicSignInPhase::Done);
+    assert_eq!(done.account.as_deref(), Some(key.as_str()));
+    assert_eq!(end.accounts.len(), 1);
+    assert!(end.accounts[0].signed_in);
+    assert_eq!(end.accounts[0].installed, 1);
     client.close();
     stop(daemon);
 }

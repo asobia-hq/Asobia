@@ -13,6 +13,13 @@
 //! | the code in the query, exactly once | a code in the `#fragment`, or two `code=` words (even the same one twice), is no code |
 //! | a catch host (`localhost`) and loopback addresses never load | the code must never reach a program listening there |
 //!
+//! **Who asks decides too** ([`navigation_from`]). A page anywhere (a link's page, a frame on
+//! the store's page) could send the window to the redirect with a code of its own: Asobia
+//! would then sign in to someone else's account. So a redirect is taken only when the page
+//! the window shows navigates itself and is one of the store's own ([`Recipe::origins`]);
+//! from any other page, and from a new window (`window.open`, `target=_blank`), it is
+//! dropped, never loaded.
+//!
 //! **Texts** (a page, a paste) are read leniently, since a browser's copy of a JSON page
 //! may carry its own words around it ("Pretty-print", a tree view's `key: value` lines):
 //!
@@ -46,9 +53,48 @@ pub enum Navigation {
     /// Never loaded: not `https`, an address with a user name, a loopback address, or an
     /// address on a catch host that is not a whole catch (a redirect that says no, a port).
     Refuse,
+    /// The recipe's redirect with a code, asked for by a page that is not the store's own
+    /// or by a new window ([`navigation_from`]): never loaded, and the code is dropped.
+    Elsewhere,
 }
 
-/// What the window does with `url`; see [`Navigation`].
+/// Who asks the window to go to an address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asker<'a> {
+    /// The page the view shows, navigating itself (a link, a script, a server's redirect):
+    /// its address, "" before the first page showed.
+    Page(&'a str),
+    /// A new window asked for (`window.open`, `target=_blank`) by any frame, the frames of
+    /// other sites on the store's page too.
+    NewWindow,
+}
+
+/// What the window does with `url`, asked for by `asker`: [`navigation`], except that a
+/// redirect with a code is taken only from one of the store's own pages
+/// ([`Navigation::Elsewhere`] otherwise); see the module docs.
+pub fn navigation_from(recipe: &Recipe, asker: Asker<'_>, url: &str) -> Navigation {
+    match navigation(recipe, url) {
+        Navigation::Caught(code) => match asker {
+            Asker::Page(shown) if is_origin(recipe, shown) => Navigation::Caught(code),
+            Asker::Page(_) | Asker::NewWindow => Navigation::Elsewhere,
+        },
+        other => other,
+    }
+}
+
+/// Whether `url` is a page of the store's own ([`Recipe::origins`]): `https`, no user name,
+/// the whole host one of them, the default port.
+pub fn is_origin(recipe: &Recipe, url: &str) -> bool {
+    https(url).is_some_and(|parsed| {
+        parsed.port().is_none()
+            && parsed
+                .host_str()
+                .is_some_and(|host| recipe.origins.contains(&host))
+    })
+}
+
+/// What the window does with `url` by the address alone; see [`Navigation`]. The window asks
+/// [`navigation_from`], which also looks at who asked.
 pub fn navigation(recipe: &Recipe, url: &str) -> Navigation {
     let Some(parsed) = https(url) else {
         return Navigation::Refuse;
@@ -311,6 +357,58 @@ mod tests {
             "https://x.localhost/",
         ] {
             assert_eq!(navigation(&EPIC, url), Navigation::Refuse, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_redirect_is_taken_only_from_the_stores_own_page() {
+        let catch = format!("https://localhost/launcher/authorized?code={CODE}");
+        let caught = |asker| match navigation_from(&EPIC, asker, &catch) {
+            Navigation::Caught(code) => Some(code.as_str().to_owned()),
+            Navigation::Elsewhere => None,
+            other => panic!("{other:?}"),
+        };
+        for shown in [
+            "https://www.epicgames.com/id/login?responseType=code",
+            "https://epicgames.com/id/login",
+            "https://WWW.EPICGAMES.COM:443/id/login/google",
+        ] {
+            assert_eq!(caught(Asker::Page(shown)), Some(CODE.into()), "{shown}");
+        }
+        // Another site's page (a link's page, a social sign-in), a look-alike, nothing shown
+        // yet, and a new window (any frame may ask for one): the code is dropped.
+        for shown in [
+            "https://evil.example/",
+            "https://accounts.google.com/signin",
+            "https://www.epicgames.com.evil.example/id/login",
+            "https://www.epicgames.com@evil.example/id/login",
+            "https://store.epicgames.com/",
+            "https://www.epicgames.com:8443/id/login",
+            "http://www.epicgames.com/id/login",
+            "about:blank",
+            "",
+        ] {
+            assert_eq!(caught(Asker::Page(shown)), None, "{shown}");
+        }
+        assert_eq!(caught(Asker::NewWindow), None);
+        // Every other address is as `navigation` says, whoever asks.
+        for asker in [Asker::Page("https://evil.example/"), Asker::NewWindow] {
+            assert_eq!(
+                navigation_from(&EPIC, asker, "https://accounts.google.com/x"),
+                Navigation::Load
+            );
+            assert_eq!(
+                navigation_from(&EPIC, asker, "https://127.0.0.1/"),
+                Navigation::Refuse
+            );
+            assert_eq!(
+                navigation_from(
+                    &EPIC,
+                    asker,
+                    "https://localhost/launcher/authorized?error=access_denied"
+                ),
+                Navigation::Refuse
+            );
         }
     }
 

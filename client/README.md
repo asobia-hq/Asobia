@@ -363,10 +363,12 @@ the system browser:
 | the browser way (`waiting_code`) | 1) "Open the sign-in page" (the daemon's `browser_url`, opened only when it is an `https:` address), 2) "After you sign in, Epic shows a page with a code...", the field "Code from Epic" and Sign in (or Enter) |
 | a paste without the code (`epic.code_bad`) | said under the field in the error colour; the sign-in keeps waiting |
 | the window cannot open (`epic.window_unavailable`) | "Sign in through the browser?": why, and the browser way at once (also when the card waited) |
+| the window ended without a code (`epic.sign_in_failed`) | the failure's words, Try again, and "Sign in with the browser" |
+| the browser way waits and the dialog went (the window came back, say) | the card's "Paste the code" opens the field again for the same sign-in |
 
 The pasted text is a secret for a few minutes: it lives only in the field, goes to the daemon
-on Sign in (`Backend.epicSignInCode`, `epic.sign_in_code`) and the field is cleared at once; it
-is never kept in a property, never logged, and `epic_link.rs` wipes its own copy once sent
+on Sign in (`Backend.epicSignInCode`, `epic.sign_in_code`) and the field is cleared at once,
+its undo history too (Ctrl+Z cannot bring it back); it is never kept in a property, never logged, and `epic_link.rs` wipes its own copy once sent
 (text over 4 KiB is refused there, unsent). The fake daemon's
 legendary (`fake_epic.rs`) "downloads" and "signs in" in a few steps
 (`ASOBIA_FAKE_EPIC_STEP_MS`, 400 by default); its browser way "opens"
