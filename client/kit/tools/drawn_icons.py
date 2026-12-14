@@ -225,6 +225,21 @@ def camera_shape():
     return pen
 
 
+def person_add_shape():
+    """Material's "person_add" in the outline style: a head and round shoulders on the left,
+    a plus on the right at the height of the head."""
+    pen = Pen()
+    pen.circle(9.5, 8, 3.5)
+    pen.move(3.5, 19).line(3.5, 17.5)
+    pen.curve((3.5, 15.3), (6.5, 13.5), (9.5, 13.5))
+    pen.curve((12.5, 13.5), (15.5, 15.3), (15.5, 17.5))
+    pen.line(15.5, 19)
+    pen.close()
+    pen.move(19.5, 7.5).line(19.5, 12.5)
+    pen.move(17, 10).line(22, 10)
+    return pen
+
+
 def slash(pen):
     (x0, y0), (x1, y1) = SLASH
     pen.move(x0, y0).line(x1, y1)
@@ -386,6 +401,7 @@ def glyphs():
         "link": link_shape(),
         "refresh": refresh_shape(),
         "error": error_shape(),
+        "person_add": person_add_shape(),
     }
 
 
