@@ -34,7 +34,7 @@ Item {
 
     // Wants to play and may: the player exists (or is being made) only while this holds or
     // while the video fades out.
-    readonly property bool wanted: active && Theme.videoAllowed && source.toString() !== ""
+    readonly property bool wanted: active && Theme.videoAllowed && !Theme.videoSuspended && source.toString() !== ""
     // True from the first decoded frame on, while the player plays.
     readonly property bool playing: player.item ? player.item.playing : false
     // The player exists (for tests: it must be gone after the surface stops).
@@ -77,8 +77,8 @@ Item {
     Loader {
         id: player
         anchors.fill: parent
-        // Kept while it fades out; destroyed when it is gone.
-        active: root.wanted || root.shown > 0.002
+        // A minimised window may not animate the fade. Release the decoder right away.
+        active: !Theme.videoSuspended && (root.wanted || root.shown > 0.002)
         asynchronous: true
         source: active ? Qt.resolvedUrl("VideoLayer.qml") : ""
         opacity: root.shown

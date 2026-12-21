@@ -91,6 +91,8 @@ pub mod qobject {
         #[qproperty(bool, can_details, cxx_name = "canDetails")]
         /// The daemon launches games (protocol 1.4, feature `launch`): Play calls it.
         #[qproperty(bool, can_launch, cxx_name = "canLaunch")]
+        // A session is starting, running or finishing, even outside the filtered view.
+        #[qproperty(bool, game_busy, cxx_name = "gameBusy")]
         // The settings (`settings.get`, protocol 1.2) as one JSON object, every key of the
         // allowlist with a value that fits it: the daemon's, or the default. Set once per
         // load; the window keeps the values it changes itself.
@@ -1285,6 +1287,7 @@ pub struct BackendRust {
     can_trailers: bool,
     can_details: bool,
     can_launch: bool,
+    game_busy: bool,
     /// The `state_seq` of the listing on screen: only newer `game.state` events apply.
     listing_seq: u64,
     settings_json: QString,
@@ -1386,6 +1389,7 @@ impl Default for BackendRust {
             can_trailers: false,
             can_details: false,
             can_launch: false,
+            game_busy: false,
             listing_seq: 0,
             settings_json: QString::from(&defaults_json()),
             settings_state: QString::from("idle"),
@@ -2002,6 +2006,7 @@ impl qobject::Backend {
         }
         // SAFETY: see begin_reset_model above.
         unsafe { self.as_mut().end_reset_model() };
+        self.as_mut().update_game_busy();
         self.as_mut().set_total(to_i32(n));
         self.as_mut().set_stores(stores);
         self.as_mut().set_accounts(accounts);
@@ -3101,6 +3106,13 @@ impl qobject::Backend {
             .map_or(-1.0, |r| r.playtime_s as f64)
     }
 
+    // Scan on a listing or a state change, never on a frame. One game going
+    // idle does not let the window start its videos while another still runs.
+    fn update_game_busy(mut self: Pin<&mut Self>) {
+        let busy = self.rows.iter().any(|row| row.play_state != "idle");
+        self.as_mut().set_game_busy(busy);
+    }
+
     pub fn play_state_of(&self, id: &QString) -> QString {
         let id = id.to_string();
         let state = self
@@ -3279,6 +3291,7 @@ impl qobject::Backend {
                 self.as_mut().library_restarted();
             }
         }
+        self.as_mut().update_game_busy();
         self.as_mut().set_total(to_i32(n));
         self.as_mut().set_stores(stores);
         self.as_mut().set_accounts(accounts);
@@ -3335,6 +3348,7 @@ impl qobject::Backend {
                         row.last_played = last as f64;
                     }
                 }
+                self.as_mut().update_game_busy();
                 if let Some(shown) = self.visible.iter().position(|&i| i == at) {
                     let index = self.index(to_i32(shown), 0, &QModelIndex::default());
                     self.as_mut()

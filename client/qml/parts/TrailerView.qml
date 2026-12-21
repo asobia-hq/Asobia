@@ -115,8 +115,16 @@ Item {
     // What the player shown plays: a growing file (the whole one will replace it), or the whole.
     readonly property bool growing: frontSlot.src !== "" && frontSlot.src !== follower.wholeUrl
     readonly property bool useWhole: frontSlot.src !== "" && frontSlot.src === follower.wholeUrl
-    // Paused by the user (Space, the button); a new trailer starts playing.
+    // Keep the frame and position on suspension. Like Space, this pause lasts
+    // until the user asks to play, even if a different quality finishes loading.
     property bool userPaused: false
+    readonly property bool suspended: Theme.videoSuspended
+    onSuspendedChanged: {
+        if (suspended)
+            userPaused = true
+        else
+            Qt.callLater(view.update)
+    }
     // Why it does not play, in words ("" while it does or may).
     readonly property string problem: {
         if (player !== null && player.error !== "")
@@ -145,7 +153,7 @@ Item {
                                      && !(follower.errorKind === "net.unavailable" && !downloadsOn)
 
     function toggle() {
-        if (!player)
+        if (!player || suspended)
             return
         if (player.playing) {
             userPaused = true
@@ -158,7 +166,7 @@ Item {
         player.apply()
     }
     function retry() {
-        userPaused = false
+        userPaused = suspended
         follower.start()
     }
 
@@ -208,7 +216,7 @@ Item {
         slotB.load("", 0, -1)
         front = 0
         current = 0
-        userPaused = false
+        userPaused = suspended
         qualityProblem = ""
         chases = 0
         wholeOnly = false
@@ -225,15 +233,13 @@ Item {
 
     // What should happen next, looked at again whenever something it depends on changes.
     function update() {
-        if (!live)
+        if (!live || suspended)
             return
         const f = follower
         // Nothing plays yet: the first file.
         if (frontSlot.src === "") {
-            if (f.playable) {
+            if (f.playable)
                 frontSlot.load(f.url, f.startMs, -1)
-                userPaused = false
-            }
             return
         }
         if (picking) {
@@ -270,7 +276,7 @@ Item {
     // The next file stands on its frame: it takes over when the trailer gets there.
     function tryHandOver() {
         const next = incoming
-        if (handOverKind === "" || !next || !next.ready)
+        if (suspended || handOverKind === "" || !next || !next.ready)
             return
         if (next.error !== "") {
             if (handOverKind === "pick")
@@ -389,13 +395,13 @@ Item {
     }
     // While a next file waits on its frame ahead of the trailer: checked every frame.
     FrameAnimation {
-        running: view.handOverKind !== "" && view.incoming !== null && view.incoming.ready
+        running: !view.suspended && view.handOverKind !== "" && view.incoming !== null && view.incoming.ready
         onTriggered: view.tryHandOver()
     }
     // A next file that never shows its place gives way: asked again further on.
     Timer {
         interval: Theme.trailerSwitchMost
-        running: view.handOverKind !== "" && view.incoming !== null && !view.incoming.ready
+        running: !view.suspended && view.handOverKind !== "" && view.incoming !== null && !view.incoming.ready
         onTriggered: if (!view.chase()) view.dropIncoming()
     }
 
@@ -475,7 +481,7 @@ Item {
             target: slot.item
             when: slot.item !== null
             property: "wanted"
-            value: slot.isFront && !view.userPaused
+            value: slot.isFront && !view.suspended && !view.userPaused
         }
         Binding {
             target: slot.item
@@ -493,7 +499,7 @@ Item {
             target: slot.item
             when: slot.item !== null
             property: "forceMute"
-            value: view.forceMute || !slot.isFront
+            value: view.suspended || view.forceMute || !slot.isFront
         }
         Binding {
             target: slot.item
@@ -523,7 +529,7 @@ Item {
     LoadingIndicator {
         anchors.centerIn: parent
         size: 48
-        visible: view.live && view.problem === "" && !(view.player && view.player.shown) && waitGrace.passed
+        visible: view.live && !view.suspended && view.problem === "" && !(view.player && view.player.shown) && waitGrace.passed
         running: visible
         label: qsTrId("game.trailer_loading")
         Timer {
@@ -654,7 +660,7 @@ Item {
         anchors.bottomMargin: view.controlsInset - view.chromeSlide
         opacity: view.chrome
         visible: shown && (opacity > 0.01 || !view.chromeHidden)
-        enabled: shown && !view.chromeHidden
+        enabled: shown && !view.suspended && !view.chromeHidden
 
         HoverHandler {
             id: controlsHover

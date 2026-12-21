@@ -77,7 +77,7 @@ Item {
     Timer {
         id: previewDelay
         interval: Theme.trailerDelay
-        running: card.active && card.trailer !== "" && Theme.videoAllowed && !card.previewing
+        running: card.active && card.trailer !== "" && Theme.videoAllowed && !Theme.videoSuspended && !card.previewing
         onTriggered: card.previewing = true
     }
 

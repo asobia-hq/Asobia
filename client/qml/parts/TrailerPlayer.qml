@@ -30,7 +30,8 @@ Item {
     // Where to open it (ms in the trailer), -1 for its start.
     property real startAt: -1
     // Play or pause; the owner decides.
-    property bool wanted: true
+    // The slot binds this after creation. Never play before that binding arrives.
+    property bool wanted: false
     property bool muted: false
     property bool forceMute: false
     property real volume: 1

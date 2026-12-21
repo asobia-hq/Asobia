@@ -211,6 +211,13 @@ Window {
     // The window is in front of the player: what ends now is told at once.
     readonly property bool present: visible && visibility !== Window.Minimized && visibility !== Window.Hidden
                                     && (active || offscreen)
+    // Losing focus alone (e.g. to another monitor) should not interrupt a movie.
+    // Some smoke probes deliberately render a hidden window.
+    Binding {
+        target: Theme
+        property: "videoSuspended"
+        value: appBackend.gameBusy || app.visibility === Window.Minimized || (!app.visible && !app.smoke)
+    }
     readonly property int unseenDone: Object.keys(jobsUnseen).filter(id => jobsUnseen[id] === "done").length
     // Failures not seen yet; one that only waits for the player is waiting, not a failure
     // (it is among waitingJobs).
