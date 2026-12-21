@@ -1,7 +1,8 @@
 ﻿; Inno Setup 6. The release workflow supplies the checked bundle and version.
 [Setup]
 AppId=Asobia.Desktop
-AppName=Asobia
+AppName=Asobia {#ReleaseName}
+AppVerName=Asobia {#ReleaseName} {#AppVersion}
 AppVersion={#AppVersion}
 AppPublisher=Asobia
 VersionInfoVersion={#AppVersion}.0

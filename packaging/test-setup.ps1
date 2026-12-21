@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][string]$Setup,
     [Parameter(Mandatory)][string]$Bundle,
-    [Parameter(Mandatory)][string]$Version
+    [Parameter(Mandatory)][string]$Version,
+    [Parameter(Mandatory)][string]$ReleaseName
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
@@ -39,7 +40,8 @@ function Assert-UserFiles {
 function Assert-Installed([bool]$ExpectDesktop) {
     Assert-UserFiles
     $registration = Get-ItemProperty -LiteralPath $key
-    if ($registration.DisplayVersion -ne $Version -or $registration.InstallLocation.TrimEnd('\') -ne $app) {
+    if ($registration.DisplayName -cne "Asobia $ReleaseName $Version" -or
+        $registration.DisplayVersion -ne $Version -or $registration.InstallLocation.TrimEnd('\') -ne $app) {
         throw 'Incorrect per-user uninstall registration.'
     }
     $shell = New-Object -ComObject WScript.Shell

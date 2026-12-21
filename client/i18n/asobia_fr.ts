@@ -850,13 +850,17 @@
             <source>Clear the search</source>
             <translation>Effacer la recherche</translation>
         </message>
+        <message id="settings.about.product">
+            <source>Asobia %1</source>
+            <translation>Asobia %1</translation>
+        </message>
         <message id="settings.about.versions">
             <source>Window %1 · service %2</source>
             <translation>Fenêtre %1 · service %2</translation>
         </message>
         <message id="settings.about.version">
-            <source>Window %1</source>
-            <translation>Fenêtre %1</translation>
+            <source>Version %1</source>
+            <translation>Version %1</translation>
         </message>
         <message id="settings.about.licence">
             <source>Open source, MIT OR Apache-2.0. No ads, no telemetry.</source>

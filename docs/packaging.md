@@ -9,6 +9,8 @@ Run the release workflow manually or push a `v*` or `toji` tag. The workflow
 uploads an `asobia-win64` artifact for 14 days. It does not publish a release.
 The artifact contains `Asobia-<version>-win64-Setup.exe`, `asobia-<version>-win64.zip`
 and one SHA-256 file for each. The version comes from the client manifest.
+The installer and the About section in Settings share the name in
+`client/release-name.txt`. The numeric version stays separate for Cargo and IPC.
 Checksums detect corruption. The packages are currently unsigned.
 
 The GitHub-hosted Windows runner uses Inno Setup 6 to compile `asobia.iss`.

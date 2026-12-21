@@ -470,8 +470,9 @@ Item {
                 rows: [
                     {
                         kind: "about",
-                        title: "Asobia",
-                        keywords: "version about asobia версия"
+                        //% "Asobia %1"
+                        title: qsTrId("settings.about.product").arg(page.backend.releaseName()),
+                        keywords: "version about asobia версия " + page.backend.appVersion()
                     },
                     {
                         kind: "note", icon: "auto_awesome", tone: "tertiary",
@@ -1017,7 +1018,7 @@ Item {
                                     bottomLeftRadius: entry.modelData.last ? Theme.cornerLargeIncreased : Theme.cornerExtraSmall
                                     bottomRightRadius: bottomLeftRadius
                                     Accessible.role: Accessible.StaticText
-                                    Accessible.name: "Asobia " + versionText.text
+                                    Accessible.name: releaseTitle.text + " " + versionText.text
                                     BrandMark {
                                         id: brand
                                         x: 24
@@ -1040,10 +1041,11 @@ Item {
                                         width: parent.width - x - 24
                                         spacing: 2
                                         M3Text {
+                                            id: releaseTitle
                                             role: "headlineSmall"
                                             weight: Theme.weightBrand
                                             widthAxis: 112
-                                            text: "Asobia"
+                                            text: entry.row.title
                                         }
                                         M3Text {
                                             id: versionText
@@ -1051,12 +1053,13 @@ Item {
                                             role: "bodyMedium"
                                             color: Theme.contentSurfaceVariant
                                             elide: Text.ElideRight
-                                            text: page.backend.serverVersion() !== ""
+                                            readonly property string app: page.backend.appVersion()
+                                            readonly property string service: page.backend.serverVersion()
+                                            text: service !== "" && service !== app
                                                   //% "Window %1 · service %2"
-                                                  ? qsTrId("settings.about.versions").arg(page.backend.appVersion())
-                                                    .arg(page.backend.serverVersion())
-                                                  //% "Window %1"
-                                                  : qsTrId("settings.about.version").arg(page.backend.appVersion())
+                                                  ? qsTrId("settings.about.versions").arg(app).arg(service)
+                                                  //% "Version %1"
+                                                  : qsTrId("settings.about.version").arg(app)
                                         }
                                         M3Text {
                                             width: parent.width

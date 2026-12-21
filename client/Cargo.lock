@@ -35,7 +35,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "asobia-api"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -44,14 +44,14 @@ dependencies = [
 
 [[package]]
 name = "asobia-install"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "asobia-platform"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "asobia-api",
  "libc",
@@ -62,7 +62,7 @@ dependencies = [
 
 [[package]]
 name = "asobia-rpc"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "jiff",
  "serde",
@@ -72,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "asobia-ui"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "asobia-install",
  "asobia-platform",
@@ -91,7 +91,7 @@ dependencies = [
 
 [[package]]
 name = "asobia-ui-kit"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "cxx-qt",
  "cxx-qt-build",

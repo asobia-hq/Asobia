@@ -39,7 +39,7 @@ checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 
 [[package]]
 name = "asobia-api"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -48,7 +48,7 @@ dependencies = [
 
 [[package]]
 name = "asobia-cli"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "asobia-api",
  "asobia-core",
@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "asobia-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "asobia-api",
  "jiff",
@@ -78,7 +78,7 @@ dependencies = [
 
 [[package]]
 name = "asobia-daemon"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "asobia-api",
  "asobia-core",
@@ -108,7 +108,7 @@ dependencies = [
 
 [[package]]
 name = "asobia-install"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "proptest",
  "serde",
@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "asobia-launch-host"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "asobia-api",
  "asobia-core",
@@ -131,7 +131,7 @@ dependencies = [
 
 [[package]]
 name = "asobia-legendary"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "asobia-install",
  "asobia-platform",
@@ -145,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "asobia-net"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "rustls",
  "thiserror 2.0.21",
@@ -154,7 +154,7 @@ dependencies = [
 
 [[package]]
 name = "asobia-platform"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "asobia-api",
  "libc",
@@ -166,7 +166,7 @@ dependencies = [
 
 [[package]]
 name = "asobia-plugin"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "asobia-api",
  "asobia-rpc",
@@ -179,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "asobia-plugin-epic"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "asobia-api",
  "asobia-core",
@@ -194,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "asobia-plugin-steam"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "asobia-api",
  "asobia-core",
@@ -210,7 +210,7 @@ dependencies = [
 
 [[package]]
 name = "asobia-provider-epic"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "asobia-api",
  "base64",
@@ -221,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "asobia-provider-manual"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "asobia-api",
  "serde",
@@ -231,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "asobia-provider-steam"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "asobia-api",
  "proptest",
@@ -239,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "asobia-rpc"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "jiff",
  "proptest",
@@ -250,7 +250,7 @@ dependencies = [
 
 [[package]]
 name = "asobia-saves"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "asobia-api",
  "blake3",
@@ -267,7 +267,7 @@ dependencies = [
 
 [[package]]
 name = "asobia-signin"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "asobia-platform",
  "serde_json",
@@ -279,7 +279,7 @@ dependencies = [
 
 [[package]]
 name = "asobia-store"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "asobia-api",
  "asobia-saves",
@@ -3536,7 +3536,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "cargo_metadata",
 ]

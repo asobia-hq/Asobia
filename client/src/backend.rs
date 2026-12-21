@@ -980,6 +980,11 @@ pub mod qobject {
         #[cxx_name = "setLanguage"]
         fn set_language(self: &Backend, lang: &QString) -> bool;
 
+        /// Display name shared with Windows Setup, separate from the numeric version.
+        #[qinvokable]
+        #[cxx_name = "releaseName"]
+        fn release_name(self: &Backend) -> QString;
+
         /// The window's version.
         #[qinvokable]
         #[cxx_name = "appVersion"]
@@ -1860,6 +1865,10 @@ impl qobject::Backend {
         // SAFETY: a NUL-terminated string that outlives the call; a plain Qt call on the GUI
         // thread (QML calls this).
         unsafe { asobia_switch_translator(lang.as_ptr()) }
+    }
+
+    pub fn release_name(&self) -> QString {
+        QString::from(include_str!("../release-name.txt").trim())
     }
 
     pub fn app_version(&self) -> QString {
