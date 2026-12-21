@@ -1150,6 +1150,11 @@ Window {
         return job !== null && job !== undefined
                && (job.state === "queued" || job.state === "running" || job.state === "paused" || job.state === "held")
     }
+    // Both the pane and the snackbar get the end of the download before the library
+    // necessarily refreshes. Use the job's own answer about starting the game.
+    function jobOffersPlay(job) {
+        return job.state === "done" && job.verb !== "uninstall" && job.startLater !== true
+    }
     // The game's job that is on its way, or null.
     function jobOf(id) {
         for (let i = 0; i < activeJobs.length; i++) {
@@ -1296,7 +1301,7 @@ Window {
             tellEnded(jobs, true)
     }
     // Ends told in the snackbar (install UI plan, 3.10): one end in its own words with the one
-    // action that helps (done: Play, and it hides by itself; a failure stays until it is
+    // action that helps (done: Play if available, then it hides; a failure stays until it is
     // answered or closed); several at once in one summary with "Show me" (the pane).
     function tellEnded(jobs, away) {
         const counted = jobs.filter(j => j.state === "done" || j.state === "failed")
@@ -1308,7 +1313,7 @@ Window {
                 return
             if (job.state === "failed")
                 tell(text, Format.jobWaitsForFix(job) ? "info" : "error", failActionLabel(job), () => app.retryJob(job), true, [])
-            else if (job.state === "done" && job.verb !== "uninstall")
+            else if (jobOffersPlay(job))
                 tell(text, "download_done", qsTrId("game.play"), () => app.play({ gameId: job.game, name: name }),
                      false, [job.job])
             else
