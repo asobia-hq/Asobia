@@ -1,7 +1,33 @@
 # Packaging the Windows release
 
-This page explains what is in the release folder (and the zip made from it), why each part is
-there, and how to rebuild it. The scripts live in `packaging/`.
+The Windows job makes a ZIP and a per-user installer from one checked release
+folder. The scripts live in `packaging/`.
+
+## Windows Setup
+
+Run the release workflow manually or push a `v*` or `toji` tag. The workflow
+uploads an `asobia-win64` artifact for 14 days. It does not publish a release.
+The artifact contains `Asobia-<version>-win64-Setup.exe`, `asobia-<version>-win64.zip`
+and one SHA-256 file for each. The version comes from the client manifest.
+Checksums detect corruption. The packages are currently unsigned.
+
+The GitHub-hosted Windows runner uses Inno Setup 6 to compile `asobia.iss`.
+The English and Russian wizard installs for the current user without elevation.
+Programs live in `%LOCALAPPDATA%\Programs\Asobia`. The Start menu shortcut
+opens `asobia-ui.exe`. The desktop shortcut is optional. Existing shortcuts
+are left in place. Close Asobia and let downloads finish before running Setup
+again to replace the bundled files. There is no automatic updater.
+
+Remove Asobia through Windows Settings, under Apps. The uninstaller only
+removes installed files and shortcuts. The library, settings and copies of
+saves under `%LOCALAPPDATA%\Asobia` stay on disk. Setup rejects another
+destination, an occupied folder on first install, and directory junctions
+in the application tree.
+
+Before upload, `test-setup.ps1` exercises both languages in a fresh runner
+profile. It checks refusal cases, file hashes against the bundle, shortcut
+targets, reinstall and uninstall. It checks that test data and an unrelated
+file survive. It never opens the launcher or connects to a game store.
 
 ## What is in the bundle
 
@@ -79,7 +105,7 @@ The release is built by CI (`.github/workflows/release.yml`) and only from there
 program built by MSVC keeps absolute paths of the build machine inside it (`Q_ASSERT` and
 friends), which `--remap-path-prefix` does not reach. `client/scripts/env.ps1` sets the
 remapping for Rust and the `/d1trimfile` flags for C++; `bundle.ps1` then runs
-`client/scripts/check-binary.ps1` on the four programs and looks for the build user's
+`client/scripts/check-binary.ps1` on the six programs and looks for the build user's
 name inside every DLL.
 
 To try the same steps on a PC (the result is for looking at, not for handing out):
@@ -103,5 +129,5 @@ with a small fix; drop the file when aqtinstall fixes the path.
 - Signing (minisign) and build attestation: placeholders in the workflow.
 - The Qt source archive as a release of its own (`qt-sources-<version>`), which the notice
   should point to. For now the notice links the official download.
-- An installer, and the "About" screen with the same notices (v0.1 plan, M3).
+- The "About" screen with the same notices (v0.1 plan, M3).
 - The CI job has never run on GitHub.

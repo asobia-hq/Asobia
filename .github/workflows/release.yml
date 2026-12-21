@@ -1,5 +1,5 @@
-# Release build for Windows: builds the three programs, bundles them with Qt, checks the
-# bundle against packaging/qt-allowlist.txt, and uploads the archive as a workflow artifact.
+# Windows release: build the programs once, check the Qt bundle, test Setup and
+# upload the ZIP and installer with their checksums as workflow artifacts.
 #
 # DRAFT: this file has never run on GitHub (the repository is not published yet). Expect to
 # fix small things on the first run. Release builds come only from here, never from a
@@ -12,7 +12,7 @@ name: release
 on:
   workflow_dispatch:
   push:
-    tags: ["v*"]
+    tags: ["v*", "toji"]
 
 permissions:
   contents: read
@@ -73,14 +73,13 @@ jobs:
           .\packaging\bundle.ps1 -Zip
           if ($LASTEXITCODE -ne 0) { throw 'bundle failed' }
 
-      - name: Collect the archive
+      - name: Build and test the per-user installer
         shell: pwsh
+        timeout-minutes: 15
         run: |
-          New-Item upload -ItemType Directory | Out-Null
-          Copy-Item "$env:RUNNER_TEMP\asobia-lab\pack\*.zip", "$env:RUNNER_TEMP\asobia-lab\pack\*.zip.sha256" upload
-          Get-ChildItem upload | Format-Table Name, Length
+          .\packaging\build-setup.ps1 -Pack "$env:RUNNER_TEMP\asobia-lab\pack"
 
-      # TODO: sign the archive with minisign (the key lives in a repository secret that does
+      # TODO: sign the artifacts with minisign (the key lives in a repository secret that does
       # not exist yet; a later step, not invented here), then upload the .minisig file too.
       - name: Sign (placeholder)
         if: false
