@@ -151,9 +151,18 @@ Item {
                             && !has(qsTrId("saves.plan_nothing")))
                 smoke.check("saves: skipped count and incomplete copy are separate warnings",
                             has(qsTrId("saves.plan_skipped").arg(3)) && has(qsTrId("saves.plan_incomplete")))
+                const view = page.view
+                view.contentY = Math.max(0, view.contentHeight - view.height)
+            },
+            400,
+            () => {
                 smoke.shot("-saves-skipped")
+            },
+            200,
+            () => {
                 page.copiesOf.plan = { changes: [], warnings: [] }
-                smoke.check("saves: a clean empty plan still means a match", has(qsTrId("saves.plan_nothing")))
+                smoke.check("saves: a clean empty plan still means a match",
+                            findAll(page, it => it.visible && it.text === qsTrId("saves.plan_nothing")).length > 0)
                 smoke.backend.smokeKey(Qt.Key_Escape, 0)
             },
             200,

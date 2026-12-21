@@ -1760,9 +1760,20 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                 const v = viewer.stage
                 smoke.check("viewer chrome: paused, it stays", !v.trailer.playing && !v.chromeHidden && v.chrome.visible)
                 smoke.whileMinimized(() => {})
+                // Allow the platform to deliver the restore and focus events before
+                // sending Space. The key must reach the viewer, not a minimised window.
+                return waitUntil(() => !Theme.videoSuspended && v.activeFocus && !v.trailer.playing, 2000)
+            },
+            () => {
+                const v = viewer.stage
                 smoke.check("trailer: an explicit pause survives a window round trip",
-                            !v.trailer.playing && v.trailer.userPaused)
+                            !Theme.videoSuspended && !v.trailer.playing && v.trailer.userPaused)
                 backend.smokeKey(Qt.Key_Space, 0)
+                return waitUntil(() => v.trailer.playing, 2000)
+            },
+            () => {
+                const v = viewer.stage
+                smoke.check("trailer: Space resumes after a window round trip", v.trailer.playing)
                 // The keyboard in the chrome keeps it.
                 Theme.keyboard = true
                 v.closeButton.forceActiveFocus(Qt.TabFocusReason)
@@ -1770,7 +1781,9 @@ smoke.check("viewer: its full picture is in, laid inside the window",
             Theme.viewerChromeIdle + 800,
             () => {
                 const v = viewer.stage
-                smoke.check("viewer chrome: the keyboard in it keeps it", v.trailer.playing && v.closeButton.activeFocus
+                smoke.check("viewer chrome: the keyboard in it keeps it (playing " + v.trailer.playing
+                            + ", focused " + v.closeButton.activeFocus + ", hidden " + v.chromeHidden + ")",
+                            v.trailer.playing && v.closeButton.activeFocus
                             && !v.chromeHidden)
                 v.forceActiveFocus(Qt.OtherFocusReason)
                 Theme.keyboard = false

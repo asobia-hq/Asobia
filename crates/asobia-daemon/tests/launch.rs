@@ -1013,6 +1013,70 @@ fn an_unfinished_restore_is_settled_when_the_daemon_starts() {
     assert!(!folder.join(format!("{op}.json")).exists());
 }
 
+/// A narrower rule leaves a file from the old copy outside the current scan. The
+/// preview and the completed job must agree, and the excluded file must survive.
+#[test]
+fn a_partial_restore_is_reported_even_when_the_job_succeeds() {
+    let s = setup("partial-restore", true);
+    let dir = s.steam.join("steamapps/common/Fake Ten/saves");
+    let other = dir.join("slot2.sav");
+    std::fs::write(&other, "old").unwrap();
+    add_rules(&s, "steam-10", "Fake Ten", &["<base>/saves/*.sav"]);
+    let (flag, daemon) = start(&s, FakeGame::default().world());
+    let (client, events) = connect(&s.config.channel);
+    let ten = GameId("steam-10".into());
+    let made = client
+        .call::<SavesSnapshot>(&SnapshotParams {
+            game: ten.clone(),
+            label: None,
+        })
+        .unwrap();
+    let end = job_end(&mut Heard::default(), &events, &made.job);
+    assert_eq!(end.state, JobState::Done, "{:?}", end.error);
+    let copy = client
+        .call::<SavesList>(&game("steam-10"))
+        .unwrap()
+        .snapshots[0]
+        .clone();
+    assert_eq!(copy.files, 2);
+    client.close();
+    stop(&flag, daemon);
+
+    add_rules(&s, "steam-10", "Fake Ten", &["<base>/saves/slot1.sav"]);
+    std::fs::write(dir.join("slot1.sav"), "level 2").unwrap();
+    std::fs::write(&other, "new").unwrap();
+    let (flag, daemon) = start(&s, FakeGame::default().world());
+    let (client, events) = connect(&s.config.channel);
+    let target = RestoreTarget {
+        game: ten,
+        snapshot: copy.id,
+    };
+    let plan = client.call::<SavesRestorePlan>(&target).unwrap();
+    assert_eq!(plan.totals.replace, 1);
+    assert!(
+        plan.warnings
+            .iter()
+            .any(|w| w.kind == "saves.not_restored" && w.params["files"] == 1)
+    );
+    let job = client
+        .call::<SavesRestore>(&RestoreParams {
+            game: target.game,
+            snapshot: target.snapshot,
+            plan: plan.plan,
+        })
+        .unwrap();
+    let end = job_end(&mut Heard::default(), &events, &job.job);
+    assert_eq!(end.state, JobState::Done, "{:?}", end.error);
+    assert_eq!(end.result.unwrap()["partial"], true);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("slot1.sav")).unwrap(),
+        "level 1"
+    );
+    assert_eq!(std::fs::read_to_string(other).unwrap(), "new");
+    client.close();
+    stop(&flag, daemon);
+}
+
 /// The game's folder moves between the plan and the restore (the store's files now name
 /// another folder, as Epic's manifest does after a move): the plan "add this file" reads
 /// the same in both folders, but the user said yes to the first. The token is refused and

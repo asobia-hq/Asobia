@@ -1223,8 +1223,11 @@ Item {
                 smoke.check("window wears the start game's colours", Theme.sourceColor !== "#1e50a2")
                 // What the system paints into strips a live resize uncovers (WindowFrame).
                 const frame = smoke.shell.windowFrame
-                const before = frame.background.toString() // a copy: a colour read is a live reference
-                smoke.check("resize background is the window colour", Qt.colorEqual(before, smoke.shell.color))
+                // Compare both colours at full precision while a tint may still be animating.
+                // Converting just one to hex first rounds its channels to eight bits.
+                smoke.check("resize background is the window colour",
+                            Qt.colorEqual(frame.background, smoke.shell.color))
+                const before = frame.background.toString() // snapshot before switching themes
                 Theme.setDark(!Theme.dark, false)
                 smoke.check("resize background follows a theme change: " + before + " to " + frame.background,
                             !Qt.colorEqual(frame.background, before) && Qt.colorEqual(frame.background, Theme.surfaceContainer))
