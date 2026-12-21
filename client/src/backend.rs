@@ -1216,6 +1216,7 @@ const ROLE_TRAILER: i32 = 0x010B;
 const ROLE_PLAY_STATE: i32 = 0x010C;
 const ROLE_ICON: i32 = 0x010D;
 const ROLE_HIDDEN: i32 = 0x010E;
+const ROLE_INSTALL_BLOCK: i32 = 0x010F;
 
 unsafe extern "C" {
     /// `cpp/app_support.cpp`.
@@ -4319,6 +4320,7 @@ impl qobject::Backend {
             ROLE_PLAY_STATE => QVariant::from(&QString::from(row.play_state)),
             ROLE_ICON => QVariant::from(&QString::from(&row.icon)),
             ROLE_HIDDEN => QVariant::from(&row.hidden),
+            ROLE_INSTALL_BLOCK => QVariant::from(&QString::from(row.install_block)),
             _ => QVariant::default(),
         }
     }
@@ -4339,6 +4341,7 @@ impl qobject::Backend {
             (ROLE_PLAY_STATE, "playState"),
             (ROLE_ICON, "icon"),
             (ROLE_HIDDEN, "hidden"),
+            (ROLE_INSTALL_BLOCK, "installBlock"),
         ] {
             roles.insert(role, QByteArray::from(name));
         }
