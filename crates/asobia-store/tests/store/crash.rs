@@ -33,7 +33,7 @@ fn crash_child() {
         return;
     };
     let store = Store::open(Path::new(&path)).unwrap();
-    for batch in 0usize.. {
+    for batch in 0..=usize::MAX {
         store
             .write(move |w| {
                 for i in 0..PER_WRITE {

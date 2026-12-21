@@ -6,3 +6,7 @@
 //! README.
 
 #![forbid(unsafe_code)]
+
+// Link the CXX-Qt runtime explicitly. The QML build also reads its native
+// module metadata from direct dependencies, even without Rust bridge types.
+use cxx_qt as _;

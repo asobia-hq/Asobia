@@ -20,7 +20,6 @@ asobia-core.workspace = true
 asobia-store.workspace = true
 asobia-platform.workspace = true
 asobia-saves.workspace = true
-asobia-provider-steam.workspace = true
 asobia-provider-manual.workspace = true
 asobia-launch-host.workspace = true
 jiff.workspace = true

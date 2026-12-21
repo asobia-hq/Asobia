@@ -56,7 +56,6 @@ dependencies = [
  "asobia-platform",
  "asobia-provider-epic",
  "asobia-provider-manual",
- "asobia-provider-steam",
  "asobia-saves",
  "asobia-store",
  "jiff",
