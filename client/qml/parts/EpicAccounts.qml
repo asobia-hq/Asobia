@@ -12,7 +12,7 @@ import Asobia.App
 //        (About, Other people's programs); with legendary not here yet also what it is
 //        (version, licence, the source of exactly that version) and that Epic sees it as its
 //        own launcher; Open Epic sign-in / Cancel
-//   from the settings' card    -> the card waits and greets itself (`inline`): the dialog
+//   from the settings' card    -> the card waits, then gives way to the account row: the dialog
 //        closes once the sign-in started
 //   Open Epic sign-in          -> "progress": downloading legendary, then waiting while
 //        Asobia's sign-in window is open (Epic's page in it; the window is not Epic's and is
@@ -62,8 +62,7 @@ ModalDialog {
     // once it answered (sent before, it would reach a daemon with no sign-in to cancel).
     property bool starting: false
     property bool cancelLater: false
-    // The settings' card shows the waiting and the greeting itself: the dialog closes once
-    // the sign-in started.
+    // The settings' card shows the wait itself: the dialog closes once the sign-in started.
     property bool inline: false
     // A sign-in this dialog started is on its way (also after an inline close).
     property bool connecting: false

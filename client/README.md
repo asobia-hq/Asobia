@@ -77,7 +77,7 @@ client/
     parts/SettingsEntry.qml one row of the settings page, made from its data
     parts/EpicAccounts.qml  Epic accounts: the consent (and legendary's facts), the sign-in's steps (Asobia's window or
                             the browser and a pasted code), "Epic connected", sign-out
-    parts/EpicCard.qml      the settings' Epic card: Connect Epic, the wait, the account, a sign-in that went
+    parts/EpicCard.qml      the settings' Epic card: Connect Epic, the wait, failures and unsupported platforms
     parts/InstallDialog.qml "Download “X”?": the drives, the folder, the saves, Windows' parts (draft installs.plan)
     parts/DriveCard.qml     one drive of the Download dialog (kit ChoiceCard with the drive's bar)
     parts/GameCard.qml      one card of the grid
@@ -330,10 +330,10 @@ download this game", `install_block: sign_in`).
 ### Epic accounts
 
 The settings' Library section starts Epic with its card, "Epic games without the Epic launcher"
-(`parts/EpicCard.qml`): Connect Epic while no account is there, then, in the card itself, the
-wait for the sign-in (with Cancel), the account (its letter, its name, "I see 42 games", the
-letter pops in once), a band for a sign-in that went (Sign in again) and "Couldn't sign in"
-(Try again). Connect, Add and a game's Connect Epic (`Main.qml` `connectEpic`; the game's
+(`parts/EpicCard.qml`): Connect Epic while no account is there, the wait for the sign-in
+(with Cancel) and "Couldn't sign in" (Try again). Once connected the card gives way to
+one row per account, including accounts that need to sign in again.
+Connect, Add and a game's Connect Epic (`Main.qml` `connectEpic`; the game's
 Download asks its question once connected) always ask first: "Connect Epic?", Epic's sign-in
 page in a window of Asobia's, the password never seen, only the sign-in kept, and "How it works",
 which opens About, "Other people's programs" (legendary, its licence and source). Once there

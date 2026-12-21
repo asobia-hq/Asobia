@@ -229,9 +229,8 @@ Item {
     readonly property bool epicShown: page.backend.canEpic && page.epic.tool !== undefined
     readonly property string epicSignInState: page.epic.signIn ? page.epic.signIn.state : ""
     readonly property bool epicSigningIn: ["downloading", "waiting", "waiting_code", "reading"].indexOf(epicSignInState) >= 0
-    // The Epic rows: the card (parts/EpicCard.qml: connect, waiting, connected, a sign-in
-    // that went), then, once there is an account, "Epic accounts": each account (its games,
-    // Sign out; a signed-out one: Sign in), then Add.
+    // The card is for the sign-in flow. Each profile, even an expired one, has just one
+    // account row of its own. Two accounts can have the same display name.
     function epicRows() {
         if (!page.epicShown)
             return []
@@ -240,11 +239,17 @@ Item {
             title: qsTrId("epic.card.title"), supporting: qsTrId("epic.card.body"),
             keywords: "epic account legendary connect sign in аккаунт эпик подключить войти"
         }
-        if ((page.epic.accounts || []).length === 0)
+        const accounts = page.epic.accounts || []
+        if (accounts.length === 0)
             return [card]
+        const unsupported = page.epic.tool.state === "unsupported"
         //% "Epic accounts"
-        const rows = [card, { kind: "caption", title: qsTrId("settings.epic"), keywords: "epic account legendary аккаунт эпик" }]
-        for (const a of (page.epic.accounts || [])) {
+        const rows = [{ kind: "caption", title: qsTrId("settings.epic"), keywords: "epic account legendary аккаунт эпик" }]
+        if (page.epicSigningIn || page.epicSignInState === "failed" || unsupported)
+            rows.push(card)
+        for (const a of accounts) {
+            if (rows.some(row => row.account === a.account))
+                continue
             //% "Epic account"
             const name = a.name !== "" ? a.name : qsTrId("settings.epic.unnamed")
             rows.push({
@@ -255,7 +260,6 @@ Item {
                 keywords: "epic account legendary аккаунт эпик"
             })
         }
-        const unsupported = page.epic.tool.state === "unsupported"
         rows.push({
             kind: "epic_add", icon: "person_add", tone: "tertiary",
             //% "Add an Epic account"
@@ -289,7 +293,7 @@ Item {
                 keywords: "account steam аккаунт"
             })
         }
-        if (accountRows.length === 0)
+        if (accountRows.length === 0 && !(page.epicShown && (page.epic.accounts || []).length > 0))
             accountRows.push({
                 kind: "note", icon: "storefront",
                 //% "No store accounts yet"

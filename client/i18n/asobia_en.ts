@@ -2601,14 +2601,6 @@
             <source>Getting ready for the Epic sign-in</source>
             <translation>Getting ready for the Epic sign-in</translation>
         </message>
-        <message id="epic.card.expired">
-            <source>Epic sign-in expired</source>
-            <translation>Epic sign-in expired</translation>
-        </message>
-        <message id="epic.card.sign_in_again">
-            <source>Sign in again</source>
-            <translation>Sign in again</translation>
-        </message>
         <message id="install.dialog.pick_drive">
             <source>Pick a drive for the game.</source>
             <translation>Pick a drive for the game.</translation>
@@ -2656,13 +2648,6 @@
         <message id="install.dialog.checking">
             <source>Checking the room on the drive</source>
             <translation>Checking the room on the drive</translation>
-        </message>
-        <message id="epic.card.games" numerus="yes">
-            <source>I see %n game(s)</source>
-            <translation>
-                <numerusform>I see %n game</numerusform>
-                <numerusform>I see %n games</numerusform>
-            </translation>
         </message>
         <message id="card.downloads_off">
             <source>Downloads are off</source>

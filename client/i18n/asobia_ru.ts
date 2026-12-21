@@ -2623,14 +2623,6 @@
             <source>Getting ready for the Epic sign-in</source>
             <translation>Готовлю вход в Epic</translation>
         </message>
-        <message id="epic.card.expired">
-            <source>Epic sign-in expired</source>
-            <translation>Вход в Epic устарел</translation>
-        </message>
-        <message id="epic.card.sign_in_again">
-            <source>Sign in again</source>
-            <translation>Войти снова</translation>
-        </message>
         <message id="install.dialog.pick_drive">
             <source>Pick a drive for the game.</source>
             <translation>Выбери диск для игры.</translation>
@@ -2678,14 +2670,6 @@
         <message id="install.dialog.checking">
             <source>Checking the room on the drive</source>
             <translation>Проверяю место на диске</translation>
-        </message>
-        <message id="epic.card.games" numerus="yes">
-            <source>I see %n game(s)</source>
-            <translation>
-                <numerusform>Вижу %n игру</numerusform>
-                <numerusform>Вижу %n игры</numerusform>
-                <numerusform>Вижу %n игр</numerusform>
-            </translation>
         </message>
         <message id="card.downloads_off">
             <source>Downloads are off</source>

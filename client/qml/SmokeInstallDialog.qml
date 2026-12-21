@@ -282,9 +282,6 @@ Item {
             readonly property var looks: [
                 { epicSigningIn: false, epic: { tool: tool, accounts: [] } },
                 { epicSigningIn: true, epic: { tool: tool, accounts: [], signIn: { state: "waiting", done: 0, account: "", error: "" } } },
-                { epicSigningIn: false, epic: { tool: tool, accounts: [{ account: "a1", name: "Fake Player", signedIn: true, games: 42, installed: 3 }] } },
-                { epicSigningIn: false, epic: { tool: tool, accounts: [{ account: "a1", name: "Fake Player", signedIn: true, games: 42, installed: 3 },
-                                                                       { account: "a2", name: "Mori", signedIn: false, games: 7, installed: 1 }] } },
                 { epicSigningIn: false, epic: { tool: tool, accounts: [], signIn: { state: "failed", done: 0, account: "", error: "epic.sign_in_failed" } } },
                 { epicSigningIn: false, epic: { tool: { state: "unsupported" }, accounts: [] } }
             ]

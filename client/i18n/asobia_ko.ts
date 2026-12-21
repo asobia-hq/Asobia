@@ -2576,14 +2576,6 @@
             <source>Getting ready for the Epic sign-in</source>
             <translation>Epic 로그인을 준비하고 있어요</translation>
         </message>
-        <message id="epic.card.expired">
-            <source>Epic sign-in expired</source>
-            <translation>Epic 로그인이 만료됐어요</translation>
-        </message>
-        <message id="epic.card.sign_in_again">
-            <source>Sign in again</source>
-            <translation>다시 로그인</translation>
-        </message>
         <message id="install.dialog.pick_drive">
             <source>Pick a drive for the game.</source>
             <translation>게임을 둘 드라이브를 골라 줘.</translation>
@@ -2631,12 +2623,6 @@
         <message id="install.dialog.checking">
             <source>Checking the room on the drive</source>
             <translation>드라이브 공간을 확인하고 있어요</translation>
-        </message>
-        <message id="epic.card.games" numerus="yes">
-            <source>I see %n game(s)</source>
-            <translation>
-                <numerusform>게임 %n개가 보여요</numerusform>
-            </translation>
         </message>
         <message id="library.filter_off">
             <source>Take this filter off</source>

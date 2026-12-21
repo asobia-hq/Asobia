@@ -14,10 +14,6 @@ import Asobia.App
 //                     (protocol 1.18), which goes on in the dialog; while the browser way
 //                     waits for the code, "Paste the code" (the dialog's field again, when
 //                     the dialog went: the window came back, say)
-//   connected      -> the first signed-in account's picture (its letter for now), its name,
-//                     how many games I see; the picture pops in once on arrival (with less
-//                     motion it is simply there)
-//   sign-in gone   -> an errorContainer band in the card: "Epic sign-in expired", Sign in again
 //   didn't work    -> "Couldn't sign in", why, Try again
 //   unsupported    -> one line, no button
 //
@@ -32,19 +28,14 @@ Surface {
     property bool last: true
 
     readonly property var epic: page.epic
-    readonly property var accounts: epic.accounts || []
-    readonly property var signedIn: accounts.filter(a => a.signedIn === true)
-    readonly property var expired: accounts.filter(a => a.signedIn !== true)
     readonly property var signIn: epic.signIn || null
     readonly property bool waiting: page.epicSigningIn
-    readonly property bool failed: !waiting && signIn !== null && signIn.state === "failed" && signedIn.length === 0
+    readonly property bool failed: !waiting && signIn !== null && signIn.state === "failed"
     readonly property bool unsupported: epic.tool !== undefined && epic.tool.state === "unsupported"
-    // "unsupported", "waiting", "connected", "failed", "none".
+    // "unsupported", "waiting", "failed", "none".
     readonly property string look: unsupported ? "unsupported"
                                     : waiting ? "waiting"
-                                    : signedIn.length > 0 ? "connected"
                                     : failed ? "failed" : "none"
-    readonly property var shown: signedIn.length > 0 ? signedIn[0] : null
     readonly property alias connectButton: connectButton
     readonly property alias cancelButton: cancelButton
     readonly property alias browserButton: browserButton
@@ -62,21 +53,6 @@ Surface {
     height: implicitHeight
     Accessible.role: Accessible.Grouping
     Accessible.name: title.text
-
-    // The picture pops in when an account arrives (spatialFast), once.
-    Spring {
-        id: pop
-        motion: "spatialFast"
-        target: 1
-    }
-    onLookChanged: {
-        if (look !== "connected")
-            return
-        if (Theme.reducedMotion || !card.visible)
-            pop.snap()
-        else
-            pop.from(0)
-    }
 
     Column {
         id: content
@@ -196,98 +172,6 @@ Surface {
                 //% "Paste the code"
                 label: qsTrId("epic.card.paste_code")
                 onClicked: card.shell.epicAccounts.showCode(pasteButton)
-            }
-        }
-
-        // ---- connected: the picture, the name, the games
-        Item {
-            width: parent.width
-            visible: card.look === "connected"
-            height: Theme.space800
-            Rectangle {
-                id: picture
-                width: Theme.space800
-                height: Theme.space800
-                radius: width / 2
-                antialiasing: true
-                color: Theme.tertiaryContainer
-                scale: 0.6 + 0.4 * pop.value
-                Accessible.ignored: true
-                M3Text {
-                    anchors.centerIn: parent
-                    role: "headlineSmall"
-                    emphasized: true
-                    color: Theme.contentTertiaryContainer
-                    text: Format.firstLetter(card.shown && card.shown.name !== "" ? card.shown.name : "E")
-                }
-            }
-            Column {
-                x: picture.width + Theme.space200
-                width: parent.width - x
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: Theme.space50
-                M3Text {
-                    width: parent.width
-                    role: "titleMedium"
-                    elide: Text.ElideRight
-                    text: card.shown && card.shown.name !== "" ? card.shown.name : qsTrId("settings.epic.unnamed")
-                    Accessible.role: Accessible.StaticText
-                    Accessible.name: text
-                }
-                M3Text {
-                    width: parent.width
-                    role: "bodyMedium"
-                    color: Theme.contentSurfaceVariant
-                    elide: Text.ElideRight
-                    text: !card.shown || card.shown.games < 0 ? ""
-                          //% "I see %n game(s)"
-                          : qsTrId("epic.card.games", card.shown.games)
-                    Accessible.role: Accessible.StaticText
-                    Accessible.name: text
-                }
-            }
-        }
-
-        // ---- a sign-in that went: a band of its own, whatever else the card shows
-        Repeater {
-            model: card.look === "waiting" ? [] : card.expired.slice(0, 1)
-            delegate: Surface {
-                id: band
-                required property var modelData
-                width: content.width
-                height: Math.max(bandText.height, bandButton.height) + 2 * Theme.space150
-                role: "errorContainer"
-                radius: Theme.cornerMedium
-                Icon {
-                    id: bandIcon
-                    x: Theme.space200
-                    anchors.verticalCenter: parent.verticalCenter
-                    name: "info"
-                    color: Theme.contentErrorContainer
-                }
-                M3Text {
-                    id: bandText
-                    x: bandIcon.x + bandIcon.width + Theme.space150
-                    width: parent.width - x - bandButton.width - Theme.space300
-                    anchors.verticalCenter: parent.verticalCenter
-                    role: "bodyMedium"
-                    color: Theme.contentErrorContainer
-                    wrapMode: Text.Wrap
-                    //% "Epic sign-in expired"
-                    text: qsTrId("epic.card.expired") + (band.modelData.name !== "" ? " · " + band.modelData.name : "")
-                    Accessible.role: Accessible.StaticText
-                    Accessible.name: text
-                }
-                Button {
-                    id: bandButton
-                    anchors.right: parent.right
-                    anchors.rightMargin: Theme.space150
-                    anchors.verticalCenter: parent.verticalCenter
-                    variant: "text"
-                    //% "Sign in again"
-                    label: qsTrId("epic.card.sign_in_again")
-                    onClicked: card.shell.epicSignInAgain(band.modelData.account, band.modelData.name, bandButton)
-                }
             }
         }
     }
