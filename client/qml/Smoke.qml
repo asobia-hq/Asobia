@@ -1098,11 +1098,9 @@ Item {
                 overlayWalk.pictures()
             if (smoke.probe === "overlaywalk")
                 overlayWalk.begin(() => smoke.finish())
-            // ASOBIA_PROBE=settingswalk: only the settings page's walk (SmokeSettings.qml, Epic's
-            // sign-in included), for working on it; it finishes the test itself.
-            if (smoke.probe === "settingswalk")
-                settingsWalk.begin()
-            if (smoke.probe !== "")
+            // The settings walk needs a connected daemon, even when testing the
+            // initial connection failure. Let it follow the usual Try again path.
+            if (smoke.probe !== "" && smoke.probe !== "settingswalk")
                 return
             if (smoke.fake === "fail" && !smoke.retried) {
                 smoke.check("failure reported: status " + b.status, b.status === "failed")
@@ -1115,6 +1113,10 @@ Item {
                 smoke.shot("-failed")
                 smoke.retried = true
                 retry.start() // then what Try again does
+                return
+            }
+            if (smoke.probe === "settingswalk") {
+                settingsWalk.begin()
                 return
             }
             smoke.check("backend answered: status " + b.status, b.status === "ready")
