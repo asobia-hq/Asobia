@@ -2592,14 +2592,6 @@
             <source>Getting ready for the Epic sign-in</source>
             <translation>正在准备 Epic 登录</translation>
         </message>
-        <message id="epic.card.expired">
-            <source>Epic sign-in expired</source>
-            <translation>Epic 登录已过期</translation>
-        </message>
-        <message id="epic.card.sign_in_again">
-            <source>Sign in again</source>
-            <translation>重新登录</translation>
-        </message>
         <message id="install.dialog.pick_drive">
             <source>Pick a drive for the game.</source>
             <translation>请为游戏选择一个磁盘。</translation>
@@ -2647,12 +2639,6 @@
         <message id="install.dialog.checking">
             <source>Checking the room on the drive</source>
             <translation>正在检查磁盘空间</translation>
-        </message>
-        <message id="epic.card.games" numerus="yes">
-            <source>I see %n game(s)</source>
-            <translation>
-                <numerusform>我看到 %n 款游戏</numerusform>
-            </translation>
         </message>
         <message id="library.filter_off">
             <source>Take this filter off</source>

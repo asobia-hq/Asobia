@@ -2592,14 +2592,6 @@
             <source>Getting ready for the Epic sign-in</source>
             <translation>Epic のサインインを準備しています</translation>
         </message>
-        <message id="epic.card.expired">
-            <source>Epic sign-in expired</source>
-            <translation>Epic のサインインが切れました</translation>
-        </message>
-        <message id="epic.card.sign_in_again">
-            <source>Sign in again</source>
-            <translation>もう一度サインイン</translation>
-        </message>
         <message id="install.dialog.pick_drive">
             <source>Pick a drive for the game.</source>
             <translation>ゲームを入れるドライブを選んでね。</translation>
@@ -2647,12 +2639,6 @@
         <message id="install.dialog.checking">
             <source>Checking the room on the drive</source>
             <translation>ドライブの空きを確認しています</translation>
-        </message>
-        <message id="epic.card.games" numerus="yes">
-            <source>I see %n game(s)</source>
-            <translation>
-                <numerusform>%n 本のゲームが見えます</numerusform>
-            </translation>
         </message>
         <message id="library.filter_off">
             <source>Take this filter off</source>

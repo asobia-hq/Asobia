@@ -2614,14 +2614,6 @@
             <source>Getting ready for the Epic sign-in</source>
             <translation>Preparando o login da Epic</translation>
         </message>
-        <message id="epic.card.expired">
-            <source>Epic sign-in expired</source>
-            <translation>O login da Epic expirou</translation>
-        </message>
-        <message id="epic.card.sign_in_again">
-            <source>Sign in again</source>
-            <translation>Entrar de novo</translation>
-        </message>
         <message id="install.dialog.pick_drive">
             <source>Pick a drive for the game.</source>
             <translation>Escolha um disco para o jogo.</translation>
@@ -2669,13 +2661,6 @@
         <message id="install.dialog.checking">
             <source>Checking the room on the drive</source>
             <translation>Verificando o espaço no disco</translation>
-        </message>
-        <message id="epic.card.games" numerus="yes">
-            <source>I see %n game(s)</source>
-            <translation>
-                <numerusform>Vejo %n jogo</numerusform>
-                <numerusform>Vejo %n jogos</numerusform>
-            </translation>
         </message>
         <message id="library.filter_off">
             <source>Take this filter off</source>
