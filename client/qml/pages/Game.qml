@@ -94,7 +94,7 @@ FocusScope {
     readonly property alias scroller: scroller
     // The loading pill shows on the hero while the online trailer is on its way and has
     // not shown its first frame (for the smoke test too).
-    readonly property bool trailerLoading: open && settledOpen && Theme.videoAllowed
+    readonly property bool trailerLoading: open && settledOpen && Theme.videoAllowed && !Theme.videoSuspended
         && heroVideo.error === ""
         && (onlineState === "pending" || (onlineState === "partial" && !heroVideo.playing))
     readonly property alias trailerIndicator: trailerPill

@@ -1617,6 +1617,18 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                 smoke.check("trailer: the whole file can be seeked and its length agrees with the daemon's ("
                             + Math.round(pl.duration) + " against " + Math.round(s.lengthSeen) + " ms)",
                             pl.seekable && tv.seekBar.usable && Math.abs(pl.duration - s.lengthSeen) < 1000)
+                smoke.whileMinimized(() => {
+                    smoke.check("trailer: a minimised viewer is muted and no longer wants playback",
+                                pl.silent && !pl.wanted && tv.userPaused)
+                })
+                if (Qt.platform.pluginName === "offscreen" && shell.visible)
+                    return waitUntil(() => !pl.playing, 2000)
+            },
+            () => {
+                const tv = viewer.stage.trailer
+                if (Qt.platform.pluginName === "offscreen" && shell.visible)
+                    smoke.check("trailer: restoring the window waits for explicit Play",
+                                !tv.playing && tv.userPaused && !Theme.videoSuspended)
                 // The chrome over a playing trailer: the pointer rests on the video. Every frame
                 // of its fade is sampled. From the start: the clip is short and must not end first.
                 playFromStart(tv)
@@ -1747,6 +1759,9 @@ smoke.check("viewer: its full picture is in, laid inside the window",
             () => {
                 const v = viewer.stage
                 smoke.check("viewer chrome: paused, it stays", !v.trailer.playing && !v.chromeHidden && v.chrome.visible)
+                smoke.whileMinimized(() => {})
+                smoke.check("trailer: an explicit pause survives a window round trip",
+                            !v.trailer.playing && v.trailer.userPaused)
                 backend.smokeKey(Qt.Key_Space, 0)
                 // The keyboard in the chrome keeps it.
                 Theme.keyboard = true

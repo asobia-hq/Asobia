@@ -88,6 +88,21 @@ Item {
             failures += 1
     }
 
+    // Minimise only the synthetic window. Restoring it in the same step also checks
+    // that a paused render loop cannot keep the preview's decoder alive.
+    function whileMinimized(inspect) {
+        if (Qt.platform.pluginName !== "offscreen" || !shell.visible)
+            return
+        const previous = shell.visibility
+        shell.showMinimized()
+        try {
+            check("trailers: minimising suspends video", Theme.videoSuspended)
+            inspect()
+        } finally {
+            shell.visibility = previous
+        }
+    }
+
     // Moves the pointer to the middle of an item, so its hover handlers see it.
     function pointAt(item) {
         const p = item.mapToItem(null, item.width / 2, item.height / 2)
@@ -2530,6 +2545,15 @@ import Asobia.App
                                 + (seams.length ? seams.join(", ") : "all " + detail.containerColor) + ")", seams.length === 0)
                     smoke.check("hero: the player has no audio output", video.silent)
                     smoke.shot("-trailer-hero")
+                    smoke.whileMinimized(() => {
+                        smoke.check("hero: minimising releases the decoder without a fade",
+                                    !video.wanted && !video.loaded)
+                    })
+                },
+                () => waitFor(() => smoke.shell.gamePage.heroVideo.playing, 6000),
+                () => {
+                    smoke.check("hero: the muted preview may play again when restored",
+                                ok && !Theme.videoSuspended && smoke.shell.gamePage.heroVideo.silent)
                     smoke.shell.closeDetail()
                 },
                 () => waitFor(() => !smoke.shell.gamePage.heroVideo.loaded && smoke.shell.flyingId === "", 4000),
@@ -2710,6 +2734,8 @@ import Asobia.App
                                 ok && sawStarting && !smoke.shell.launchSheet.open
                                 && smoke.backend.playStateOf("local-0193a5e2-0001") === "running"
                                 && (card === null || card.playState === "running"))
+                    smoke.check("launch: an active game suspends videos across the window",
+                                smoke.backend.gameBusy && Theme.videoSuspended)
                     sawFinishing = false
                     sawCopying = false
                     return waitFor(() => {
@@ -2733,6 +2759,8 @@ import Asobia.App
                                 + launchBefore + " -> " + after + " s)",
                                 ok && after === launchBefore + 25 * 60 && smoke.shell.playtimeOf("local-0193a5e2-0001", -1) === after
                                 && (card === null || (card.playState === "idle" && card.playtime === after)))
+                    smoke.check("launch: videos released after the game returned to idle",
+                                !smoke.backend.gameBusy && !Theme.videoSuspended)
                     // Saltwind Harbor: its copy would miss files; the window says so and asks.
                     smoke.shell.play({ gameId: "steam-900005", name: "Saltwind Harbor" })
                     return waitFor(() => smoke.shell.launchSheet.open && smoke.shell.launchSheet.settled, 6000)

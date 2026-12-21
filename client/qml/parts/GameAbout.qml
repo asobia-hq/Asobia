@@ -457,7 +457,7 @@ Item {
             list: about.shots
             // A muted preview in the large slot: only while trailers play by themselves (the
             // setting, no less motion) and the viewer is closed (one video at a time).
-            previews: Theme.videoAllowed && about.shell !== null && !about.shell.mediaViewer.open
+            previews: Theme.videoAllowed && !Theme.videoSuspended && about.shell !== null && !about.shell.mediaViewer.open
             onOpenShot: index => about.openViewer(index)
             onReveal: item => about.reveal(item)
         }

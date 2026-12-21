@@ -709,6 +709,8 @@ QtObject {
     property bool feather: false
     // Trailers are on (the setting `trailers.play`; the app sets it).
     property bool trailersOn: true
+    // Temporary, independent of the user's preferences. Includes the manual viewer.
+    property bool videoSuspended: false
     // Trailers may play: turned on, not in the Feather mode, not with reduced motion
     // (VideoSurface).
     readonly property bool videoAllowed: trailersOn && !feather && !reducedMotion

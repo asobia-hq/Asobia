@@ -1240,7 +1240,10 @@ frame (480 requests a second for four 30 fps videos against 240 without a layer)
 layer one frame after the video frame arrived. On a 165 Hz screen a 30 fps trailer so makes
 about 60 window frames a second instead of 30, each about half a millisecond of CPU here. The
 prototype measured the same with its first, layered version. Only one or two trailers play at a
-time, and never while a game runs (the window is unloaded then).
+time. Minimising the window or starting a game releases all preview players immediately.
+The window stays loaded. The session check covers every game in the daemon's listing, even
+outside the current filter, until the last session returns to idle. The full viewer pauses
+at its current position and waits for Play, so sound cannot resume on its own.
 
 The software renderer (the plain smoke test) draws no video at all; its checks cover timing,
 the player's life and the scrim around the video, and the GPU probes cover what the clip looks
