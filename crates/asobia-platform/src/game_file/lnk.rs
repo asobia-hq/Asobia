@@ -243,8 +243,10 @@ fn until_nul(bytes: &[u8]) -> &[u8] {
 
 fn until_nul_wide(bytes: &[u8]) -> &[u8] {
     let end = bytes
-        .chunks_exact(2)
-        .position(|c| c == [0, 0])
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .position(|&c| c == [0, 0])
         .map_or(bytes.len() & !1, |i| i * 2);
     &bytes[..end]
 }
@@ -252,8 +254,10 @@ fn until_nul_wide(bytes: &[u8]) -> &[u8] {
 /// UTF-16 little-endian text; `None` when it is not valid.
 fn utf16(bytes: &[u8]) -> Option<String> {
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
         .collect();
     String::from_utf16(&units).ok()
 }

@@ -32,7 +32,7 @@ pub struct IconImage {
 pub fn image(candidates: &[Vec<u8>]) -> Option<IconImage> {
     candidates.iter().find_map(|data| {
         let (width, height, rgba) = decode(data)?;
-        if rgba.chunks_exact(4).all(|p| p[3] == 0) {
+        if rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
             return None;
         }
         Some(IconImage {
@@ -74,7 +74,9 @@ fn decode_png(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let rgba = match frame.color_type {
         png::ColorType::Rgba => pixels.to_vec(),
         png::ColorType::GrayscaleAlpha => pixels
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .flat_map(|p| [p[0], p[0], p[0], p[1]])
             .collect(),
         _ => return None,
@@ -194,8 +196,7 @@ pub fn accent(rgba: &[u8]) -> Option<[u8; 3]> {
     let mut sums = [[0u64; 3]; BINS];
     let mut opaque = 0u64;
     let mut coloured = 0u64;
-    for p in rgba.chunks_exact(4) {
-        let (r, g, b, a) = (p[0], p[1], p[2], p[3]);
+    for &[r, g, b, a] in rgba.as_chunks::<4>().0 {
         if a < 128 {
             continue;
         }

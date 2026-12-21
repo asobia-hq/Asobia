@@ -581,8 +581,10 @@ mod os {
         Ok(Some(match kind {
             REG_SZ => {
                 let units: Vec<u16> = bytes
-                    .chunks_exact(2)
-                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| u16::from_le_bytes(*c))
                     .take_while(|&u| u != 0)
                     .collect();
                 RegistryValue::String(String::from_utf16(&units).map_err(|_| HostError::Io)?)

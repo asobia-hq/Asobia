@@ -993,6 +993,9 @@ fn through_the_library_a_daemon_owners_logo_and_icon_reach_the_page_and_the_list
             .first()
             .is_some_and(|g| g.icon.is_some())
     });
+    wait_for("the logo on the page", || {
+        library.details(&id).unwrap().logo.is_some()
+    });
     let details = library.details(&id).unwrap();
     assert_eq!(std::fs::read(details.logo.unwrap()).unwrap(), jpeg(60));
     assert_eq!(
@@ -1657,7 +1660,10 @@ fn a_scan_of_epic_brings_the_cover_and_the_hero_into_the_library_in_the_backgrou
     let cover = view.games[0].cover.clone().unwrap();
     assert_eq!(std::fs::read(&cover).unwrap(), jpeg(60));
     assert!(cover.contains("store-media"), "{cover}");
-    // The game's page: the hero is the wide picture.
+    // The first announcement can arrive while the wide picture is still in flight.
+    wait_for("the hero", || {
+        library.details(&view.games[0].id).unwrap().hero.is_some()
+    });
     let details = library.details(&view.games[0].id).unwrap();
     let hero = details.hero.unwrap();
     assert_eq!(std::fs::read(hero).unwrap(), jpeg(90));
