@@ -1390,6 +1390,22 @@
             <source>Looking at the current files…</source>
             <translation>今のファイルを確認しています…</translation>
         </message>
+        <message id="saves.plan_no_changes">
+            <source>I won&apos;t change any files.</source>
+            <translation>ファイルは変更しません。</translation>
+        </message>
+        <message id="saves.plan_incomplete">
+            <source>This copy is incomplete. Some files are missing.</source>
+            <translation>このコピーには一部のファイルが含まれていません。</translation>
+        </message>
+        <message id="saves.plan_skipped">
+            <source>I don&apos;t know where to put some files back. Files I&apos;ll skip: %1.</source>
+            <translation>復元先が分からないファイルが %1 件あるため、スキップします。</translation>
+        </message>
+        <message id="saves.restored_partial">
+            <source>I put back the files I could. Some saves may be missing.</source>
+            <translation>復元できるファイルを戻しました。一部のセーブデータが欠けている可能性があります。</translation>
+        </message>
         <message id="saves.plan_nothing">
             <source>Your files already match this copy.</source>
             <translation>ファイルはすでにこのコピーと同じです。</translation>

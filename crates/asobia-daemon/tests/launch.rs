@@ -698,6 +698,7 @@ fn the_saves_page_lists_copies_pins_them_and_puts_one_back_undoably() {
     let end = job_end(&mut heard, &events, &done.job);
     assert_eq!(end.state, JobState::Done, "{:?}", end.error);
     assert_eq!(end.operation, "saves.restore");
+    assert_eq!(end.result.unwrap()["partial"], false);
     assert_eq!(std::fs::read_to_string(&save).unwrap(), "level 1");
 
     // Undo gives the files of just before the restore back.

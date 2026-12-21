@@ -1941,8 +1941,10 @@ type JobProgress = {
                                //   saves.snapshot: {snapshot: SnapshotSummary | null}
                                //     (null: nothing changed since the last snapshot)
                                //   saves.restore, saves.undo: {undo: SnapshotId,
-                               //     waiting_for_steam: u64} (1.6: files of the game's
-                               //     Steam Cloud folder left as they are, Steam runs)
+                               //     waiting_for_steam: u64, partial?: bool}
+                               //     waiting_for_steam counts files waiting for Steam to close.
+                               //     partial means other files were skipped or the source
+                               //     copy was incomplete. Older daemons omit it.
                                //   game.launch: LaunchResult (1.4)
   error?: Error,               // only with "failed": the error object above
 }

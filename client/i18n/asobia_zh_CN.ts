@@ -1390,6 +1390,22 @@
             <source>Looking at the current files…</source>
             <translation>正在查看当前的文件…</translation>
         </message>
+        <message id="saves.plan_no_changes">
+            <source>I won&apos;t change any files.</source>
+            <translation>我不会更改任何文件。</translation>
+        </message>
+        <message id="saves.plan_incomplete">
+            <source>This copy is incomplete. Some files are missing.</source>
+            <translation>此副本不完整，缺少部分文件。</translation>
+        </message>
+        <message id="saves.plan_skipped">
+            <source>I don&apos;t know where to put some files back. Files I&apos;ll skip: %1.</source>
+            <translation>有 %1 个文件无法确定还原位置，我会跳过它们。</translation>
+        </message>
+        <message id="saves.restored_partial">
+            <source>I put back the files I could. Some saves may be missing.</source>
+            <translation>我已还原能恢复的文件，部分存档可能仍有缺失。</translation>
+        </message>
         <message id="saves.plan_nothing">
             <source>Your files already match this copy.</source>
             <translation>你的文件已经和这份备份一样了。</translation>

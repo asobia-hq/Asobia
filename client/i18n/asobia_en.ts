@@ -1404,6 +1404,22 @@
             <source>Looking at the current files…</source>
             <translation>Looking at the current files…</translation>
         </message>
+        <message id="saves.plan_no_changes">
+            <source>I won&apos;t change any files.</source>
+            <translation>I won&apos;t change any files.</translation>
+        </message>
+        <message id="saves.plan_incomplete">
+            <source>This copy is incomplete. Some files are missing.</source>
+            <translation>This copy is incomplete. Some files are missing.</translation>
+        </message>
+        <message id="saves.plan_skipped">
+            <source>I don&apos;t know where to put some files back. Files I&apos;ll skip: %1.</source>
+            <translation>I don&apos;t know where to put some files back. Files I&apos;ll skip: %1.</translation>
+        </message>
+        <message id="saves.restored_partial">
+            <source>I put back the files I could. Some saves may be missing.</source>
+            <translation>I put back the files I could. Some saves may be missing.</translation>
+        </message>
         <message id="saves.plan_nothing">
             <source>Your files already match this copy.</source>
             <translation>Your files already match this copy.</translation>

@@ -26,8 +26,10 @@ Column {
         icon: "cloud_sync"
         //% "Close Steam so I can put back the saves from its cloud."
         title: qsTrId("saves.close_steam")
-        //% "%n file(s) in Steam Cloud are still as they were. The rest of the copy is back."
-        supporting: qsTrId("saves.close_steam_files", list.copies.steamWait ? list.copies.steamWait.files : 0)
+        supporting: list.copies.steamWait && list.copies.steamWait.partial
+                    ? qsTrId("saves.files", list.copies.steamWait.files)
+                    //% "%n file(s) in Steam Cloud are still as they were. The rest of the copy is back."
+                    : qsTrId("saves.close_steam_files", list.copies.steamWait ? list.copies.steamWait.files : 0)
         first: true
         last: true
         Button {
@@ -118,15 +120,39 @@ Column {
                         width: parent.width
                         role: "bodyMedium"
                         wrapMode: Text.WordWrap
-                        text: !list.copies.plan
-                              //% "Looking at the current files…"
-                              ? qsTrId("saves.plan_loading")
-                              : (list.copies.plan.changes.length === 0
-                                 //% "Your files already match this copy."
-                                 ? qsTrId("saves.plan_nothing")
-                                 //% "Files: %1 to replace, %2 to add, %3 to remove. First I'll make a copy of the saves as they are now, so you can always undo it."
-                                 : qsTrId("saves.plan_text").arg(list.copies.plan.totals.replace)
-                                   .arg(list.copies.plan.totals.add).arg(list.copies.plan.totals.remove))
+                        text: {
+                            const plan = list.copies.plan
+                            if (!plan)
+                                //% "Looking at the current files…"
+                                return qsTrId("saves.plan_loading")
+                            if (plan.changes.length > 0)
+                                //% "Files: %1 to replace, %2 to add, %3 to remove. First I'll make a copy of the saves as they are now, so you can always undo it."
+                                return qsTrId("saves.plan_text").arg(plan.totals.replace)
+                                       .arg(plan.totals.add).arg(plan.totals.remove)
+                            if (plan.warnings.length > 0)
+                                //% "I won't change any files."
+                                return qsTrId("saves.plan_no_changes")
+                            //% "Your files already match this copy."
+                            return qsTrId("saves.plan_nothing")
+                        }
+                    }
+                    M3Text {
+                        width: parent.width
+                        visible: list.copies.incomplete
+                        role: "bodyMedium"
+                        color: Theme.error
+                        wrapMode: Text.WordWrap
+                        //% "This copy is incomplete. Some files are missing."
+                        text: qsTrId("saves.plan_incomplete")
+                    }
+                    M3Text {
+                        width: parent.width
+                        visible: list.copies.skipped > 0
+                        role: "bodyMedium"
+                        color: Theme.error
+                        wrapMode: Text.WordWrap
+                        //% "I don't know where to put some files back. Files I'll skip: %1."
+                        text: qsTrId("saves.plan_skipped").arg(list.copies.skipped)
                     }
                     M3Text {
                         width: parent.width
@@ -150,7 +176,7 @@ Column {
                         spacing: 8
                         Button {
                             variant: "filled"
-                            enabled: list.copies.plan !== null && list.copies.plan.changes.length > 0 && !list.copies.restoring
+                            enabled: list.copies.canPutBack
                             label: qsTrId("saves.put_back")
                             Accessible.name: label
                             onClicked: list.copies.putBack()

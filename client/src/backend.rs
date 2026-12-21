@@ -445,7 +445,8 @@ pub mod qobject {
         /// `saves.restore`, `saves.undo` or `saves.snapshot`, `state` `done`, `failed` or
         /// `cancelled`, the failure's machine key, and what came of it as a JSON object:
         /// `waiting`, how many files of Steam Cloud's folder wait for Steam to close (a
-        /// restore while Steam runs), and `unchanged`, whether a copy on request found
+        /// restore while Steam runs), `partial` for other missing files, and
+        /// `unchanged`, whether a copy on request found
         /// nothing changed since the newest copy (none made).
         #[qsignal]
         #[cxx_name = "savesJobEnded"]
@@ -3357,6 +3358,7 @@ impl qobject::Backend {
                 state,
                 error_kind,
                 waiting,
+                partial,
                 unchanged,
             } => {
                 if !error_kind.is_empty() {
@@ -3368,8 +3370,10 @@ impl qobject::Backend {
                     QString::from(state),
                     QString::from(&error_kind),
                     QString::from(
-                        &serde_json::json!({ "waiting": waiting, "unchanged": unchanged })
-                            .to_string(),
+                        &serde_json::json!({
+                            "waiting": waiting, "partial": partial, "unchanged": unchanged
+                        })
+                        .to_string(),
                     ),
                 );
             }

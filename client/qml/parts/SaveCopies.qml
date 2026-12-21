@@ -33,6 +33,9 @@ QtObject {
     // copy whose cloud files wait and how many: { copy, files }, or null.
     property bool restoring: false
     property string restoringId: ""
+    // Keep the accepted plan's limitations even when Esc closes the question
+    // before an older daemon finishes the job.
+    property bool restoringPartial: false
     property var steamWait: null
     // A copy on request runs.
     property bool copying: false
@@ -53,6 +56,7 @@ QtObject {
         plan = null
         steamWait = null
         restoring = false
+        restoringPartial = false
         copying = false
     }
 
@@ -83,8 +87,9 @@ QtObject {
         ask("plan:" + copy.id, "saves.restore.plan", { game: gameId, snapshot: copy.id })
     }
     function putBack() {
-        if (!plan || restoring)
+        if (!canPutBack)
             return
+        restoringPartial = incomplete || skipped > 0 || notice("saves.client_owned") > 0
         restoring = true
         restoringId = askingId
         ask("restore", "saves.restore", { game: gameId, snapshot: askingId, plan: plan.plan })
@@ -92,6 +97,7 @@ QtObject {
     function undo() {
         if (restoring)
             return
+        restoringPartial = false
         restoring = true
         ask("undo", "saves.undo", { game: gameId })
     }
@@ -110,6 +116,10 @@ QtObject {
         }
         return false
     }
+    readonly property bool canPutBack: plan !== null && plan.changes.length > 0 && !restoring
+    readonly property int skipped: notice("saves.not_restored")
+    // copy_incomplete uses a marker, not a count of the files missing from the copy.
+    readonly property bool incomplete: notice("saves.copy_incomplete") > 0
     // How many files a warning of the open plan is about (0: no such warning).
     function notice(kind) {
         if (!plan)
@@ -161,7 +171,8 @@ QtObject {
         function onSavesJobEnded(game, operation, state, kind, outcome) {
             if (game !== ctl.gameId)
                 return
-            // { waiting: files of Steam Cloud left while Steam runs, unchanged: no copy needed }
+            // waiting: files left while Steam runs, partial: other limitations,
+            // unchanged: no copy needed.
             const result = JSON.parse(outcome)
             const waiting = result.waiting || 0
             const unchanged = result.unchanged === true
@@ -182,12 +193,17 @@ QtObject {
                 return
             }
             if (ctl.restoring) {
+                const partial = result.partial === true || ctl.restoringPartial
                 ctl.restoring = false
+                ctl.restoringPartial = false
                 ctl.askingId = ""
                 ctl.plan = null
                 ctl.steamWait = state === "done" && operation === "saves.restore" && waiting > 0
-                                ? { copy: ctl.restoringId, files: waiting } : null
-                if (ctl.steamWait)
+                                ? { copy: ctl.restoringId, files: waiting, partial: partial } : null
+                if (state === "done" && (partial || (operation === "saves.undo" && waiting > 0)))
+                    //% "I put back the files I could. Some saves may be missing."
+                    ctl.shell.notify(qsTrId("saves.restored_partial"), "info")
+                else if (ctl.steamWait)
                     ctl.shell.notify(qsTrId("saves.close_steam"), "info")
                 else if (state === "done")
                     ctl.shell.notify(operation === "saves.undo"

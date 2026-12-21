@@ -1390,6 +1390,22 @@
             <source>Looking at the current files…</source>
             <translation>현재 파일을 살펴보는 중…</translation>
         </message>
+        <message id="saves.plan_no_changes">
+            <source>I won&apos;t change any files.</source>
+            <translation>파일을 변경하지 않을게요.</translation>
+        </message>
+        <message id="saves.plan_incomplete">
+            <source>This copy is incomplete. Some files are missing.</source>
+            <translation>이 복사본에는 일부 파일이 빠져 있어요.</translation>
+        </message>
+        <message id="saves.plan_skipped">
+            <source>I don&apos;t know where to put some files back. Files I&apos;ll skip: %1.</source>
+            <translation>복원할 위치를 알 수 없는 파일 %1개를 건너뛸게요.</translation>
+        </message>
+        <message id="saves.restored_partial">
+            <source>I put back the files I could. Some saves may be missing.</source>
+            <translation>복원할 수 있는 파일을 되돌렸어요. 일부 저장 데이터가 누락되었을 수 있어요.</translation>
+        </message>
         <message id="saves.plan_nothing">
             <source>Your files already match this copy.</source>
             <translation>지금 파일이 이미 이 복사본과 같아요.</translation>

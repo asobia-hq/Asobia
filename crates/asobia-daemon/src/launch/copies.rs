@@ -786,16 +786,13 @@ impl Launcher {
                 let outcome = launcher.run_restore(&key, &target, token.as_ref());
                 drop(lock);
                 match outcome {
-                    Ok((undo, waiting)) => emit(
+                    Ok(result) => emit(
                         &thread_bus,
                         operation,
                         &thread_job,
                         &thread_game,
                         JobState::Done,
-                        Some(serde_json::json!({
-                            "undo": undo.to_string(),
-                            "waiting_for_steam": waiting,
-                        })),
+                        Some(result),
                         None,
                     ),
                     Err(error) => emit(
@@ -816,14 +813,13 @@ impl Launcher {
     }
 
     /// The restore itself: plan again, an undo copy, the record, the restore.
-    /// Returns the undo copy's id and how many files of Steam Cloud's folder wait for
-    /// Steam to close.
+    /// Report limitations from this run even for undo, which has no client-side plan.
     fn run_restore(
         &self,
         key: &GameKey,
         target: &ManifestRef,
         token: Option<&PlanToken>,
-    ) -> Result<(Uuid, usize), RpcError> {
+    ) -> Result<serde_json::Value, RpcError> {
         let log = &self.setup.log;
         let work = self.prepare(key)?;
         let vault = self
@@ -900,7 +896,13 @@ impl Launcher {
                     "saves: restored ({} replaced, {} added, {} removed, {} wait for Steam)",
                     summary.replaced, summary.added, summary.removed, summary.waiting_for_client
                 ));
-                Ok((pre.id, summary.waiting_for_client))
+                Ok(serde_json::json!({
+                    "undo": pre.id.to_string(),
+                    "waiting_for_steam": summary.waiting_for_client,
+                    "partial": summary.not_restored > 0
+                        || !plan.snapshot_complete
+                        || !plan.client_owned.is_empty(),
+                }))
             }
             Err(e) => {
                 log.line(&format!("saves: restore failed: {e}"));

@@ -1401,6 +1401,22 @@
             <source>Looking at the current files…</source>
             <translation>J’examine les fichiers actuels…</translation>
         </message>
+        <message id="saves.plan_no_changes">
+            <source>I won&apos;t change any files.</source>
+            <translation>Je ne modifierai aucun fichier.</translation>
+        </message>
+        <message id="saves.plan_incomplete">
+            <source>This copy is incomplete. Some files are missing.</source>
+            <translation>Cette copie est incomplète. Il manque des fichiers.</translation>
+        </message>
+        <message id="saves.plan_skipped">
+            <source>I don&apos;t know where to put some files back. Files I&apos;ll skip: %1.</source>
+            <translation>Je ne sais pas où restaurer certains fichiers. Fichiers que je vais ignorer : %1.</translation>
+        </message>
+        <message id="saves.restored_partial">
+            <source>I put back the files I could. Some saves may be missing.</source>
+            <translation>J’ai restauré les fichiers disponibles. Il peut manquer des sauvegardes.</translation>
+        </message>
         <message id="saves.plan_nothing">
             <source>Your files already match this copy.</source>
             <translation>Tes fichiers correspondent déjà à cette copie.</translation>

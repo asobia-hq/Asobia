@@ -420,7 +420,10 @@ My Games › ...") with who said so ("from Steam Cloud", "from the ludusavi list
 you"; the ludusavi list names PCGamingWiki and its licence), and its copies: when and why
 (before playing, after playing, before putting a copy back...), files and size, Pin, and Put
 back. Put back asks inside the copy's row first with what would change
-(`saves.restore.plan`), and what is left to Steam Cloud; yes runs the restore as a job, and
+(`saves.restore.plan`), whether the copy is incomplete, how many files fall outside the
+current save locations and what is left to Steam Cloud. A plan with no changes and warnings
+does not imply a match. Partial results are flagged after restore or undo.
+Confirming runs the restore as a job, and
 "Undo the last put back" is there afterwards. Esc closes the question. A Steam game's cloud
 files are put back only while Steam is closed (decision D27): when Steam is open the question
 says so, the rest is put back, and the page asks "Close Steam so I can put back the saves

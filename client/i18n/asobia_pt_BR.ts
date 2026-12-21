@@ -1401,6 +1401,22 @@
             <source>Looking at the current files…</source>
             <translation>Olhando os arquivos atuais…</translation>
         </message>
+        <message id="saves.plan_no_changes">
+            <source>I won&apos;t change any files.</source>
+            <translation>Não vou alterar nenhum arquivo.</translation>
+        </message>
+        <message id="saves.plan_incomplete">
+            <source>This copy is incomplete. Some files are missing.</source>
+            <translation>Esta cópia está incompleta. Faltam alguns arquivos.</translation>
+        </message>
+        <message id="saves.plan_skipped">
+            <source>I don&apos;t know where to put some files back. Files I&apos;ll skip: %1.</source>
+            <translation>Não sei onde restaurar alguns arquivos. Arquivos que vou ignorar: %1.</translation>
+        </message>
+        <message id="saves.restored_partial">
+            <source>I put back the files I could. Some saves may be missing.</source>
+            <translation>Restaurei os arquivos disponíveis. Alguns jogos salvos podem estar faltando.</translation>
+        </message>
         <message id="saves.plan_nothing">
             <source>Your files already match this copy.</source>
             <translation>Seus arquivos já são iguais a esta cópia.</translation>

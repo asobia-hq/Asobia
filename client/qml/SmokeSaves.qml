@@ -136,6 +136,24 @@ Item {
                 smoke.check("saves: the question says Steam is open, so its cloud files wait",
                             page.notice("saves.waiting_for_steam") === 1)
                 smoke.shot("-saves-ask")
+                // A plan can have no changes because none of the files can be put back.
+                page.copiesOf.plan = { changes: [], warnings: [
+                    { kind: "saves.not_restored", params: { files: 3 } },
+                    { kind: "saves.copy_incomplete", params: { files: 1 } }
+                ] }
+            },
+            400,
+            () => {
+                const has = text => findAll(page, it => it.visible && it.text === text).length > 0
+                page.putBack()
+                smoke.check("saves: blocked files do not mean a match, and no restore runs",
+                            !page.restoring && !page.copiesOf.canPutBack && has(qsTrId("saves.plan_no_changes"))
+                            && !has(qsTrId("saves.plan_nothing")))
+                smoke.check("saves: skipped count and incomplete copy are separate warnings",
+                            has(qsTrId("saves.plan_skipped").arg(3)) && has(qsTrId("saves.plan_incomplete")))
+                smoke.shot("-saves-skipped")
+                page.copiesOf.plan = { changes: [], warnings: [] }
+                smoke.check("saves: a clean empty plan still means a match", has(qsTrId("saves.plan_nothing")))
                 smoke.backend.smokeKey(Qt.Key_Escape, 0)
             },
             200,
@@ -181,6 +199,21 @@ Item {
             () => {
                 smoke.check("saves: undo, and said so (" + shell.snackbar.message + ")",
                             shell.snackbar.message === qsTrId("saves.undone"))
+                page.askPutBack(page.copies[1])
+                return waitUntil(() => page.plan !== null, 5000)
+            },
+            () => {
+                // Simulate an older daemon that does not repeat the warning in the job result.
+                page.copiesOf.plan = Object.assign({}, page.plan, {
+                    warnings: [{ kind: "saves.not_restored", params: { files: 1 } }]
+                })
+                page.putBack()
+                page.copiesOf.dismiss()
+                return waitUntil(() => !page.restoring, 5000)
+            },
+            () => {
+                smoke.check("saves: closing the question cannot hide a partial restore",
+                            shell.snackbar.message === qsTrId("saves.restored_partial"))
                 page.copyNow()
                 smoke.check("saves: Make a copy now runs a copy", page.copying)
                 return waitUntil(() => !page.copying, 5000)

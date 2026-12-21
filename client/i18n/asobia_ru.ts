@@ -1415,6 +1415,22 @@
             <source>Looking at the current files…</source>
             <translation>Смотрю на нынешние файлы…</translation>
         </message>
+        <message id="saves.plan_no_changes">
+            <source>I won&apos;t change any files.</source>
+            <translation>Я не буду менять файлы.</translation>
+        </message>
+        <message id="saves.plan_incomplete">
+            <source>This copy is incomplete. Some files are missing.</source>
+            <translation>В этой копии есть не все файлы.</translation>
+        </message>
+        <message id="saves.plan_skipped">
+            <source>I don&apos;t know where to put some files back. Files I&apos;ll skip: %1.</source>
+            <translation>Не знаю, куда вернуть часть файлов. Пропущу файлов: %1.</translation>
+        </message>
+        <message id="saves.restored_partial">
+            <source>I put back the files I could. Some saves may be missing.</source>
+            <translation>Я вернул доступные файлы. Некоторых сохранений может не хватать.</translation>
+        </message>
         <message id="saves.plan_nothing">
             <source>Your files already match this copy.</source>
             <translation>Твои файлы уже такие же, как в этой копии.</translation>

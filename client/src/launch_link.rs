@@ -127,6 +127,8 @@ pub enum News {
         state: &'static str,
         error_kind: String,
         waiting: u64,
+        /// Files outside the current rules, left to the store or missing from the copy.
+        partial: bool,
         /// A copy on request found nothing changed since the newest copy (none made).
         unchanged: bool,
     },

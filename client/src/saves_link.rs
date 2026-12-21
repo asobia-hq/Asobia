@@ -117,6 +117,12 @@ pub fn news(event: &Notification) -> Option<News> {
         .and_then(|r| r.get("waiting_for_steam"))
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0);
+    let partial = progress
+        .result
+        .as_ref()
+        .and_then(|r| r.get("partial"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
     // A copy on request that found nothing changed: `{snapshot: null}`.
     let unchanged = progress.operation == SavesSnapshot::NAME
         && progress
@@ -130,6 +136,7 @@ pub fn news(event: &Notification) -> Option<News> {
         state,
         error_kind,
         waiting,
+        partial,
         unchanged,
     })
 }
@@ -191,11 +198,16 @@ mod tests {
         done.params.remove("error");
         done.params.insert(
             "result".into(),
-            serde_json::json!({"undo": "u", "waiting_for_steam": 2}),
+            serde_json::json!({"undo": "u", "waiting_for_steam": 2, "partial": true}),
         );
         match news(&done) {
-            Some(News::SavesJob { state, waiting, .. }) => {
-                assert_eq!((state, waiting), ("done", 2))
+            Some(News::SavesJob {
+                state,
+                waiting,
+                partial,
+                ..
+            }) => {
+                assert_eq!((state, waiting, partial), ("done", 2, true))
             }
             other => panic!("{other:?}"),
         }
