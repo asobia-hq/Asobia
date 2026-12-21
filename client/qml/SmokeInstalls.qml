@@ -18,7 +18,7 @@ import Asobia.App
 // the focus on the game's row, Esc closes it and gives the focus back, the rail's Downloads
 // opens and closes it too; pause and resume; the game page shows the job on Play itself (kit
 // PlayPill) with resume and stop beside it; the download ends installed by Asobia, the page's
-// pill is Play again, the snackbar says so with Play and hides by itself, and the rail's
+// pill is Play again, the snackbar and pane offer Play unless the job says startLater, and the rail's
 // Downloads goes (the game's page was open: seen); "Check files" fails in words (the fake
 // store does not answer), the card keeps "Didn't work" with Try again, its snackbar stays
 // with Try again, the rail shows a failure, the pane lists it under "Done" with Try again and
@@ -268,6 +268,31 @@ Item {
             () => {
                 smoke.check("downloads: the rail's Downloads goes with the queue (the game's page was open: seen)",
                             !shell.navRail.jobsShown && shell.unseenDone === 0)
+                shell.openDownloads()
+            },
+            700,
+            () => {
+                const row = shell.downloads.allRows().find(r => r.job.game === zinnia)
+                smoke.check("downloads: the finished game has Play in the pane", !!row && row.playButton.visible)
+                // Replay the same end as a store that can download but cannot launch yet.
+                // Its id is already known, so ask for the notification explicitly.
+                if (!row) {
+                    shell.closeDownloads()
+                    return
+                }
+                const later = Object.assign({}, row.job, { startLater: true })
+                shell.jobsStandIn = JSON.stringify(shell.installJobs.map(j => j.job === later.job ? later : j))
+                shell.tellEnded([later], false)
+                smoke.check("downloads: startLater hides Play in the pane",
+                            row.job.startLater && !row.playButton.visible)
+                smoke.check("downloads: startLater explains the limitation without offering Play",
+                            shell.snackbar.message === qsTrId("install.done.start_later").arg(backend.gameName(zinnia))
+                            && shell.snackbar.actionLabel === "" && shell.snackAction === null && !shell.snackbar.sticky)
+                shell.jobsStandIn = ""
+                shell.closeDownloads()
+            },
+            700,
+            () => {
                 // "Check files": the fake store does not answer.
                 const c = s.card()
                 const menu = c ? s.menuFor(c) : null

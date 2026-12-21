@@ -18,7 +18,7 @@ import Asobia.App
 //   the game's page. The keyboard: Up and Down between the rows, Space pauses or resumes,
 //   Enter opens the game, the menu key (or Shift+F10) opens the row's menu.
 // - "Done": the jobs that ended, newest first (the daemon keeps the last few). Done: what it
-//   is now and Play. Didn't work: why, in the error colour, the one action that helps (Try
+//   is now and Play if available. Didn't work: why, in the error colour, the action (Try
 //   again, Sign in again, Turn on) and Dismiss. Stopped: a quiet line. "Clear finished" at
 //   the end takes away the done and stopped ones (a failure waits for an answer).
 // - Nothing at all: "Nothing downloading" and where to look.
@@ -345,7 +345,6 @@ SidePane {
             // Failed for a reason the player fixes (the switch off, the disk full midway): it
             // stands with the jobs on their way, its line in the waiting colour.
             readonly property bool waitsForFix: failed && Format.jobWaitsForFix(job)
-            readonly property bool done: job.state === "done"
             readonly property string name: downloads.shell.gameName(job.game)
             readonly property string cover: downloads.backend.gameCover(job.game)
             // An uninstall whose files already go ends by itself.
@@ -377,8 +376,7 @@ SidePane {
                 //% "On disk"
                 return qsTrId("downloads.row.installed")
             }
-            // Done and on the disk: Play.
-            readonly property bool playable: done && job.verb !== "uninstall"
+            readonly property bool playable: downloads.shell.jobOffersPlay(job)
             readonly property alias pauseButton: pauseButton
             readonly property alias moreButton: moreButton
             readonly property alias playButton: playButton

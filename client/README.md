@@ -279,7 +279,7 @@ job: the small cover, what happens, its line, the sizes and speed, pause (or res
 (Stop, Open the game's page); a press opens the game's page; Up and Down move between rows,
 Space pauses, Enter opens the game, the menu key opens the menu. Rows belong to jobs, not
 places, so the focus stays on its job. "Done" lists the jobs that ended (the daemon keeps the
-last few): done with Play, a failure in the error colour with the one action that helps (Try
+last few): done with Play when available, a failure in the error colour with the action (Try
 again; Sign in again, which opens the settings; Turn on, which turns downloads from stores on
 and tries again; a deletion's page) and Dismiss, a stopped one quietly; "Clear finished" takes
 away all but the failures. Nothing at all: "Nothing downloading". Esc closes it and gives the
@@ -287,8 +287,9 @@ focus back. An uninstall whose files already go has no pause and its Stop is off
 Play of a game with an update, a check or a deletion on its way says why it waits, wherever it
 is pressed (`Main.play`).
 
-The end of a job is said once in the snackbar, with one action: done ("“X” is ready. Have
-fun!" and Play) hides by itself; a failure stays with its action and a close button until it is
+The end of a job is said once in the snackbar. A success hides by itself. When the job says
+`start_later`, it explains that Asobia cannot start this download yet, and neither the pane
+nor the snackbar offers Play. A failure stays with its action and a close button until it is
 answered or closed; several ends at once are one summary with "Show me" (the pane). What ends
 while the window is away (minimised, hidden, behind another window) or before it opened (the
 first listing of a run) is told once it is back: one end in its own words, more as "While you

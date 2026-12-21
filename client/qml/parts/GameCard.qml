@@ -21,6 +21,7 @@ Item {
     required property string name
     required property string cover
     required property bool installed
+    required property string installBlock
     // True while the user keeps the game out of the library (the card's menu hid it; the
     // "Show hidden" filter brings it back).
     required property bool hidden
@@ -54,7 +55,8 @@ Item {
     readonly property alias quickItem: quick
     readonly property alias factItem: factText
     // The quick button's tooltip for what it does now.
-    readonly property string quickTip: quickMode === "pause" ? qsTrId("downloads.pause")
+    readonly property string quickTip: quickMode === "none" ? ""
+                                     : quickMode === "pause" ? qsTrId("downloads.pause")
                                      : quickMode === "resume" ? qsTrId("downloads.resume")
                                      : quickMode === "retry" ? shell.failActionLabel(lastJob)
                                      : Format.playLabel(playState, installed)
@@ -156,8 +158,13 @@ Item {
         _jobDone = done
     }
     // What the quick button does: play (or download), pause, resume, try again, or nothing
-    // (a deletion whose files already go ends by itself).
+    // (a deletion already in progress, or an installed game we cannot start yet).
+    // A completed download may reach the card before the updated library row.
+    readonly property bool startLater: installBlock === "start_later"
+                                       || (doneHold.running && lastDone !== null && lastDone.game === gameId
+                                           && lastDone.startLater === true)
     readonly property string quickMode: failed && shell.failActionLabel(lastJob) !== "" ? "retry"
+                                       : job === null && startLater ? "none"
                                        : job === null ? "play"
                                        : job.going === true ? "none"
                                        : job.state === "paused" ? "resume" : "pause"
@@ -602,7 +609,7 @@ Item {
                                       ? Theme.space150 + Theme.downloadBarHeight + Theme.space100
                                       : Theme.space150
                 scale: Math.max(0, pop.value)
-                visible: scale > 0.01
+                visible: scale > 0.01 && card.quickMode !== "none"
                 readonly property bool hot: quickHover.hovered
                 Spring {
                     id: pop
@@ -707,6 +714,7 @@ Item {
                 Accessible.role: Accessible.Button
                 Accessible.name: {
                     switch (card.quickMode) {
+                    case "none": return ""
                     //% "Pause: “%1”"
                     case "pause": return qsTrId("card.pause_named").arg(card.name)
                     //% "Resume: “%1”"
