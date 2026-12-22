@@ -187,7 +187,7 @@ $lic = Join-Path $Out 'licenses'
 New-Item $lic -ItemType Directory | Out-Null
 Copy-Item (Join-Path $repo 'LICENSE-MIT'), (Join-Path $repo 'LICENSE-APACHE') $Out
 foreach ($text in 'LGPL-2.1.txt', 'LGPL-3.0.txt', 'GPL-3.0.txt', 'FFmpeg-LICENSES.txt',
-        'KDAB-NOTICE.txt', 'WebView2-NOTICE.txt', 'WebView2-SDK-NOTICE.txt') {
+        'KDAB-NOTICE.txt', 'Qt-THIRD-PARTY.txt', 'WebView2-NOTICE.txt', 'WebView2-SDK-NOTICE.txt') {
     Copy-Item -LiteralPath (Join-Path $here "licenses\$text") -Destination $lic
 }
 $fonts = Join-Path $repo 'client\kit\assets\fonts'
@@ -222,6 +222,7 @@ qtmultimedia and qtshadertools), build or fetch your Qt $qtVersion for MSVC x64,
 bin\Qt6*.dll, plugins\ and qml\ over the files next to asobia-ui.exe. docs/packaging.md in the
 repository describes how this package is made.
 
+See Qt-THIRD-PARTY.txt for attribution and license texts for libraries used by Qt.
 Qt is a trademark of The Qt Company Ltd. Asobia is not affiliated with it.
 "@
 Write-Text (Join-Path $lic 'Qt-NOTICE.txt') $qtNotice
@@ -269,6 +270,7 @@ Licenses in this package
 
 LICENSE-MIT, LICENSE-APACHE     Asobia itself: MIT OR Apache-2.0 (pick either one).
 licenses\Qt-NOTICE.txt          Qt $qtVersion (LGPL-3.0), where its source is, how to replace it.
+licenses\Qt-THIRD-PARTY.txt     Credits and license texts for third-party components in Qt.
 licenses\FFmpeg-NOTICE.txt      FFmpeg (LGPL), its configuration line.
 licenses\FFmpeg-LICENSES.txt    Additional licenses from Qt Multimedia.
 licenses\LGPL-2.1.txt           GNU Lesser General Public License 2.1.

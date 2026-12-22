@@ -118,6 +118,7 @@ is a separate system dependency. Setup neither bundles nor installs it.
 | File | What |
 | --- | --- |
 | `Qt-NOTICE.txt` | Qt version, source tag and archive, how to replace the DLLs |
+| `Qt-THIRD-PARTY.txt` | Credits and license texts from the Qt sources for the Windows modules and their dependencies |
 | `FFmpeg-NOTICE.txt` | FFmpeg version, source, licenses and configuration |
 | `FFmpeg-LICENSES.txt` | Additional FFmpeg attributions and license texts supplied by Qt |
 | `WebView2-NOTICE.txt` | Microsoft loader copyright, conditions and disclaimer, plus the MIT license of the Rust bindings |
@@ -130,6 +131,14 @@ is a separate system dependency. Setup neither bundles nor installs it.
 
 `rust-crates.txt` is made by `packaging/crate-licenses.ps1` from `cargo tree` and
 `cargo metadata` (build-only and test-only crates are left out); no extra tool is needed.
+
+When updating Qt, match the deployed DLLs to the files in the kit's SPDX
+documents. Start with the packages that contain those files, follow their
+`DEPENDS_ON` relationships and include the private FFmpeg implementation
+target. Check each attribution against its `qt_attribution.json` in the
+matching source archive. Keep the referenced license files and copyright
+statements in `Qt-THIRD-PARTY.txt`. The FFmpeg entries also refer to the
+separate FFmpeg and LGPL texts.
 
 ## Rebuilding
 

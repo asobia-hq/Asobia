@@ -517,7 +517,7 @@
         </message>
         <message id="filters.installed">
             <source>On disk</source>
-            <translation>На диске</translation>
+            <translation>Установленные</translation>
         </message>
         <message id="filters.show_hidden">
             <source>Show hidden</source>
@@ -2393,11 +2393,11 @@
         </message>
         <message id="card.not_on_disk_size">
             <source>Not on disk · %1</source>
-            <translation>Нет на диске · %1</translation>
+            <translation>Не установлена · %1</translation>
         </message>
         <message id="card.not_on_disk">
             <source>Not on disk</source>
-            <translation>Нет на диске</translation>
+            <translation>Не установлена</translation>
         </message>
         <message id="game.more">
             <source>More</source>
