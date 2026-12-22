@@ -746,6 +746,12 @@ data: it goes over the channel because the window shows it, and into no
 log, error or file of the daemon (the database keeps it, see `store.md`).
 `GameAccount`'s `Debug` hides it.
 
+Epic profiles use the same key format, with the local profile handle in
+place of a store id. Each profile owning or having installed an exact app
+name can appear once on its Epic game. These entries supply no play time.
+The window uses their keys to filter the library and omits hidden profiles
+from the game page. See `legendary.md` for the local ownership data.
+
 `avatar` (1.6) is the account's picture, which the window shows round and
 small beside the name: Steam keeps the avatar of every account that signed
 in on this computer in `config/avatarcache/<SteamID64>.png`, and the scan
@@ -1434,7 +1440,7 @@ table in code with each key's type, default and allowed values):
 | `ui.reduce_motion` | bool | `false` | the window, on top of the system's own setting |
 | `ui.language` | `"system"`, `"en"`, `"ru"`, `"zh_CN"`, `"es"`, `"pt_BR"`, `"de"`, `"fr"`, `"ja"`, `"ko"` (Qt locale names; a daemon older than the nine refuses the newer ones, and the window takes the change back) | `"system"` | the window (live, no restart) |
 | `library.show_not_installed` | bool | `true` | the window's library |
-| `library.hidden_accounts` | store account keys (`GameAccount.key`), at most 64 | `[]` | the window's library: a game that only hidden accounts have is not shown; the daemon also leaves their hours out of a game's `playtime_s` (and drops them from `accounts`), and builds the listing again on `settings.set` of this key |
+| `library.hidden_accounts` | store account keys (`GameAccount.key`), at most 64 | `[]` | The window hides a game when every known owner is hidden. The daemon rebuilds the listing and excludes hidden Steam accounts and their hours from imported counts. Epic ownership remains available to the window for filtering. |
 | `trailers.play` | bool | `true` | the window |
 | `trailers.sound` | bool | `false` | the window (trailers stay silent for now) |
 | `trailers.volume` | a whole number from 0 to 100 (`60.0` is stored as `60`) | `100` | the window: the media viewer's trailer volume in percent, the same for every trailer and kept between runs (a daemon older than this key refuses it, and the window goes back to the default, as for any refused change) |
@@ -1583,6 +1589,12 @@ signed in at once (one legendary folder each).
   licence, source and size, for the question before its download and for
   "About"), the accounts (Asobia's key, the display name, signed in or not,
   games owned, games Asobia installed through it) and the last sign-in.
+  An account's optional `library_key` is its installation-local `GameAccount.key`
+  for `library.hidden_accounts`. The separate `account` still identifies the
+  profile for sign-in and sign-out. Older daemons omit `library_key` and the
+  window omits the switch. An Epic game with no known owner is hidden only
+  when the list of Epic profiles is nonempty and every profile is hidden.
+  Switching a profile off leaves its sign-in, downloads and files alone.
 - `epic.sign_in {get_tool?, account?}` answers at once (`{}`) and runs on a
   thread. legendary that is not downloaded is `epic.tool_missing` unless
   `get_tool` says the user agreed: the window first shows legendary's name,

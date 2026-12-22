@@ -240,11 +240,11 @@ Item {
             keywords: "epic account legendary connect sign in аккаунт эпик подключить войти"
         }
         const accounts = page.epic.accounts || []
-        if (accounts.length === 0)
-            return [card]
         const unsupported = page.epic.tool.state === "unsupported"
         //% "Epic accounts"
         const rows = [{ kind: "caption", title: qsTrId("settings.epic"), keywords: "epic account legendary аккаунт эпик" }]
+        if (accounts.length === 0)
+            return rows.concat(card)
         if (page.epicSigningIn || page.epicSignInState === "failed" || unsupported)
             rows.push(card)
         for (const a of accounts) {
@@ -253,7 +253,7 @@ Item {
             //% "Epic account"
             const name = a.name !== "" ? a.name : qsTrId("settings.epic.unnamed")
             rows.push({
-                kind: "epic_account", key: "epic:" + a.account, account: a.account,
+                kind: "epic_account", key: a.libraryKey, account: a.account,
                 signedIn: a.signedIn === true, title: name, accountName: a.name,
                 monogram: page.firstLetter(name), tone: "tertiary",
                 supporting: Format.epicAccountLine(a.signedIn === true, a.games, a.installed),
@@ -282,6 +282,9 @@ Item {
         const accounts = page.backend.accounts
         const accountRows = []
         for (const key of accounts) {
+            // Epic has its own rows, even for profiles with no games in the library.
+            if (!key.startsWith("steam-"))
+                continue
             const name = page.backend.accountName(key)
             //% "Unnamed account"
             const shown = name !== "" ? name : qsTrId("settings.account.unnamed")
@@ -289,14 +292,14 @@ Item {
                 kind: "account", key: key, title: shown,
                 monogram: page.firstLetter(shown),
                 avatar: page.backend.accountAvatar(key),
-                supporting: key.indexOf("steam-") === 0 ? "Steam" : "",
+                supporting: "Steam",
                 keywords: "account steam аккаунт"
             })
         }
         if (accountRows.length === 0 && !(page.epicShown && (page.epic.accounts || []).length > 0))
             accountRows.push({
                 kind: "note", icon: "storefront",
-                //% "No store accounts yet"
+                //% "No Steam accounts yet"
                 title: qsTrId("settings.accounts.none"),
                 //% "Accounts of Steam on this computer show up here once the library has them."
                 supporting: qsTrId("settings.accounts.none.body"),
@@ -377,7 +380,7 @@ Item {
                     },
                     {
                         kind: "caption",
-                        //% "Store accounts"
+                        //% "Steam accounts"
                         title: qsTrId("settings.accounts"),
                         keywords: "account steam аккаунт"
                     }

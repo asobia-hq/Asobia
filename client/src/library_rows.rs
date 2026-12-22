@@ -289,6 +289,9 @@ impl Row {
         {
             return false;
         }
+        if self.accounts.is_empty() && self.provider == "epic" && filter.hide_unassigned_epic {
+            return false;
+        }
         if !filter.hidden.is_empty()
             && !self.accounts.is_empty()
             && self.accounts.iter().all(|a| filter.hidden.contains(&a.key))
@@ -435,7 +438,8 @@ pub fn name_order(a: &str, b: &str) -> std::cmp::Ordering {
 /// (keys) whose games are shown (a game any of them has). No stores means every store, no
 /// accounts every account, as no flags means every game. `hidden` are the accounts the
 /// settings hide (`library.hidden_accounts`): a game that only they have is not shown; a
-/// game no account is known for always is. A game the user hid from the library is shown
+/// game no account is known for stays unless all connected Epic profiles are hidden
+/// and it is an Epic game. A game the user hid from the library is shown
 /// only with [`FILTER_HIDDEN`] (a different thing: a game, not an account).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Filter {
@@ -443,6 +447,16 @@ pub struct Filter {
     pub stores: Vec<String>,
     pub accounts: Vec<String>,
     pub hidden: Vec<String>,
+    pub hide_unassigned_epic: bool,
+}
+
+impl Filter {
+    /// Settings affect both the grid and the count in the filter dialog. The Epic
+    /// launcher's own games may have no known owner, especially on older profiles.
+    pub fn hide_accounts(&mut self, hidden: &[String], epic: &[String]) {
+        self.hidden = hidden.to_vec();
+        self.hide_unassigned_epic = !epic.is_empty() && epic.iter().all(|key| hidden.contains(key));
+    }
 }
 
 /// The accounts the library's games have, as (key, name): the most games first, then by key.
@@ -1155,8 +1169,8 @@ mod tests {
             Filter {
                 flags: FILTER_INSTALLED,
                 stores: vec!["manual".into()],
-                accounts: Vec::new(),
                 hidden: vec!["steam-1".into()],
+                ..Filter::default()
             },
         ] {
             for query in ["", "bra", "zzz"] {
@@ -1249,6 +1263,38 @@ mod tests {
         assert_eq!(shown(&hide(&["steam-1"])), ["B", "C"]);
         assert_eq!(shown(&hide(&["steam-2"])), ["A", "B", "C"]);
         assert_eq!(shown(&hide(&["steam-1", "steam-2"])), ["C"]);
+    }
+
+    #[test]
+    fn epic_visibility_uses_owners_then_the_whole_stores_switches() {
+        let mut games = vec![
+            game("a", "A", "epic", true, 0, None),
+            game("b", "B", "epic", false, 0, None),
+            game("c", "C", "epic", true, 0, None),
+            game("d", "D", "steam", true, 0, None),
+            game("e", "E", "manual", true, 0, None),
+        ];
+        let one = "epic-0123456789".to_owned();
+        let two = "epic-1234567890".to_owned();
+        games[0].accounts = vec![account(&one, Some("Player"), false)];
+        games[1].accounts = vec![
+            account(&one, Some("Player"), false),
+            account(&two, Some("Player"), false),
+        ];
+        let (r, _) = rows(&games);
+        let profiles = [one, two];
+        let shown = |hidden: &[String], epic: &[String]| {
+            let mut f = Filter::default();
+            f.hide_accounts(hidden, epic);
+            let visible = view(&r, "", &f, SORT_BY_NAME, NOW);
+            assert_eq!(count(&r, "", &f, NOW), visible.visible.len());
+            names(&r, &visible)
+        };
+        assert_eq!(shown(&[], &profiles), ["A", "B", "C", "D", "E"]);
+        assert_eq!(shown(&profiles[..1], &profiles), ["B", "C", "D", "E"]);
+        assert_eq!(shown(&profiles[1..], &profiles), ["A", "B", "C", "D", "E"]);
+        assert_eq!(shown(&profiles, &profiles), ["D", "E"]);
+        assert_eq!(shown(&profiles, &[]), ["C", "D", "E"]);
     }
 
     #[test]

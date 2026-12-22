@@ -1100,7 +1100,7 @@ Item {
                 overlayWalk.begin(() => smoke.finish())
             // The settings walk needs a connected daemon, even when testing the
             // initial connection failure. Let it follow the usual Try again path.
-            if (smoke.probe !== "" && smoke.probe !== "settingswalk")
+            if (smoke.probe !== "" && smoke.probe !== "settingswalk" && smoke.probe !== "accounts")
                 return
             if (smoke.fake === "fail" && !smoke.retried) {
                 smoke.check("failure reported: status " + b.status, b.status === "failed")
@@ -1109,13 +1109,11 @@ Item {
                             smoke.page.loadFailed && !smoke.page.filtersButton.visible)
                 smoke.check("failure told in words, not as a key",
                             Format.errorKind(b.errorKind) !== b.errorKind && Format.errorKind(b.errorKind) !== "")
-                smoke.check("scrollbar: none while nothing scrolls", !smoke.page.scrollBar.visible)
-                smoke.shot("-failed")
                 smoke.retried = true
-                retry.start() // then what Try again does
+                failureFrame.start()
                 return
             }
-            if (smoke.probe === "settingswalk") {
+            if (smoke.probe === "settingswalk" || smoke.probe === "accounts") {
                 settingsWalk.begin()
                 return
             }
@@ -1197,10 +1195,21 @@ Item {
         }
     }
 
-    // The fail scenario tries again a tick later, so the failure page gets drawn first.
+    // The fake failure can reach onLoaded before the first layout (a 0 x 0
+    // viewport). Check the actual failure page, then give its grab a frame.
+    Timer {
+        id: failureFrame
+        interval: 200
+        onTriggered: {
+            smoke.check("scrollbar: none while nothing scrolls",
+                        smoke.page.height > 0 && smoke.page.failureShown && !smoke.page.scrollBar.visible)
+            smoke.shot("-failed")
+            retry.start()
+        }
+    }
     Timer {
         id: retry
-        interval: 400
+        interval: 200
         onTriggered: smoke.backend.load()
     }
 

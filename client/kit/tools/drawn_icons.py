@@ -240,6 +240,16 @@ def person_add_shape():
     return pen
 
 
+def logout_shape():
+    """A doorway with an arrow pointing out, for signing out of a profile."""
+    pen = Pen()
+    pen.move(12, 3.5).line(5.5, 3.5).arc(5.5, 5.5, 2, 270, 180)
+    pen.line(3.5, 18.5).arc(5.5, 18.5, 2, 180, 90).line(12, 20.5)
+    pen.move(9, 12).line(20.5, 12)
+    pen.move(16.5, 8).line(20.5, 12).line(16.5, 16)
+    return pen
+
+
 def slash(pen):
     (x0, y0), (x1, y1) = SLASH
     pen.move(x0, y0).line(x1, y1)
@@ -402,6 +412,7 @@ def glyphs():
         "refresh": refresh_shape(),
         "error": error_shape(),
         "person_add": person_add_shape(),
+        "logout": logout_shape(),
     }
 
 

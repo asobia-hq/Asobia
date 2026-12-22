@@ -730,8 +730,8 @@ ModalDialog {
                     //% "I couldn't count its games this time."
                     return qsTrId("epic.connected.later")
                 //% "I found %n game(s)"
-                return qsTrId("epic.connected.games", a.games) + " · "
-                       + qsTrId("settings.epic.installed", a.installed)
+                return qsTrId("epic.connected.games", a.games)
+                       + (a.installed >= 0 ? " · " + qsTrId("settings.epic.installed", a.installed) : "")
             }
             Accessible.role: Accessible.StaticText
             Accessible.name: text

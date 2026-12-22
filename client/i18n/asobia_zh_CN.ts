@@ -541,8 +541,8 @@
             <translation>未命名账号</translation>
         </message>
         <message id="settings.accounts.none">
-            <source>No store accounts yet</source>
-            <translation>还没有商店账号</translation>
+            <source>No Steam accounts yet</source>
+            <translation>还没有 Steam 账号</translation>
         </message>
         <message id="settings.accounts.none.body">
             <source>Accounts of Steam on this computer show up here once the library has them.</source>
@@ -712,9 +712,13 @@
             <source>Games your accounts own or played, ready to download</source>
             <translation>你的账号拥有或玩过、可以下载的游戏</translation>
         </message>
+        <message id="settings.account.show">
+            <source>Show games from %1</source>
+            <translation>显示 %1 的游戏</translation>
+        </message>
         <message id="settings.accounts">
-            <source>Store accounts</source>
-            <translation>商店账号</translation>
+            <source>Steam accounts</source>
+            <translation>Steam 账号</translation>
         </message>
         <message id="settings.trailers">
             <source>Trailers and network</source>

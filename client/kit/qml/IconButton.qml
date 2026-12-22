@@ -6,7 +6,7 @@ import QtQuick.Shapes
 // Variants: standard, tonal, filled, outlined, inverse (a standard button on an inverse
 // surface: a snackbar's close) and art (on a game's art, beside the PlayPill: `contentArt` on
 // the same at Theme.artTrackOpacity, as the pill's track). `toggle` + `selected` for toggle
-// buttons.
+// buttons. "danger" is a standard button in the error colour, e.g. Sign out.
 Item {
     id: btn
 
@@ -48,6 +48,8 @@ Item {
         return "transparent"
     }
     readonly property color contentColor: {
+        if (variant === "danger")
+            return Theme.error
         if (variant === "filled")
             return toggle && !selected ? Theme.contentSurfaceVariant : Theme.contentPrimary
         if (variant === "tonal")

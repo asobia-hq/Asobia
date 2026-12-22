@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! <data>/epic/
-//!   accounts.json        the list: key, name (personal: to the window only), games, added
+//!   accounts.json        the list: key, name (personal: to the window only), games, apps, added
 //!   prerequisites.json   Windows components games listed, kept for later
 //!   <key>/               legendary's own folder for this account
 //!     config.ini         written by Asobia: no update checks, no update notice
@@ -26,12 +26,12 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{AccountKey, AppName};
-use crate::output::{install_path, installed_apps};
+use crate::output::{MAX_LISTED_APPS, install_path, installed_apps};
 
 /// The file of legendary's tokens. Asobia never opens it: it only asks whether it is
 /// there (signed in), deletes it on sign-out and moves it whole to another account's folder.
@@ -69,9 +69,25 @@ pub struct Account {
     /// How many games the account owns, as the last listing said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub games: Option<u32>,
+    /// Validated app names from the same listing, shared by cheap account snapshots.
+    /// Older files only have the count. Never used to authorize an install or a launch.
+    #[serde(default, serialize_with = "write_apps", deserialize_with = "read_apps")]
+    pub apps: Arc<[AppName]>,
     /// When it was added (Unix seconds); the order of the accounts.
     #[serde(default)]
     pub added: u64,
+}
+
+fn write_apps<S: serde::Serializer>(apps: &[AppName], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(apps.iter().map(AppName::as_str))
+}
+
+fn read_apps<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<[AppName]>, D::Error> {
+    Ok(Vec::<String>::deserialize(d)?
+        .into_iter()
+        .filter_map(|s| AppName::new(&s))
+        .take(MAX_LISTED_APPS)
+        .collect())
 }
 
 // Not derived: the name is personal.
@@ -380,6 +396,7 @@ mod tests {
             key: key(1),
             name: Some("Player One".into()),
             games: Some(3),
+            apps: AppName::new("OneGame").into_iter().collect(),
             added: 10,
         };
         accounts.put(a.clone()).unwrap_or_else(|e| panic!("{e}"));
@@ -389,6 +406,21 @@ mod tests {
         assert!(Accounts::open(dir.path()).list().is_empty());
         assert!(dir.path().join("accounts.json.bad").is_file());
         assert!(!format!("{a:?}").contains("Player"));
+        assert!(!format!("{a:?}").contains("OneGame"));
+    }
+
+    #[test]
+    fn older_accounts_with_only_a_count_still_load() {
+        let json = r#"{"key":"0123456789abcdef","games":41}"#;
+        let old: Account = serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(old.games, Some(41));
+        assert!(old.apps.is_empty());
+        let json = r#"{"key":"0123456789abcdef","apps":["Good","../Bad","-x","Game.two"]}"#;
+        let new: Account = serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            new.apps.iter().map(AppName::as_str).collect::<Vec<_>>(),
+            ["Good", "Game.two"]
+        );
     }
 
     #[test]
@@ -426,6 +458,7 @@ mod tests {
                     key: key(n),
                     name: None,
                     games: None,
+                    apps: Arc::default(),
                     added: u64::from(n),
                 })
                 .unwrap_or_else(|e| panic!("{e}"));
@@ -459,6 +492,7 @@ mod tests {
                     key: key(n),
                     name: None,
                     games: None,
+                    apps: Arc::default(),
                     added: 0,
                 })
                 .unwrap_or_else(|e| panic!("{e}"));
@@ -470,6 +504,7 @@ mod tests {
                     key: key(99),
                     name: None,
                     games: None,
+                    apps: Arc::default(),
                     added: 0
                 })
                 .is_err()

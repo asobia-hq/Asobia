@@ -11,6 +11,8 @@ import QtQuick
 // - `toggle: true`: the trailing control is a kit Switch and the whole row is one control (a
 //   tab stop with the role of a check box; a click anywhere, Space or Enter toggles; emits
 //   `toggled`).
+// - `splitToggle`: a second action before the switch. Each takes its own focus and
+//   presses; the title and avatar still toggle the switch.
 // - otherwise the trailing control is whatever the row's children are (`trailing`, default
 //   property); the row itself takes no focus and no clicks, the control does.
 // - `stacked: true` puts the trailing control under the text (narrow pages, wide controls).
@@ -46,6 +48,8 @@ Item {
     property bool first: true
     property bool last: true
     property bool toggle: false
+    property bool splitToggle: false
+    property string toggleName: title
     property bool checked: false
     property bool stacked: false
     property bool belowShown: false
@@ -66,11 +70,12 @@ Item {
     signal toggled()
     signal clicked()
     // The whole row is one control (a switch, or something to open).
-    readonly property bool control: toggle || clickable
+    readonly property bool control: (toggle && !splitToggle) || clickable
 
     readonly property real pad: 16
     readonly property real lead: icon !== "" || monogram !== "" || avatar !== "" || thumbnailShown ? Theme.listThumbnailWidth + 16 : 0
-    readonly property real trailingWidth: toggle ? sw.width : trailingSlot.childrenRect.width
+    readonly property real switchRoom: toggle ? sw.width + (splitToggle ? Theme.space150 : 0) : 0
+    readonly property real trailingWidth: switchRoom + (toggle && !splitToggle ? 0 : trailingSlot.childrenRect.width)
     readonly property real textWidth: Math.max(0, width - 2 * pad - lead - (stacked ? 0 : trailingWidth + (trailingWidth > 0 ? 16 : 0)))
     readonly property real textHeight: titleText.height + (supporting !== "" ? supportingText.height : 0)
     readonly property real mainHeight: Math.max(supporting !== "" ? 72 : 56, textHeight + 24,
@@ -81,15 +86,15 @@ Item {
     clip: belowShown || belowHeight.value > 0.5
 
     activeFocusOnTab: control && enabled
-    Accessible.role: toggle ? Accessible.CheckBox : (clickable ? Accessible.ListItem : Accessible.Grouping)
-    Accessible.name: title
+    Accessible.role: toggle && !splitToggle ? Accessible.CheckBox : (clickable ? Accessible.ListItem : Accessible.Grouping)
+    Accessible.name: toggle && !splitToggle ? toggleName : title
     Accessible.description: supporting
-    Accessible.checkable: toggle
-    Accessible.checked: toggle && checked
+    Accessible.checkable: toggle && !splitToggle
+    Accessible.checked: toggle && !splitToggle && checked
     Accessible.selectable: clickable
     Accessible.selected: clickable && selected
-    Accessible.onToggleAction: if (row.toggle && row.enabled) row.toggled()
-    Accessible.onPressAction: row.activate()
+    Accessible.onToggleAction: if (row.toggle && !row.splitToggle && row.enabled) row.toggled()
+    Accessible.onPressAction: if (row.control) row.activate()
 
     function activate() {
         if (!row.enabled)
@@ -107,7 +112,7 @@ Item {
         id: inner
         motion: "spatialFast"
         epsilon: 0.05
-        target: !row.control ? row.innerRest
+        target: !row.control && !row.splitToggle ? row.innerRest
                : (row.pressed ? Theme.cornerLarge : (row.hovered ? Theme.cornerSmall : row.innerRest))
     }
     Spring {
@@ -132,8 +137,8 @@ Item {
         topRightRadius: box.topRightRadius
         bottomLeftRadius: box.bottomLeftRadius
         bottomRightRadius: box.bottomRightRadius
-        hovered: row.control && row.enabled && row.hovered
-        pressed: row.control && row.enabled && row.pressed
+        hovered: (row.control || row.splitToggle) && row.enabled && row.hovered
+        pressed: (row.control || row.splitToggle) && row.enabled && row.pressed
         pressX: tap.point.pressPosition.x
         pressY: tap.point.pressPosition.y
     }
@@ -292,8 +297,8 @@ Item {
 
     Item {
         id: trailingSlot
-        visible: !row.toggle
-        x: row.stacked ? row.pad + row.lead : row.width - row.pad - childrenRect.width
+        visible: !row.toggle || row.splitToggle
+        x: row.stacked ? row.pad + row.lead : row.width - row.pad - row.switchRoom - childrenRect.width
         y: row.stacked ? row.mainHeight - 8 : (row.mainHeight - childrenRect.height) / 2
         width: childrenRect.width
         height: childrenRect.height
@@ -301,7 +306,9 @@ Item {
     Switch {
         id: sw
         visible: row.toggle
-        standalone: false
+        standalone: row.splitToggle
+        name: row.toggleName
+        onToggled: row.toggled()
         enabled: row.enabled
         checked: row.checked
         x: row.width - row.pad - width
@@ -328,17 +335,20 @@ Item {
         targetRadius: row.outer
         shown: row.activeFocus && Theme.keyboard
     }
-    HoverHandler {
-        id: hover
-        enabled: row.control && row.enabled
-        cursorShape: Qt.PointingHandCursor
-    }
-    TapHandler {
-        id: tap
-        enabled: row.control && row.enabled
-        // Takes the press for itself, like every kit control: nothing under the row reacts.
-        gesturePolicy: TapHandler.ReleaseWithinBounds
-        onTapped: row.activate()
+    // Leave both trailing controls entirely outside this hit area, even when one is disabled.
+    Item {
+        width: row.splitToggle ? Math.max(0, trailingSlot.x - Theme.space100) : row.width
+        height: row.height
+        enabled: (row.control || row.splitToggle) && row.enabled
+        HoverHandler {
+            id: hover
+            cursorShape: Qt.PointingHandCursor
+        }
+        TapHandler {
+            id: tap
+            gesturePolicy: TapHandler.ReleaseWithinBounds
+            onTapped: row.activate()
+        }
     }
     Keys.onPressed: event => {
         if (row.control && (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {

@@ -638,17 +638,19 @@ QtObject {
     }
 
     // An Epic account's line in the settings (protocol 1.17): "12 games · 2 installed", or
-    // "Signed out · 2 installed". `games` -1: not known yet.
+    // "Signed out · 2 installed". A count of -1 is unavailable.
     function epicAccountLine(signedIn, games, installed) {
-        //% "%n installed"
-        const there = qsTrId("settings.epic.installed", installed)
+        const parts = []
         if (!signedIn)
             //% "Signed out"
-            return qsTrId("settings.epic.signed_out") + " · " + there
-        if (games < 0)
-            return there
-        //% "%n game(s)"
-        return qsTrId("settings.epic.games", games) + " · " + there
+            parts.push(qsTrId("settings.epic.signed_out"))
+        else if (games >= 0)
+            //% "%n game(s)"
+            parts.push(qsTrId("settings.epic.games", games))
+        if (installed >= 0)
+            //% "%n installed"
+            parts.push(qsTrId("settings.epic.installed", installed))
+        return parts.length > 0 ? parts.join(" · ") : qsTrId("epic.connected.later")
     }
 
     // Why an Epic sign-in did not work, in the window's words (parts/EpicAccounts.qml).

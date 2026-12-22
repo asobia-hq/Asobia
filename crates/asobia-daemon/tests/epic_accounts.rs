@@ -37,7 +37,9 @@ use asobia_rpc::methods::installs::{InstallJob, InstallPhase, InstallsList};
 use asobia_rpc::methods::library::{
     GameInstall, GameSummary, InstallBlock, LibraryList, LibraryListParams,
 };
-use asobia_rpc::methods::settings::{SettingsSet, SettingsSetParams};
+use asobia_rpc::methods::settings::{
+    SettingsGet, SettingsGetParams, SettingsSet, SettingsSetParams,
+};
 use asobia_rpc::methods::{GameId, GameRef};
 use asobia_rpc::{CallError, Client, EventStream, Limits, NoParams, StreamTransport};
 use asobia_signin::fake::{DATA_FILE, FAKE_CODE};
@@ -427,6 +429,85 @@ fn job_end(events: &EventStream) -> InstallJob {
     }
 }
 
+/// Two owners of one game, a third profile that only has games outside this library.
+/// A visibility change must survive a restart and leave sign-ins and ownership intact.
+#[test]
+fn library_profiles_follow_owned_app_names_across_restarts() {
+    let s = setup("owners");
+    let daemon = start(&s, tool_there(&s));
+    let (client, events) = connect(&s);
+    assert!(listed(&client, &s.game).accounts.is_empty());
+    let mut keys = Vec::new();
+    for (name, owns) in [("First", "Sugar"), ("Second", "Sugar"), ("Third", "sugar")] {
+        s.spawner
+            .steer_all(&[&format!("name={name}"), &format!("owns={owns}")]);
+        client
+            .call::<EpicSignIn>(&EpicSignInParams::default())
+            .unwrap();
+        let state = sign_in_end(&events);
+        assert_eq!(state.sign_in.unwrap().state, EpicSignInPhase::Done);
+        assert_eq!(state.accounts.len(), keys.len() + 1);
+        let profile = state.accounts.last().unwrap();
+        assert_eq!(profile.name.as_deref(), Some(name));
+        let key = profile.library_key.clone().unwrap();
+        assert!(asobia_rpc::methods::settings::is_account_key(&key));
+        assert!(key.starts_with("epic-"));
+        assert!(!key.contains(&profile.account));
+        assert!(!keys.contains(&key));
+        keys.push(key);
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while listed(&client, &s.game).accounts.len() != 2 {
+        assert!(Instant::now() < deadline, "both exact owners should appear");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let hidden = serde_json::json!([keys[0]]);
+    client
+        .call::<SettingsSet>(&SettingsSetParams {
+            key: "library.hidden_accounts".into(),
+            value: hidden.clone(),
+        })
+        .unwrap();
+    client.close();
+    stop(daemon);
+
+    let daemon = start(&s, tool_there(&s));
+    let (client, _) = connect(&s);
+    let saved = client
+        .call::<SettingsGet>(&SettingsGetParams::default())
+        .unwrap();
+    assert_eq!(saved.values["library.hidden_accounts"], hidden);
+    let profiles = accounts(&client).accounts;
+    assert_eq!(profiles.len(), 3);
+    assert!(profiles.iter().all(|p| p.signed_in));
+    assert_eq!(
+        profiles
+            .iter()
+            .filter_map(|p| p.library_key.clone())
+            .collect::<Vec<_>>(),
+        keys
+    );
+    let game = listed(&client, &s.game);
+    assert_eq!(
+        game.accounts
+            .iter()
+            .map(|a| a.key.clone())
+            .collect::<Vec<_>>(),
+        keys[..2]
+    );
+    assert!(game.accounts.iter().all(|a| !a.played && a.playtime_s == 0));
+    client
+        .call::<EpicSignOut>(&EpicAccountRef {
+            account: profiles[0].account.clone(),
+        })
+        .unwrap();
+    let remaining = listed(&client, &s.game).accounts;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].key, keys[1]);
+    client.close();
+    stop(daemon);
+}
+
 #[test]
 fn a_signed_in_account_gives_epic_games_their_download_through_legendary() {
     let s = setup("signin");
@@ -478,6 +559,9 @@ fn a_signed_in_account_gives_epic_games_their_download_through_legendary() {
     assert!(game.installed);
     assert_eq!(game.install_block, Some(InstallBlock::StartLater));
     assert_eq!(accounts(&client).accounts[0].installed, 1);
+    // The test listing has no Sugar. Its installation tells us the owner all the same.
+    assert_eq!(game.accounts.len(), 1);
+    assert_eq!(Some(&game.accounts[0].key), account.library_key.as_ref());
     assert_eq!(
         error_kind(client.call::<GameInstall>(&GameRef {
             game: GameId(s.game.clone()),

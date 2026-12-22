@@ -333,7 +333,12 @@ download this game", `install_block: sign_in`).
 The settings' Library section starts Epic with its card, "Epic games without the Epic launcher"
 (`parts/EpicCard.qml`): Connect Epic while no account is there, the wait for the sign-in
 (with Cancel) and "Couldn't sign in" (Try again). Once connected the card gives way to
-one row per account, including accounts that need to sign in again.
+one row per account, including accounts that need to sign in again. Steam and Epic
+have separate headings. Both have a library switch at the right edge. Sign out
+is a separate red icon that asks for confirmation and has its own Tab stop.
+When an Epic profile disappears, its account filter is removed from the current
+selection, any open draft and the hidden account keys. A signed-out profile
+that still has installed games keeps its row and its visibility setting.
 Connect, Add and a game's Connect Epic (`Main.qml` `connectEpic`; the game's
 Download asks its question once connected) always ask first: "Connect Epic?", Epic's sign-in
 page in a window of Asobia's, the password never seen, only the sign-in kept, and "How it works",
@@ -680,6 +685,12 @@ in device pixels) as the GPU draws them: a hidden window is rendered offscreen b
 graphics API (`Backend.smokeGrab`). `QT_SCALE_FACTOR=1.25` and `1.5` check other scales. This
 is how the seam in the morph shapes was found and checked (`kit/qml/MorphShape.qml`).
 
+`ASOBIA_PROBE=accounts` with `scripts/smoke.ps1 normal -Lang ru` runs the account
+section of the settings walk. It uses the fake daemon and a fake Epic sign-in.
+Set `ASOBIA_WINDOW=960x600` for the narrow layout, `QT_QUICK_BACKEND=rhi`
+for GPU rendering and `ASOBIA_SMOKE_SHOT` to a PNG path for the connected,
+hidden and sign-out states. The `hostile` scenario adds a second, expired profile.
+
 The software renderer draws no shaders either: there the hero art, the growing window's
 rounded corners, the logo's shadow and the library's blur are missing from the pictures (the
 kit's `RoundClip` and `ClipWindow` fall back to plain rectangular clips, so the checks still
@@ -948,7 +959,7 @@ What each one does:
 | Less motion | `Theme.reducedMotion` on top of the system's own setting (no shape morphs, no trailers) |
 | Language: System and the nine languages of "Translations", each in its own words | live, without a restart: the new translation replaces the old and the QML engine evaluates every `qsTrId` again (`QQmlEngine::retranslate`, `cpp/translations.cpp`) |
 | Games that are not installed | the library hides them (`Backend.setLibraryBase`) |
-| A store account's switch | the library hides the games only hidden accounts have |
+| An account's switch | A shared game stays while any known owner is visible. An Epic game with no known owner stays unless at least one Epic profile is listed and all are off. Switching a profile off leaves it signed in. |
 | Trailers | `Theme.trailersOn` (`Theme.videoAllowed`) |
 | Trailer sound | shown as "later" and disabled: trailers have no audio output yet |
 | Pictures and trailers from stores | the daemon's network switch (`trailers.download`): off, nothing is downloaded from any store: `game.trailer`, `game.media` and the covers, icons, logos and heroes stores publish at an address (`store_media.rs`, `docs/spec/store-media.md`) ask the network for nothing; what is already downloaded still shows |

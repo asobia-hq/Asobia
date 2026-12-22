@@ -541,8 +541,8 @@
             <translation>名前のないアカウント</translation>
         </message>
         <message id="settings.accounts.none">
-            <source>No store accounts yet</source>
-            <translation>ストアのアカウントはまだありません</translation>
+            <source>No Steam accounts yet</source>
+            <translation>Steam アカウントはまだありません</translation>
         </message>
         <message id="settings.accounts.none.body">
             <source>Accounts of Steam on this computer show up here once the library has them.</source>
@@ -712,9 +712,13 @@
             <source>Games your accounts own or played, ready to download</source>
             <translation>アカウントが持っている、または遊んだことのあるゲームを、ダウンロードできる状態で表示します</translation>
         </message>
+        <message id="settings.account.show">
+            <source>Show games from %1</source>
+            <translation>%1 のゲームを表示</translation>
+        </message>
         <message id="settings.accounts">
-            <source>Store accounts</source>
-            <translation>ストアのアカウント</translation>
+            <source>Steam accounts</source>
+            <translation>Steam アカウント</translation>
         </message>
         <message id="settings.trailers">
             <source>Trailers and network</source>

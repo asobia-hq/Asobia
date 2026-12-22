@@ -29,13 +29,13 @@ Window {
     // window renders it offscreen with the GPU renderers too. The layout probe on the offscreen
     // platform is the exception: it grabs the scene, which needs the window shown (there, on no
     // screen), at its true size whatever the monitor; so are the settings sheet's probe and walk
-    // (its window shortcuts need a shown window), the settings page's walk alone (settingswalk),
+    // (its window shortcuts need a shown window), the settings page's walks (settingswalk, accounts),
     // and the download surfaces' pictures (installui).
     // ASOBIA_PROBE_HIDDEN=1 keeps the layout (and installui) probe's window hidden on the offscreen platform too:
     // with QT_QUICK_BACKEND=rhi its pictures are then the graphics API's (Backend.smokeGrab), at
     // ASOBIA_WINDOW's size whatever the monitor, one per run (ASOBIA_PROBE_ONLY).
     visible: !(smoke && appBackend.env("ASOBIA_PROBE") !== "")
-             || (["layout", "overlay", "overlaywalk", "settingswalk", "installui", "downloads", "installdialog"].indexOf(appBackend.env("ASOBIA_PROBE")) >= 0
+             || (["layout", "overlay", "overlaywalk", "settingswalk", "accounts", "installui", "downloads", "installdialog"].indexOf(appBackend.env("ASOBIA_PROBE")) >= 0
                  && Qt.platform.pluginName === "offscreen"
                  && !(["layout", "installui"].indexOf(appBackend.env("ASOBIA_PROBE")) >= 0 && appBackend.env("ASOBIA_PROBE_HIDDEN") === "1"))
     color: Theme.surfaceContainer
@@ -474,6 +474,21 @@ Window {
         filters = keys.slice()
         filterSheet.open = false
         applyFilter()
+    }
+    // A profile removed by Epic no longer has a chip to undo its filter. Keep the
+    // open draft separate from the applied filters, and leave all other keys alone.
+    function forgetEpicProfiles(removed) {
+        const keep = key => removed.indexOf(key) < 0
+        const keepFilter = key => !key.startsWith("account:") || keep(key.substring(8))
+        const applied = filters.filter(keepFilter)
+        if (applied.length !== filters.length) {
+            filters = applied
+            applyFilter()
+        }
+        filterSheet.draft = filterSheet.draft.filter(keepFilter)
+        const hidden = prefs.hiddenAccounts.filter(keep)
+        if (hidden.length !== prefs.hiddenAccounts.length)
+            prefs.set("library.hidden_accounts", hidden)
     }
     // The menu of a library card, at the pointer or at the card's corner by the keyboard.
     // The menu itself (parts/GameMenu.qml) says no to a daemon without the actions.
@@ -1007,6 +1022,7 @@ Window {
     // cleaned them), so tab and line break split safely; the avatar is a `file:` URL
     // ("" for none).
     function gameAccounts(id) {
+        appBackend.libraryRevision
         const packed = appBackend.gameAccounts(id)
         if (packed === "")
             return []
@@ -2208,6 +2224,21 @@ Window {
             z: 68
             shell: app
             backend: appBackend
+            // Compare complete profile lists, never the owners of the games currently
+            // listed. A signed-out profile with installations still has its own row.
+            property var listedKeys: []
+            onEpicChanged: {
+                if (!epic || !Array.isArray(epic.accounts) || !backend.canEpic
+                        || !epic.tool || epic.tool.state === "unsupported" || epic.accounts.some(a => !a.libraryKey)) {
+                    listedKeys = []
+                    return
+                }
+                const next = epic.accounts.map(a => a.libraryKey)
+                const removed = listedKeys.filter(key => next.indexOf(key) < 0)
+                listedKeys = next
+                if (removed.length > 0)
+                    app.forgetEpicProfiles(removed)
+            }
             // Connected from a game's "Connect Epic": its Download asks its question next.
             onConnected: {
                 const game = app.gameAfterEpic

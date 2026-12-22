@@ -73,7 +73,10 @@ Item {
     readonly property color iconColor: {
         if (!enabled)
             return t > 0.5 ? Theme.alpha(Theme.contentSurface, 0.38) : Theme.alpha(Theme.surfaceContainerHighest, 0.38)
-        return Theme.over(Theme.surfaceContainerHighest, Theme.contentPrimaryContainer, t)
+        // Pair the check with the thumb it actually sits on. In some dark schemes
+        // contentPrimaryContainer is almost the same colour as contentPrimary.
+        const on = hovered || pressed ? Theme.contentPrimaryContainer : Theme.primary
+        return Theme.over(Theme.surfaceContainerHighest, on, t)
     }
 
     // The track.

@@ -449,11 +449,20 @@ impl Legendary {
         if stop() {
             return undo(SignInError::Cancelled);
         }
-        let games = listing.map(|l| l.games);
+        let games = listing.as_ref().map(|l| l.games);
         let account = Account {
             key: key.clone(),
             name: Some(name),
             games: games.or_else(|| before.as_ref().and_then(|a| a.games)),
+            apps: listing.map_or_else(
+                || {
+                    before
+                        .as_ref()
+                        .map(|a| Arc::clone(&a.apps))
+                        .unwrap_or_default()
+                },
+                |l| l.apps.into(),
+            ),
             added: before.as_ref().map_or_else(now, |a| a.added),
         };
         let kept_name = account.name.clone();

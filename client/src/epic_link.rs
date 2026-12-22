@@ -163,14 +163,35 @@ pub fn news(event: &Notification) -> Option<EpicState> {
         .map(|changed| changed.payload)
 }
 
+/// An older daemon can still sign in and out, but cannot associate a profile with games.
+/// A malformed key must not hide another store's games.
+fn library_key(account: &asobia_rpc::methods::epic::EpicAccount) -> Option<&str> {
+    account.library_key.as_deref().filter(|key| {
+        key.starts_with("epic-") && asobia_rpc::methods::settings::is_account_key(key)
+    })
+}
+
+/// All profiles, including those that own no game known to this library. A missing
+/// key makes the fallback for games without a known owner inapplicable.
+pub fn library_keys(state: &EpicState) -> Vec<String> {
+    state
+        .accounts
+        .iter()
+        .take(MAX_ACCOUNTS)
+        .map(|a| library_key(a).map(str::to_owned))
+        .collect::<Option<_>>()
+        .unwrap_or_default()
+}
+
 /// The state as the window reads it:
 ///
 /// ```text
 /// {tool: {state, version, license, source, size},
-///  accounts: [{account, name, signedIn, games (-1: not known), installed}],
+///  accounts: [{account, libraryKey, name, signedIn, games, installed}],
 ///  signIn: {state, account, already, error, done, browserUrl} | null}
 /// ```
 ///
+/// Counts are -1 when unknown or too large for the signed count used by Qt translations.
 /// `browserUrl` is the page the browser way opens (with `waiting_code`), or "" when the
 /// daemon sent none or one that is not a plain `https:` address.
 pub fn to_json(state: &EpicState) -> String {
@@ -205,10 +226,11 @@ pub fn to_json(state: &EpicState) -> String {
         .map(|a| {
             json!({
                 "account": a.account,
+                "libraryKey": library_key(a).unwrap_or_default(),
                 "name": a.name.as_deref().map(clean_name).unwrap_or_default(),
                 "signedIn": a.signed_in,
-                "games": a.games.map_or(-1, i64::from),
-                "installed": a.installed,
+                "games": a.games.and_then(|n| i32::try_from(n).ok()).unwrap_or(-1),
+                "installed": i32::try_from(a.installed).unwrap_or(-1),
             })
         })
         .collect();
@@ -309,6 +331,7 @@ mod tests {
             },
             accounts: vec![EpicAccount {
                 account: "0123456789abcdef".into(),
+                library_key: Some("epic-0123456789".into()),
                 name: Some("Fake\u{7} Player".into()),
                 signed_in: true,
                 games: None,
@@ -334,9 +357,29 @@ mod tests {
             "https://github.com/legendary-gl/legendary/tree/0.21.1"
         );
         assert_eq!(value["accounts"][0]["name"], "Fake Player");
+        assert_eq!(value["accounts"][0]["libraryKey"], "epic-0123456789");
+        assert_eq!(library_keys(&state()), ["epic-0123456789"]);
         assert_eq!(value["accounts"][0]["games"], -1);
         assert_eq!(value["signIn"]["state"], "failed");
         assert_eq!(value["signIn"]["error"], "epic.tool_bad");
+    }
+
+    #[test]
+    fn older_daemons_and_foreign_keys_cannot_offer_a_visibility_switch() {
+        let mut state = state();
+        for key in [
+            None,
+            Some("steam-0123456789"),
+            Some("epic-abc"),
+            Some("epic-0123456789-0123456789"),
+        ] {
+            state.accounts[0].library_key = key.map(str::to_owned);
+            assert!(library_keys(&state).is_empty());
+            let value: serde_json::Value =
+                serde_json::from_str(&to_json(&state)).unwrap_or_default();
+            assert_eq!(value["accounts"][0]["libraryKey"], "");
+            assert_eq!(value["accounts"][0]["account"], "0123456789abcdef");
+        }
     }
 
     #[test]
@@ -345,8 +388,11 @@ mod tests {
         hostile.tool.source = "https://evil.example/legendary".into();
         hostile.tool.version = "<b>1</b> \n".into();
         hostile.accounts[0].name = Some("x".repeat(5000));
+        hostile.accounts[0].games = Some(u32::MAX);
+        hostile.accounts[0].installed = u32::MAX;
         hostile.accounts.push(EpicAccount {
             account: "has space".into(),
+            library_key: None,
             name: None,
             signed_in: false,
             games: Some(1),
@@ -355,6 +401,8 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&to_json(&hostile)).unwrap_or_default();
         assert_eq!(value["tool"]["source"], "");
         assert_eq!(value["tool"]["version"], "");
+        assert_eq!(value["accounts"][0]["games"], -1);
+        assert_eq!(value["accounts"][0]["installed"], -1);
         assert_eq!(
             value["accounts"][0]["name"]
                 .as_str()

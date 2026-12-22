@@ -547,8 +547,8 @@
             <translation>Compte sans nom</translation>
         </message>
         <message id="settings.accounts.none">
-            <source>No store accounts yet</source>
-            <translation>Pas encore de comptes de boutique</translation>
+            <source>No Steam accounts yet</source>
+            <translation>Pas encore de comptes Steam</translation>
         </message>
         <message id="settings.accounts.none.body">
             <source>Accounts of Steam on this computer show up here once the library has them.</source>
@@ -718,9 +718,13 @@
             <source>Games your accounts own or played, ready to download</source>
             <translation>Les jeux que tes comptes possèdent ou ont joués, prêts à être téléchargés</translation>
         </message>
+        <message id="settings.account.show">
+            <source>Show games from %1</source>
+            <translation>Afficher les jeux de %1</translation>
+        </message>
         <message id="settings.accounts">
-            <source>Store accounts</source>
-            <translation>Comptes de boutique</translation>
+            <source>Steam accounts</source>
+            <translation>Comptes Steam</translation>
         </message>
         <message id="settings.trailers">
             <source>Trailers and network</source>

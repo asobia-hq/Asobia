@@ -37,6 +37,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
+use asobia_legendary::PROVIDER;
 use asobia_legendary::pin::{self, DOWNLOAD_HOST, REDIRECT_HOST};
 use asobia_legendary::{
     AccountKey, BasePath, Code, CodeError, Legendary, LegendaryEngine, SignInError, SignInStep,
@@ -48,6 +49,7 @@ use asobia_rpc::methods::epic::{
     EPIC_CODE_TEXT_MAX_BYTES, EpicAccount, EpicChangedEvent, EpicSignInParams, EpicSignInPhase,
     EpicSignInState, EpicSignInWay, EpicState, EpicTool, EpicToolState,
 };
+use asobia_rpc::methods::library::GameAccount;
 use asobia_rpc::{EventBus, RpcError};
 use asobia_signin::recipe::EPIC;
 
@@ -55,6 +57,7 @@ pub use spawn::PlatformSpawner;
 pub use window::{CODE_WAIT, SignInWindow};
 
 use crate::install::Installs;
+use crate::library::{EngineAccount, Library};
 use crate::log::Log;
 
 /// How the daemon gets legendary this run.
@@ -186,6 +189,8 @@ struct Checked {
 /// The Epic accounts of this run; see the module docs.
 pub struct Epic {
     legendary: Arc<Legendary>,
+    library: Arc<Library>,
+    updating_owners: Mutex<()>,
     window: SignInWindow,
     /// Behind the network switch.
     fetch: Arc<dyn Fetch>,
@@ -201,6 +206,7 @@ pub struct Epic {
 impl Epic {
     pub fn new(
         tools: EpicTools,
+        library: Arc<Library>,
         fetch: Arc<dyn Fetch>,
         online: Arc<dyn Fn() -> bool + Send + Sync>,
         log: Arc<Log>,
@@ -208,6 +214,8 @@ impl Epic {
         let EpicTools { legendary, window } = tools;
         let epic = Arc::new(Self {
             legendary,
+            library,
+            updating_owners: Mutex::new(()),
             window,
             fetch,
             online,
@@ -219,14 +227,14 @@ impl Epic {
             thread: Mutex::new(None),
         });
         let me = Arc::downgrade(&epic);
-        epic.legendary.set_on_change(Box::new(move |sign_ins| {
+        epic.legendary.set_on_change(Box::new(move |_| {
             if let Some(epic) = me.upgrade() {
                 epic.emit();
-                if sign_ins {
-                    epic.providers_changed();
-                }
+                // Changes to installed games also change which profiles have a game.
+                epic.providers_changed();
             }
         }));
+        epic.update_owners();
         epic
     }
 
@@ -270,6 +278,7 @@ impl Epic {
                 .list()
                 .into_iter()
                 .map(|a| EpicAccount {
+                    library_key: Some(self.library.account_key(PROVIDER, a.key.as_str())),
                     signed_in: accounts.signed_in(&a.key),
                     installed: u32::try_from(accounts.installed(&a.key).map_or(0, |g| g.len()))
                         .unwrap_or(u32::MAX),
@@ -348,7 +357,10 @@ impl Epic {
             .name("epic sign-in".into())
             .spawn(move || {
                 // Whatever happens on the way (even a panic), the slot is freed at the end.
-                let _free = Ending(&me);
+                let _free = Ending {
+                    epic: &me,
+                    run: &cancel,
+                };
                 me.run_sign_in(again, needs_tool, way, &cancel);
             });
         match spawned {
@@ -670,7 +682,43 @@ impl Epic {
         }
     }
 
+    /// Gather the last successful listings and installations once per change. No
+    /// extra call to legendary, including for a profile from before listings were kept.
+    fn update_owners(&self) {
+        let _turn = self
+            .updating_owners
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let accounts = self.legendary.accounts();
+        let profiles = accounts
+            .list()
+            .into_iter()
+            .map(|a| {
+                let installed = accounts.installed(&a.key).unwrap_or_default();
+                let apps = a
+                    .apps
+                    .iter()
+                    .chain(&installed)
+                    .map(|app| app.as_str().to_owned())
+                    .collect();
+                EngineAccount {
+                    profile: GameAccount {
+                        key: self.library.account_key(PROVIDER, a.key.as_str()),
+                        name: a.name.as_deref().and_then(crate::accounts::account_name),
+                        played: false,
+                        playtime_s: 0,
+                        last_played: None,
+                        avatar: None,
+                    },
+                    apps,
+                }
+            })
+            .collect();
+        self.library.set_engine_accounts(PROVIDER, profiles);
+    }
+
     fn providers_changed(&self) {
+        self.update_owners();
         if let Some(installs) = self.installs.get().and_then(Weak::upgrade) {
             installs.providers_changed();
         }
@@ -707,13 +755,22 @@ impl Slot {
 /// Frees the sign-in slot when the sign-in's thread ends, should it end without saying how
 /// (a panic): a slot left taken would refuse every later sign-in (`epic.busy`) and keep the
 /// daemon from ever counting as idle.
-struct Ending<'a>(&'a Epic);
+struct Ending<'a> {
+    epic: &'a Epic,
+    run: &'a Arc<AtomicBool>,
+}
 
 impl Drop for Ending<'_> {
     fn drop(&mut self) {
-        if self.0.slot().running {
-            self.0.log.line("epic: a sign-in ended without a word");
-            self.0.end(failed(&codes::EPIC_SIGN_IN_FAILED));
+        // After Done the next sign-in can start while this thread still refreshes
+        // the library. Each attempt has its own cancellation flag.
+        let unfinished = {
+            let slot = self.epic.slot();
+            slot.running && Arc::ptr_eq(&slot.cancel, self.run)
+        };
+        if unfinished {
+            self.epic.log.line("epic: a sign-in ended without a word");
+            self.epic.end(failed(&codes::EPIC_SIGN_IN_FAILED));
         }
     }
 }

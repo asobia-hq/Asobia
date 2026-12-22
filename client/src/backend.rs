@@ -1313,6 +1313,7 @@ pub struct BackendRust {
     /// installed hidden, and the accounts whose games are hidden.
     hide_not_installed: bool,
     hidden_accounts: Vec<String>,
+    epic_library_keys: Vec<String>,
     rows: Vec<Row>,
     /// Indices into `rows` of the rows currently exposed to QML.
     visible: Vec<usize>,
@@ -1410,6 +1411,7 @@ impl Default for BackendRust {
             setting_queue: None,
             hide_not_installed: false,
             hidden_accounts: Vec::new(),
+            epic_library_keys: Vec::new(),
             rows: Vec::new(),
             visible: Vec::new(),
             query: String::new(),
@@ -1491,7 +1493,7 @@ fn filter_of(flags: i32, stores: &QStringList, accounts: &QStringList) -> Filter
         flags,
         stores: stores.iter().map(QString::to_string).collect(),
         accounts: accounts.iter().map(QString::to_string).collect(),
-        hidden: Vec::new(),
+        ..Filter::default()
     }
 }
 
@@ -1741,10 +1743,16 @@ impl qobject::Backend {
         if self.hide_not_installed != show_not_installed && self.hidden_accounts == hidden {
             return;
         }
+        let changed_profiles = self.hidden_accounts != hidden;
         {
             let mut r = self.as_mut().rust_mut();
             r.hide_not_installed = !show_not_installed;
             r.hidden_accounts = hidden;
+        }
+        // A game page may remain open behind Settings, even when the game is shared.
+        if changed_profiles {
+            let revision = self.library_revision.saturating_add(1);
+            self.as_mut().set_library_revision(revision);
         }
         let (query, filter, sort) = (self.query.clone(), self.filter.clone(), self.sort);
         self.show_view(query, filter, sort);
@@ -1756,7 +1764,7 @@ impl qobject::Backend {
         if self.hide_not_installed {
             filter.flags |= library_rows::FILTER_INSTALLED;
         }
-        filter.hidden = self.hidden_accounts.clone();
+        filter.hide_accounts(&self.hidden_accounts, &self.epic_library_keys);
         filter
     }
 
@@ -2031,7 +2039,7 @@ impl qobject::Backend {
         if can_epic {
             self.as_mut().epic_refresh();
         } else {
-            self.as_mut().set_epic_state(QString::from("{}"));
+            self.as_mut().apply_epic_state("{}", Vec::new());
         }
         match self.link.clone().filter(|_| can_queue) {
             Some(link) => self.as_mut().list_jobs(&link),
@@ -2557,6 +2565,7 @@ impl qobject::Backend {
         let lines: Vec<String> = row
             .accounts
             .iter()
+            .filter(|a| !self.hidden_accounts.contains(&a.key))
             .map(|a| {
                 format!(
                     "{}\t{}\t{}\t{}",
@@ -2778,6 +2787,19 @@ impl qobject::Backend {
         }
     }
 
+    /// A profile can appear or disappear without changing any library row. This
+    /// changes whether Epic games without a known owner should stay in the grid.
+    fn apply_epic_state(mut self: Pin<&mut Self>, json: &str, keys: Vec<String>) {
+        if self.epic_library_keys != keys {
+            self.as_mut().rust_mut().epic_library_keys = keys;
+            if !self.hidden_accounts.is_empty() {
+                let (query, filter, sort) = (self.query.clone(), self.filter.clone(), self.sort);
+                self.as_mut().show_view(query, filter, sort);
+            }
+        }
+        self.set_epic_state(QString::from(json));
+    }
+
     pub fn epic_refresh(self: Pin<&mut Self>) {
         let Some(link) = self
             .link
@@ -2793,10 +2815,11 @@ impl qobject::Backend {
             .spawn(move || match epic_link::state(&link) {
                 Ok(state) => {
                     let json = epic_link::to_json(&state);
+                    let keys = epic_link::library_keys(&state);
                     let _ = qt.queue(move |this| {
                         // An event came after it was asked: the event is at least as new.
                         if epic_link::reading_is_current(asked, this.epic_news) {
-                            this.set_epic_state(QString::from(&json));
+                            this.apply_epic_state(&json, keys);
                         }
                     });
                 }
@@ -3149,10 +3172,11 @@ impl qobject::Backend {
                             // Epic's accounts or the sign-in changed (1.17).
                             if let Some(state) = epic_link::news(&event) {
                                 let json = epic_link::to_json(&state);
+                                let keys = epic_link::library_keys(&state);
                                 let applied = qt.queue(move |mut this| {
                                     let news = this.epic_news.wrapping_add(1);
                                     this.as_mut().rust_mut().epic_news = news;
-                                    this.set_epic_state(QString::from(&json));
+                                    this.apply_epic_state(&json, keys);
                                 });
                                 if applied.is_err() {
                                     return;

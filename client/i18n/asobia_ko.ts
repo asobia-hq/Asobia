@@ -541,8 +541,8 @@
             <translation>이름 없는 계정</translation>
         </message>
         <message id="settings.accounts.none">
-            <source>No store accounts yet</source>
-            <translation>스토어 계정이 아직 없어요</translation>
+            <source>No Steam accounts yet</source>
+            <translation>Steam 계정이 아직 없어요</translation>
         </message>
         <message id="settings.accounts.none.body">
             <source>Accounts of Steam on this computer show up here once the library has them.</source>
@@ -712,9 +712,13 @@
             <source>Games your accounts own or played, ready to download</source>
             <translation>계정이 갖고 있거나 플레이한 게임, 바로 내려받을 수 있어요</translation>
         </message>
+        <message id="settings.account.show">
+            <source>Show games from %1</source>
+            <translation>%1의 게임 표시</translation>
+        </message>
         <message id="settings.accounts">
-            <source>Store accounts</source>
-            <translation>스토어 계정</translation>
+            <source>Steam accounts</source>
+            <translation>Steam 계정</translation>
         </message>
         <message id="settings.trailers">
             <source>Trailers and network</source>

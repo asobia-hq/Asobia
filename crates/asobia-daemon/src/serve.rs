@@ -381,6 +381,7 @@ pub fn run_with_parts(
         )));
         Epic::new(
             tools,
+            Arc::clone(&library),
             trailers.gated_fetch(),
             Arc::clone(&online),
             Arc::clone(&log),

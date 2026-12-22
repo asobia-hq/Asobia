@@ -148,7 +148,7 @@ signed in at once and switching is instant (legendary keeps one sign-in per
 folder and has no command to switch; the author's decision, 11.12.2026):
 
 ```text
-<data>/epic/accounts.json          key, display name, games owned, when added (oldest first, at most 8)
+<data>/epic/accounts.json          key, display name, game count, app names, when added (oldest first, at most 8)
 <data>/epic/prerequisites.json     Windows components games listed
 <data>/epic/<key>/                 LEGENDARY_CONFIG_PATH of the account
   config.ini                       written by Asobia: disable_update_check, disable_update_notice
@@ -166,6 +166,12 @@ folder and has no command to switch; the author's decision, 11.12.2026):
 
 - The key is 16 hex digits Asobia makes up; Epic's id is never kept. The
   display name is personal: it goes to the window only, never to a log.
+- For the library switches, `apps` keeps up to 20,000 validated app names
+  from the same `list --json` as the count. Older files without this field
+  still load. The last successful listing and the profile's installed games
+  identify owners by exact app name. This information only affects the
+  library. Sign-in, installation rights and the choice of download account
+  still use the checks below.
 - The same account signed in twice stays one (found by its name; the new
   folder goes). Signed in with Add as an account that is listed signed out
   (it kept its games): the new sign-in moves to that row, so it keeps its

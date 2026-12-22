@@ -35,8 +35,13 @@ SettingRow {
             return query
         return page.tokens.find(t => title.indexOf(t) >= 0) || ""
     }
-    toggle: kind === "switch" || kind === "account"
-    checked: kind === "account" ? prefs.hiddenAccounts.indexOf(row.key) < 0 : value === true
+    // Older daemons have a sign-in handle only. It is not a library key.
+    splitToggle: kind === "epic_account" && !!row.key
+    toggle: kind === "switch" || kind === "account" || splitToggle
+    readonly property bool accountToggle: kind === "account" || splitToggle
+    //% "Show games from %1"
+    toggleName: accountToggle ? qsTrId("settings.account.show").arg(title) : title
+    checked: accountToggle ? prefs.hiddenAccounts.indexOf(row.key) < 0 : value === true
     // Trailer sound: there is no sound yet (an honest "later", not a switch that does nothing).
     enabled: !(row.soon === true) && whyOff === ""
     // "choice" and "color" both carry a kit ButtonGroup in the trailing slot.
@@ -44,7 +49,7 @@ SettingRow {
     // Under the row: the cache's question, or the colour picker of "My colour".
     belowShown: kind === "cache" ? page.confirmClear : (kind === "color" && value === "custom")
     onToggled: {
-        if (kind === "account") {
+        if (accountToggle) {
             const hidden = prefs.hiddenAccounts.slice()
             const at = hidden.indexOf(row.key)
             if (at >= 0)
@@ -143,12 +148,27 @@ SettingRow {
     // sign-in on its way without its dialog (the window came back while it ran) gets Stop on
     // the Add row: nothing else could end it but the sign-in window (or the browser way's
     // dialog, which is gone).
+    Loader {
+        id: signOut
+        active: e.kind === "epic_account" && e.row.signedIn
+        sourceComponent: IconButton {
+            id: door
+            icon: "logout"
+            variant: "danger"
+            //% "Sign out"
+            tip: qsTrId("settings.epic.sign_out")
+            Accessible.name: tip + ": " + e.title
+            enabled: !e.page.epicSigningIn
+            opacity: enabled ? 1 : 0.38
+            onClicked: if (enabled) e.page.shell.epicSignOut(e.row.account, e.title, door)
+        }
+    }
     Button {
         id: epicButton
-        visible: e.kind === "epic_account" || e.kind === "epic_add"
+        visible: (e.kind === "epic_account" && !e.row.signedIn) || e.kind === "epic_add"
         width: visible ? implicitWidth : 0
         height: visible ? implicitHeight : 0
-        variant: e.kind === "epic_account" && e.row.signedIn ? "text" : "tonal"
+        variant: "tonal"
         icon: e.kind === "epic_add" ? "add" : ""
         readonly property bool stops: e.kind === "epic_add" && e.page.epicSigningIn
                                       && !e.page.shell.epicAccounts.open
@@ -159,11 +179,8 @@ SettingRow {
             if (e.kind === "epic_add")
                 //% "Add"
                 return qsTrId("settings.epic.add_button")
-            return e.row.signedIn
-                   //% "Sign out"
-                   ? qsTrId("settings.epic.sign_out")
-                   //% "Sign in"
-                   : qsTrId("settings.epic.sign_in")
+            //% "Sign in"
+            return qsTrId("settings.epic.sign_in")
         }
         enabled: stops || (e.kind === "epic_add" ? !e.row.unsupported && !e.page.epicSigningIn
                                                  : !e.page.epicSigningIn)
@@ -173,8 +190,6 @@ SettingRow {
                 e.page.backend.epicSignInCancel()
             else if (e.kind === "epic_add")
                 e.page.shell.epicAdd(epicButton)
-            else if (e.row.signedIn)
-                e.page.shell.epicSignOut(e.row.account, e.title, epicButton)
             else
                 e.page.shell.epicSignInAgain(e.row.account, e.row.accountName, epicButton)
         }
@@ -276,4 +291,5 @@ SettingRow {
     readonly property alias colourPicker: colourPicker
     readonly property alias languageButton: languageButton
     readonly property alias epicButton: epicButton
+    readonly property alias epicSignOut: signOut.item
 }

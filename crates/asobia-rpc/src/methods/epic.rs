@@ -203,6 +203,9 @@ pub enum EpicToolState {
 pub struct EpicAccount {
     /// Asobia's own key of the account (`epic.sign_out`), never Epic's id.
     pub account: String,
+    /// Opaque `GameAccount::key` used for library visibility. Absent on older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// legendary holds a sign-in for it. A signed-out account stays listed while games it

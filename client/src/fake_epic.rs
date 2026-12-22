@@ -116,6 +116,7 @@ impl FakeEpic {
         let accounts = if mode == Mode::Hostile {
             vec![EpicAccount {
                 account: "00000000000000ff".into(),
+                library_key: Some("epic-00000000ff".into()),
                 name: Some(format!("<b>Evil</b>\u{0007}\u{202e}{}", "x".repeat(5000))),
                 signed_in: false,
                 games: Some(u32::MAX),
@@ -325,6 +326,7 @@ impl FakeEpic {
                     let key = format!("{:016x}", 0xabc0 + n);
                     inner.accounts.push(EpicAccount {
                         account: key.clone(),
+                        library_key: Some(format!("epic-{:010x}", 0xabc0 + n)),
                         name: Some(NAMES[n % NAMES.len()].to_owned()),
                         signed_in: true,
                         games: Some(12),

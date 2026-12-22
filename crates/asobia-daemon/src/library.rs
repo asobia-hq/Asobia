@@ -20,7 +20,7 @@
 //! games added by hand (`manual.rs`) come with their program's icon and
 //! its colour.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -33,7 +33,7 @@ use asobia_provider_steam::STEAM_PROVIDER_ID;
 use asobia_rpc::RpcError;
 use asobia_rpc::error::codes;
 use asobia_rpc::methods::library::{
-    GameSummary, InstallBlock, LogoPosition, PlayState, Protection,
+    GameAccount, GameSummary, InstallBlock, LogoPosition, MAX_GAME_ACCOUNTS, PlayState, Protection,
 };
 use asobia_rpc::methods::saves::{SnapshotKind, SnapshotSummary};
 use asobia_rpc::methods::tabs::{GameSessionsResult, PlaySession};
@@ -412,6 +412,25 @@ impl Library {
         }
     }
 
+    /// The same installation-local key in the account settings and on the game's copies.
+    pub(crate) fn account_key(&self, provider: &str, id: &str) -> String {
+        crate::accounts::account_key(self.account_secret(), provider, id)
+    }
+
+    fn account_secret(&self) -> &[u8; 32] {
+        self.secret.get_or_init(|| {
+            // Without a stored key, a random one for this run: keys stay stable while
+            // it runs and still tell nothing.
+            account_secret(&self.store).unwrap_or_else(|_| random_secret())
+        })
+    }
+
+    /// Replace the engine's ownership snapshot, including when its last profile goes.
+    pub(crate) fn set_engine_accounts(&self, provider: &str, accounts: Vec<EngineAccount>) {
+        let mut engines = self.engines.write().unwrap_or_else(|p| p.into_inner());
+        engines.owners.insert(provider.to_owned(), accounts.into());
+    }
+
     /// The copies an install engine could work on for a game the window shows
     /// (`game.install` and the rest, `install/`): every live, playable copy of a store
     /// other than Steam, installed ones first. `Err(None)` for a game the library does
@@ -506,14 +525,7 @@ impl Library {
     pub(crate) fn refresh_with(&self, after_read: &dyn Fn()) -> Result<usize, StoreError> {
         let _turn = self.refreshing.lock().unwrap_or_else(|p| p.into_inner());
         let host = Arc::clone(&self.host);
-        let secret = match self.secret.get() {
-            Some(secret) => *secret,
-            None => *self.secret.get_or_init(|| {
-                // Without a stored key, a random one for this run: keys stay stable while
-                // it runs and still tell nothing.
-                account_secret(&self.store).unwrap_or_else(|_| random_secret())
-            }),
-        };
+        let secret = *self.account_secret();
         let seeds = match self.seeds.read() {
             Ok(seeds) => seeds.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
@@ -1185,10 +1197,28 @@ fn build_games(
         } else {
             install_block(live.first().copied(), &provider, inactive, engines)
         };
-        let game_accounts = accounts.of_game(r, &game.key)?;
+        let mut game_accounts = accounts.of_game(r, &game.key)?;
         // Not installed and only accounts the user signed out of have it: not theirs now.
         if !installed && game_accounts.only_unnamed && !has_snapshots {
             continue;
+        }
+        // Store play times and install engines can describe the same profile. Keep the
+        // count when there is one. Match the exact store id, never a title or a path.
+        if let Some(owners) = engines.owners.get(&provider) {
+            for owner in owners.iter() {
+                if game_accounts.accounts.len() >= MAX_GAME_ACCOUNTS {
+                    break;
+                }
+                if live.iter().any(|c| {
+                    c.provider.0 == provider && owner.apps.contains(&c.record.external_id.0)
+                }) && !game_accounts
+                    .accounts
+                    .iter()
+                    .any(|a| a.key == owner.profile.key)
+                {
+                    game_accounts.accounts.push(owner.profile.clone());
+                }
+            }
         }
         // What gone and hidden accounts played is not added in (`accounts.rs`).
         // The listing never asks a store page (that is the game page's, `Library::details`).
@@ -1290,10 +1320,17 @@ fn install_block(
 
 /// The providers install engines of Asobia serve now, and those they would serve once an
 /// account of theirs is signed in (1.17).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct EngineProviders {
     pub serve: std::collections::HashSet<String>,
     pub sign_in: std::collections::HashSet<String>,
+    owners: HashMap<String, Arc<[EngineAccount]>>,
+}
+
+/// Games of one profile as reported by an engine, independent of store play time.
+pub(crate) struct EngineAccount {
+    pub profile: GameAccount,
+    pub apps: HashSet<String>,
 }
 
 /// Lower case, no trademark signs, single spaces, no leading "the".

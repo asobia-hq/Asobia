@@ -556,8 +556,8 @@
             <translation>Аккаунт без имени</translation>
         </message>
         <message id="settings.accounts.none">
-            <source>No store accounts yet</source>
-            <translation>Аккаунтов магазинов пока нет</translation>
+            <source>No Steam accounts yet</source>
+            <translation>Аккаунтов Steam пока нет</translation>
         </message>
         <message id="settings.accounts.none.body">
             <source>Accounts of Steam on this computer show up here once the library has them.</source>
@@ -727,9 +727,13 @@
             <source>Games your accounts own or played, ready to download</source>
             <translation>Игры с твоих аккаунтов, которые можно скачать</translation>
         </message>
+        <message id="settings.account.show">
+            <source>Show games from %1</source>
+            <translation>Показывать игры из аккаунта %1</translation>
+        </message>
         <message id="settings.accounts">
-            <source>Store accounts</source>
-            <translation>Аккаунты магазинов</translation>
+            <source>Steam accounts</source>
+            <translation>Аккаунты Steam</translation>
         </message>
         <message id="settings.trailers">
             <source>Trailers and network</source>

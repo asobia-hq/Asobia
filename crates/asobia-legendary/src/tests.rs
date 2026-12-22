@@ -204,6 +204,7 @@ fn the_lines_legendary_prints_while_it_signs_in_never_show_the_code() {
             key: key.clone(),
             name: None,
             games: None,
+            apps: Arc::default(),
             added: 0,
         })
         .unwrap_or_else(|e| panic!("{e}"));

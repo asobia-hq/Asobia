@@ -28,7 +28,8 @@ import Asobia.App
 // still applies but is not kept); `hostile` sends values of the wrong types (read as the
 // defaults); Epic accounts: `fail` fails the first sign-in (Try again works), `hostile` has an
 // account with a name full of markup. Screenshots (ASOBIA_SMOKE_SHOT): "-settings",
-// "-epic-ask", "-epic-waiting", "-epic-failed", "-epic-connected", "-epic-code",
+// "-epic-ask", "-epic-waiting", "-epic-failed", "-epic-connected", "-epic-hidden",
+// "-epic-sign-out", "-epic-code",
 // "-epic-code-bad", "-epic-unavailable", "-settings-search",
 // "-settings-light", "-colour-invalid", "-colour-picker", "-colour-picker-light",
 // "-colour-picker-narrow", "-settings-confirm", "-settings-narrow".
@@ -55,6 +56,9 @@ Item {
     property string monthBefore: ""
     // Epic accounts before the walk's own (the hostile daemon has one already).
     property int epicBefore: 0
+    property int epicGameCount: 0
+    property int steamGameCount: 0
+    property var beforeSignOut: null
     // The only code the fake daemon takes (src/fake_epic.rs, FAKE_CODE).
     readonly property string fakeCode: "fa4ec0defa4ec0defa4ec0defa4ec0de"
     // The page the dialog asked to open (its opener is replaced: no browser ever opens), the
@@ -141,6 +145,12 @@ Item {
     function epicRows() {
         return entries().filter(e => e.kind === "epic_account").length
     }
+    function connectedProfile() {
+        return entries().find(e => e.kind === "epic_account" && e.title === "Fake Player")
+    }
+    function storeCount(id) {
+        return backend.countMatching("", 0, [id], [])
+    }
     function railButton(name) {
         const part = shell.navRail.shownParts().find(p => p.name === name)
         return part ? part.item : null
@@ -173,17 +183,20 @@ Item {
             // the library stops drawing.
             () => waitUntil(() => !shell.settingsSheet.moving, 3000),
             () => {
-                smoke.check("settings: the library is gone under it", !shell.libraryView.visible)
+                smoke.check("settings: the library keeps drawing only beside the sheet",
+                            shell.libraryView.visible === shell.settingsSheet.beside)
                 // The top bar's empty part moves the window, as the library's does; the search
                 // and the rows stay the page's.
                 const frame = shell.windowFrame
                 if (frame.custom) {
                     const searchEnd = page.search.mapToItem(null, page.search.width, 0).x
                     const bar = page.mapToItem(null, 0, 0)
-                    const gapX = (searchEnd + page.mapToItem(null, page.width / 2, 0).x) / 2
+                    // The focused search extends beyond the midpoint of a narrow window.
+                    const controlsStart = shell.windowControls.mapToItem(null, 0, 0).x
+                    const gapX = (searchEnd + controlsStart) / 2
                     smoke.check("settings: the empty top bar drags the window ("
                                 + frame.hitAt(gapX, bar.y + Theme.topBarHeight / 2) + ")",
-                                frame.hitAt(gapX, bar.y + Theme.topBarHeight / 2) === "caption"
+                                searchEnd < controlsStart && frame.hitAt(gapX, bar.y + Theme.topBarHeight / 2) === "caption"
                                 && smoke.hitOver(page.search) === "client"
                                 && frame.hitAt(gapX, bar.y + Theme.topBarHeight + 200) === "client")
                 }
@@ -192,7 +205,8 @@ Item {
                             + page.nav.sections.length + ")",
                             sections === 5 && page.rowCount >= 18 && (!page.wide || page.nav.sections.length === 5))
                 smoke.check("settings: every row is a control with a name or words",
-                            entries().every(e => e.title !== "" && (e.toggle ? e.activeFocusOnTab === e.enabled : true)))
+                            entries().every(e => e.title !== "" && (!e.toggle
+                                || (e.splitToggle ? e.switchItem : e).activeFocusOnTab === e.enabled)))
                 if (daemonSettings) {
                     smoke.check("settings: the daemon's values (" + backend.settingsState + ")",
                                 prefs.available && !page.prefs.lastError)
@@ -213,6 +227,10 @@ Item {
                 const kitsune = "steam-4b1d7c0a9e"
                 if (smoke.backend.accounts.indexOf(kitsune) >= 0) {
                     const accounts = entries().filter(e => e.kind === "account")
+                    smoke.check("accounts: only Steam rows under the Steam heading",
+                                accounts.every(e => e.row.key.startsWith("steam-"))
+                                && page.sections.find(section => section.id === "library").rows
+                                      .some(row => row.kind === "caption" && row.title === qsTrId("settings.accounts")))
                     const face = accounts.find(e => e.row.key === kitsune)
                     smoke.check("accounts: Kitsune's row wears its avatar", face !== undefined && face.avatarShown)
                     smoke.check("accounts: a row without an avatar keeps its monogram",
@@ -244,6 +262,9 @@ Item {
                     smoke.check("epic: the expired account keeps its own sign-in button",
                                 evil !== undefined && !evil.row.signedIn && evil.epicButton.enabled
                                 && evil.epicButton.label === qsTrId("settings.epic.sign_in"))
+                    smoke.check("epic: oversized totals leave no unresolved plural placeholder",
+                                !!evil && evil.supporting === qsTrId("settings.epic.signed_out")
+                                && Format.epicAccountLine(true, -1, -1) === qsTrId("epic.connected.later"))
                 }
                 if (card)
                     reveal(card.connectButton)
@@ -319,40 +340,162 @@ Item {
                     smoke.check("epic: Add finishes in the dialog", d.open && d.mode === "connected")
                     click(d.mainButton)
                 }
-                const mine = entries().find(e => e.kind === "epic_account" && e.title === "Fake Player")
-                if (mine)
-                    reveal(mine.epicButton)
+                page.goToSection(page.sections.findIndex(section => section.id === "library"))
             },
-            300,
+            700,
+            () => {
+                const mine = connectedProfile()
+                if (mine && mine.epicSignOut)
+                    reveal(mine.epicSignOut)
+            },
+            200,
             () => {
                 smoke.shot("-epic-connected")
                 const rows = entries().filter(e => e.kind === "epic_account")
-                const mine = rows.find(e => e.title === "Fake Player")
+                const mine = connectedProfile()
                 smoke.check("epic: each profile has one row, without a second profile on the card",
                             epicCard() === null && rows.length === s.epicBefore + 1
                             && rows.every((e, i) => rows.findIndex(r => r.row.account === e.row.account) === i))
-                smoke.check("epic: the account has its games and Sign out",
+                smoke.check("epic: a red sign-out icon with a tooltip and the profile name for readers",
                             mine !== undefined && mine.supporting === Format.epicAccountLine(true, 12, 0)
-                            && mine.epicButton.visible && mine.epicButton.label === qsTrId("settings.epic.sign_out"))
-                if (mine)
-                    reveal(mine.epicButton)
+                            && !mine.epicButton.visible && !!mine.epicSignOut && mine.epicSignOut.visible
+                            && mine.epicSignOut.icon === "logout" && mine.epicSignOut.contentColor === Theme.error
+                            && mine.epicSignOut.tip === qsTrId("settings.epic.sign_out")
+                            && mine.epicSignOut.Accessible.name.indexOf(mine.title) >= 0)
+                const steam = entryOfKind("account")
+                smoke.check("accounts: the check stays legible against the active thumb",
+                            rows.concat(steam ? [steam] : []).every(e => {
+                                const sw = e.switchItem
+                                return sw.checked && Theme.inkIsLight(sw.iconColor) !== Theme.inkIsLight(sw.thumbColor)
+                            }))
+                smoke.check("epic: named switch aligned with Steam, separate from Sign out",
+                            mine !== undefined && !!mine.epicSignOut && mine.switchItem.visible && mine.switchItem.checked
+                            && mine.switchItem.Accessible.name === qsTrId("settings.account.show").arg(mine.title)
+                            && mine.epicSignOut.mapToItem(mine, mine.epicSignOut.width, 0).x < mine.switchItem.x
+                            && (!steam || steam.switchItem.x === mine.switchItem.x))
+                s.epicGameCount = storeCount("epic")
+                s.steamGameCount = storeCount("steam")
             },
-            100,
+            200,
             () => {
-                const mine = entries().find(e => e.kind === "epic_account" && e.title === "Fake Player")
+                const mine = connectedProfile()
                 if (mine)
-                    click(mine.epicButton)
+                    click(mine.switchItem)
+            },
+            () => waitUntil(() => !prefs.pending["library.hidden_accounts"], 3000),
+            250,
+            () => {
+                const mine = connectedProfile()
+                smoke.check("epic: turning off keeps the login and uses the library key",
+                            mine !== undefined && !mine.checked && mine.row.signedIn && !shell.epicAccounts.open
+                            && prefs.hiddenAccounts.indexOf(mine.row.key) >= 0 && mine.row.key !== mine.row.account
+                            && (!daemonSettings || (s.lastSaved && s.lastSaved.key === "library.hidden_accounts"
+                                && s.lastSaved.value.indexOf(mine.row.key) >= 0)))
+                smoke.check("epic: only the last switch hides games without a known owner, Steam stays",
+                            storeCount("epic") === (s.epicBefore === 0 ? 0 : s.epicGameCount)
+                            && storeCount("steam") === s.steamGameCount)
+                smoke.shot("-epic-hidden")
+            },
+            200,
+            () => {
+                const mine = connectedProfile()
+                if (!mine || !mine.epicSignOut)
+                    return
+                mine.epicSignOut.forceActiveFocus()
+                backend.smokeKey(Qt.Key_Tab, 0)
+                smoke.check("epic: Tab from Sign out reaches its own switch", mine.switchItem.activeFocus)
+                backend.smokeKey(Qt.Key_Space, 0)
+            },
+            () => waitUntil(() => !prefs.pending["library.hidden_accounts"], 3000),
+            300,
+            () => {
+                const mine = connectedProfile()
+                smoke.check("epic: Space brings games back without signing in",
+                            mine !== undefined && mine.checked && storeCount("epic") === s.epicGameCount
+                            && mine.row.signedIn && !shell.epicAccounts.open)
+                if (mine)
+                    click(mine, mine.pad + 20)
+            },
+            () => waitUntil(() => !prefs.pending["library.hidden_accounts"], 3000),
+            () => {
+                const mine = connectedProfile()
+                smoke.check("epic: the avatar toggles visibility without opening a dialog",
+                            !!mine && !mine.checked && !shell.epicAccounts.open)
+                if (mine)
+                    click(mine.titleItem)
+            },
+            () => waitUntil(() => !prefs.pending["library.hidden_accounts"], 3000),
+            () => {
+                const mine = connectedProfile()
+                smoke.check("epic: the title restores visibility", !!mine && mine.checked)
+                if (mine && mine.epicSignOut) {
+                    reveal(mine.epicSignOut)
+                    click(mine.epicSignOut)
+                }
             },
             300,
             () => {
                 const d = shell.epicAccounts
-                smoke.check("epic: Sign out asks first", d.open && d.mode === "sign_out" && d.title.indexOf("Fake Player") >= 0)
-                click(d.mainButton)
+                const mine = connectedProfile()
+                smoke.check("epic: Sign out asks first and leaves visibility alone",
+                            d.open && d.mode === "sign_out" && d.title.indexOf("Fake Player") >= 0
+                            && !!mine && mine.checked && prefs.hiddenAccounts.indexOf(mine.row.key) < 0)
+                smoke.shot("-epic-sign-out")
             },
+            200,
+            () => backend.smokeKey(Qt.Key_Escape, 0),
+            () => waitUntil(() => !shell.epicAccounts.open && shell.epicAccounts.settled, 2500),
+            () => {
+                const mine = connectedProfile()
+                smoke.check("epic: Esc keeps the account and returns focus to the door",
+                            !shell.epicAccounts.open && !!mine && mine.row.signedIn && mine.checked
+                            && !!mine.epicSignOut && mine.epicSignOut.activeFocus)
+                backend.smokeKey(Qt.Key_Return, 0)
+            },
+            () => waitUntil(() => shell.epicAccounts.open && shell.epicAccounts.settled, 2500),
+            () => {
+                smoke.check("epic: Enter on the door also asks first",
+                            shell.epicAccounts.open && shell.epicAccounts.mode === "sign_out")
+                // The fake library has no owners for Epic. Give the profile the same
+                // filter keys a game it owned would offer, including an uncommitted draft.
+                const key = connectedProfile().row.key
+                const steam = "steam-4b1d7c0a9e"
+                s.beforeSignOut = { filters: shell.filters, draft: shell.filterSheet.draft,
+                                    hidden: prefs.hiddenAccounts, key: key, steam: steam }
+                shell.applyFilters(["account:" + key, "store:epic"])
+                shell.filterSheet.begin(["recent", "account:" + steam, "account:" + key])
+                prefs.set("library.hidden_accounts", [key, steam].sort())
+            },
+            () => waitUntil(() => !prefs.pending["library.hidden_accounts"], 3000),
+            () => {
+                const chip = "account:" + s.beforeSignOut.key
+                smoke.check("epic: hiding the profile keeps both filter selections",
+                            shell.filters.indexOf(chip) >= 0 && shell.filterSheet.draft.indexOf(chip) >= 0
+                            && prefs.hiddenAccounts.indexOf(s.beforeSignOut.key) >= 0)
+            },
+            () => click(shell.epicAccounts.mainButton),
             () => waitUntil(() => entries().filter(e => e.kind === "epic_account").length === s.epicBefore, 4000),
+            () => waitUntil(() => !prefs.pending["library.hidden_accounts"], 3000),
+            () => {
+                const before = s.beforeSignOut
+                smoke.check("epic: only the removed profile leaves the filters, draft and hidden accounts",
+                            shell.filters.join() === "store:epic"
+                            && shell.filterSheet.draft.join() === "recent,account:" + before.steam
+                            && prefs.hiddenAccounts.join() === before.steam
+                            && (!daemonSettings || (s.lastSaved.key === "library.hidden_accounts"
+                                && s.lastSaved.value.join() === before.steam)))
+                shell.applyFilters(before.filters)
+                shell.filterSheet.begin(before.draft)
+                prefs.set("library.hidden_accounts", before.hidden)
+            },
+            () => waitUntil(() => !prefs.pending["library.hidden_accounts"], 3000),
             () => {
                 smoke.check("epic: signed out, Connect comes back only when the last account goes",
                             epicRows() === s.epicBefore && (epicCard() !== null) === (s.epicBefore === 0))
+                if (smoke.probe === "accounts") {
+                    smoke.finish()
+                    return "wait"
+                }
                 // A connection from elsewhere (a game's Connect Epic): the consent, then the
                 // wait in the dialog.
                 shell.epicAccounts.add(null, false, false)
