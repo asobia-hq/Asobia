@@ -263,13 +263,23 @@ fn open(pid: u32) -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
 
-/// Opens the process of `target` only while it is still that process.
+/// Opens the same process, and checks that we are allowed to change it.
 fn open_same(target: &QuietTarget) -> Result<OwnedHandle, QuietError> {
     let handle = open(target.pid).map_err(QuietError::Open)?;
-    match start_of(&handle) {
-        Some(started) if started == target.started => Ok(handle),
-        _ => Err(QuietError::Gone),
+    if start_of(&handle) != Some(target.started) {
+        return Err(QuietError::Gone);
     }
+    // Keep this handle through the identity check and the write. A saved or
+    // caller-created target is only an identifier, not permission to change it.
+    let allowed = identity().is_some_and(|me| {
+        me.session.is_some() && session_of(target.pid) == me.session && is_ours(&handle, &me)
+    });
+    if !allowed {
+        return Err(QuietError::Open(io::Error::from(
+            io::ErrorKind::PermissionDenied,
+        )));
+    }
+    Ok(handle)
 }
 
 fn start_of(process: &OwnedHandle) -> Option<SystemTime> {
@@ -385,40 +395,105 @@ fn is_elevated(process: HANDLE) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::process::CommandExt;
     use std::process::{Child, Command, Stdio};
     use std::time::Duration;
 
-    use windows_sys::Win32::System::Threading::IDLE_PRIORITY_CLASS;
+    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, IDLE_PRIORITY_CLASS};
 
     use super::*;
 
-    /// A child of this test that sleeps (about 30 s) unless killed first.
-    fn sleeper() -> Child {
-        Command::new("cmd")
-            .args(["/c", "ping -n 30 127.0.0.1 > nul"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap()
+    /// One child, blocked reading its input without spawning another process.
+    struct Sleeper(Child);
+
+    impl Sleeper {
+        fn spawn() -> Self {
+            Self(
+                Command::new("cmd.exe")
+                    .args(["/d", "/q", "/c", "set /p ASOBIA_TEST_INPUT="])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn()
+                    .unwrap(),
+            )
+        }
+
+        fn pid(&self) -> u32 {
+            self.0.id()
+        }
     }
 
-    /// The child's own entry: nothing else in the list is ever touched.
-    fn target_of(child: &Child) -> QuietTarget {
+    impl Drop for Sleeper {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// Check the child's token directly so a query failure cannot look like elevation.
+    fn child_is_elevated(process: &OwnedHandle) -> bool {
+        let token = open_token(process.as_raw_handle()).expect("open the child's token");
+        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut size = 0;
+        // SAFETY: the token is open and both output buffers are writable.
+        let ok = unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenElevation,
+                (&raw mut elevation).cast(),
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &mut size,
+            )
+        };
+        assert_ne!(ok, 0, "read the child's token elevation");
+        elevation.TokenIsElevated != 0
+    }
+
+    /// Find the test's own child, or verify its exclusion when the runner is elevated.
+    fn target_of(child: &Sleeper) -> Option<QuietTarget> {
+        let pid = child.pid();
+        let process = open(pid).unwrap();
+        if child_is_elevated(&process) {
+            let before = read(child);
+            assert!(
+                list().unwrap().iter().any(|entry| {
+                    entry.pid == pid && entry.name.eq_ignore_ascii_case("CMD.EXE")
+                })
+            );
+            assert!(
+                find("CMD.EXE")
+                    .unwrap()
+                    .iter()
+                    .all(|target| target.pid != pid)
+            );
+            // Knowing the exact identity must still give no authority to change it.
+            let target = QuietTarget {
+                pid,
+                started: start_of(&process).unwrap(),
+            };
+            assert!(is_same(&target));
+            let denied = |error| {
+                matches!(error, QuietError::Open(e)
+                if e.kind() == io::ErrorKind::PermissionDenied)
+            };
+            assert!(quiet(&target).is_err_and(denied));
+            assert!(restore(&target, &QuietBackup::default()).is_err_and(denied));
+            assert_eq!(read(child), before);
+            return None;
+        }
         for _ in 0..50 {
-            if let Some(t) = find("CMD.EXE")
-                .unwrap()
-                .into_iter()
-                .find(|t| t.pid == child.id())
-            {
-                return t;
+            if let Some(t) = find("CMD.EXE").unwrap().into_iter().find(|t| t.pid == pid) {
+                return Some(t);
             }
             std::thread::sleep(Duration::from_millis(100));
         }
         panic!("the child was not found");
     }
 
-    fn read(child: &Child) -> (u32, u32, (u32, u32)) {
-        let process = open(child.id()).unwrap();
+    fn read(child: &Sleeper) -> (u32, u32, (u32, u32)) {
+        let process = open(child.pid()).unwrap();
         let raw = process.as_raw_handle();
         // SAFETY: an open handle with query access.
         let class = unsafe { GetPriorityClass(raw) };
@@ -431,8 +506,10 @@ mod tests {
 
     #[test]
     fn a_child_is_made_quiet_and_put_back_exactly() {
-        let mut child = sleeper();
-        let target = target_of(&child);
+        let child = Sleeper::spawn();
+        let Some(target) = target_of(&child) else {
+            return;
+        };
         let before = read(&child);
 
         let backup = quiet(&target).unwrap();
@@ -450,19 +527,19 @@ mod tests {
             started: target.started + Duration::from_secs(5),
         };
         assert!(matches!(quiet(&other), Err(QuietError::Gone)));
-        let _ = child.kill();
-        let _ = child.wait();
     }
 
     #[test]
     fn a_value_the_process_changed_itself_meanwhile_is_not_put_back() {
-        let mut child = sleeper();
-        let target = target_of(&child);
+        let child = Sleeper::spawn();
+        let Some(target) = target_of(&child) else {
+            return;
+        };
         let before = read(&child);
         let backup = quiet(&target).unwrap();
         // The child (only ours is touched) picks its own class and efficiency mode.
         {
-            let process = open(child.id()).unwrap();
+            let process = open(child.pid()).unwrap();
             let raw = process.as_raw_handle();
             // SAFETY: an open handle of the test's own child, with set access.
             assert_ne!(unsafe { SetPriorityClass(raw, IDLE_PRIORITY_CLASS) }, 0);
@@ -473,8 +550,6 @@ mod tests {
         assert_eq!(after.0, IDLE_PRIORITY_CLASS, "its own newer class stays");
         assert_eq!(after.2, (0, 0), "its own newer throttling stays");
         assert_eq!(after.1, before.1, "the untouched memory priority is back");
-        let _ = child.kill();
-        let _ = child.wait();
     }
 
     #[test]

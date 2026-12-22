@@ -336,13 +336,18 @@ Windows that is the efficiency mode; Linux is described at the end of this secti
   session and user as the daemon, not elevated. A helper that cannot be opened is
   skipped for now, but one that is still alive stays held (and is put back later); an entry is
   dropped only when the pid is gone or has another start time. A helper is named by pid and
-  start time, so a reused pid is never touched.
+  start time, so a reused pid is never touched. On Windows, both the change
+  and the restore recheck the process owner, login session and elevation
+  before writing. If a check fails or the required information is unavailable,
+  the daemon leaves the process alone.
 - **Put back only what is still ours:** each value goes back only if it still holds what we
   set. A process that chose a new priority class, memory priority or efficiency mode during
   the game (Chromium does) keeps its own choice. A helper that fails to be put back and is
   still the same process is tried again about every 60 s and at shutdown.
-- **Tests never touch a real Steam:** the daemon gets the system part through `Outside`
-  (`quiet`); tests hand in `NoQuiet`.
+- **Tests** use `NoQuiet` in place of the real Steam integration. Windows
+  platform tests use their own child process. An ordinary child exercises
+  the change and restore. An elevated child must be excluded from discovery
+  and refuse both operations without changing its settings.
 - **What it never does:** trim working sets, suspend, end or change any other process,
   start Steam, or touch Steam's files. On systems other than Windows and Linux it does
   nothing.
