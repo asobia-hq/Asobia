@@ -25,7 +25,7 @@ function Invoke-SetupCheck([string]$Program, [string[]]$Options, [int]$Expected 
     $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') + $Options
     $process = Start-Process -FilePath $Program -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
     if ($process.ExitCode -ne $Expected) {
-        throw "$(Split-Path $Program -Leaf) exited with $($process.ExitCode), expected $Expected."
+        throw "Setup test at line $($MyInvocation.ScriptLineNumber) exited with $($process.ExitCode), expected $Expected."
     }
 }
 

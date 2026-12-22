@@ -13,6 +13,17 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
+  setup:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Test Setup with a disposable fixture
+        shell: pwsh
+        run: .\packaging\build-setup.ps1 -TestOnly
+
   lint:
     runs-on: ubuntu-24.04
     steps:

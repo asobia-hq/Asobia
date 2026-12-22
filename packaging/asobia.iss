@@ -1,4 +1,10 @@
 ﻿; Inno Setup 6. The release workflow supplies the checked bundle and version.
+; Use the engine version. The ISCC launcher can have a zero file version.
+; Inno Setup 6.3 introduced the x64compatible architecture name.
+#if (Ver < 0x06030000) || (Ver >= 0x07000000)
+  #error Expected Inno Setup 6.3 or later in the 6.x series
+#endif
+
 [Setup]
 AppId=Asobia.Desktop
 AppName=Asobia {#ReleaseName}

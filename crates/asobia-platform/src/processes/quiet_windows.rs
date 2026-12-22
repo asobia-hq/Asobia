@@ -399,6 +399,7 @@ mod tests {
     use std::process::{Child, Command, Stdio};
     use std::time::Duration;
 
+    use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
     use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, IDLE_PRIORITY_CLASS};
 
     use super::*;
@@ -456,7 +457,8 @@ mod tests {
         let pid = child.pid();
         let process = open(pid).unwrap();
         if child_is_elevated(&process) {
-            let before = read(child);
+            let before = read_priorities(&process);
+            let throttling_before = read_elevated_throttling(&process);
             assert!(
                 list().unwrap().iter().any(|entry| {
                     entry.pid == pid && entry.name.eq_ignore_ascii_case("CMD.EXE")
@@ -480,7 +482,8 @@ mod tests {
             };
             assert!(quiet(&target).is_err_and(denied));
             assert!(restore(&target, &QuietBackup::default()).is_err_and(denied));
-            assert_eq!(read(child), before);
+            assert_eq!(read_priorities(&process), before);
+            assert_eq!(read_elevated_throttling(&process), throttling_before);
             return None;
         }
         for _ in 0..50 {
@@ -492,16 +495,27 @@ mod tests {
         panic!("the child was not found");
     }
 
-    fn read(child: &Sleeper) -> (u32, u32, (u32, u32)) {
-        let process = open(child.pid()).unwrap();
+    fn read_priorities(process: &OwnedHandle) -> (u32, u32) {
         let raw = process.as_raw_handle();
         // SAFETY: an open handle with query access.
         let class = unsafe { GetPriorityClass(raw) };
-        (
-            class,
-            memory_priority(raw).unwrap(),
-            throttling(raw).unwrap(),
-        )
+        assert_ne!(class, 0, "read the child's priority class");
+        (class, memory_priority(raw).unwrap())
+    }
+
+    fn read_elevated_throttling(process: &OwnedHandle) -> Option<(u32, u32)> {
+        match throttling(process.as_raw_handle()) {
+            Ok(state) => Some(state),
+            // The Windows Server 2022 runner rejects this power-throttling query.
+            Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => None,
+            Err(error) => panic!("read the elevated child's power throttling: {error}"),
+        }
+    }
+
+    fn read(child: &Sleeper) -> (u32, u32, (u32, u32)) {
+        let process = open(child.pid()).unwrap();
+        let (class, memory) = read_priorities(&process);
+        (class, memory, throttling(process.as_raw_handle()).unwrap())
     }
 
     #[test]

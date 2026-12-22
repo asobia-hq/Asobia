@@ -13,7 +13,8 @@ The installer and the About section in Settings share the name in
 `client/release-name.txt`. The numeric version stays separate for Cargo and IPC.
 Checksums detect corruption. The packages are currently unsigned.
 
-The GitHub-hosted Windows runner uses Inno Setup 6 to compile `asobia.iss`.
+The GitHub-hosted Windows runner uses Inno Setup 6.3 or later in the 6.x series
+to compile `asobia.iss`. The script checks the Inno Setup compiler's own version.
 The English and Russian wizard installs for the current user without elevation.
 Programs live in `%LOCALAPPDATA%\Programs\Asobia`. The Start menu shortcut
 opens `asobia-ui.exe`. The desktop shortcut is optional. Existing shortcuts
@@ -26,7 +27,11 @@ saves under `%LOCALAPPDATA%\Asobia` stay on disk. Setup rejects another
 destination, an occupied folder on first install, and directory junctions
 in the application tree.
 
-Before upload, `test-setup.ps1` exercises both languages in a fresh runner
+The CI job `setup` tests the wizard with two small test files on its own
+runner. That job has no upload step. The release job repeats the tests
+with the actual application before uploading either package.
+
+`test-setup.ps1` exercises both languages in a fresh runner
 profile. It tries to redirect Setup into test data with `/DIR`, `/LOADINF`,
 and junctions at the destination and inside it. It also checks a locked
 program, file hashes against the bundle, shortcut targets, reinstall and
