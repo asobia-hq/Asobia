@@ -73,7 +73,19 @@ foreach ($key in ($crates.Keys | Sort-Object)) {
         if (-not $texts.Contains($hash)) { $texts[$hash] = @{ Text = $text; Crates = @() } }
         $texts[$hash].Crates += "$($pkg.name) $($pkg.version)"
     }
-    if (-not $files) { $rows.Add('    (the crate ships no license file; the license above is from its manifest)') }
+    if (-not $files) {
+        # These crates keep their notices in the upstream repository only.
+        $notice = switch -Regex ($key) {
+            '^(cxx-qt(-gen|-lib|-macro)? 0\.10\.0|clang-format 0\.3\.0)$' { 'KDAB-NOTICE.txt' }
+            '^webview2-com((-sys)? 0\.39\.1|-macros 0\.8\.1)$' { 'WebView2-NOTICE.txt' }
+        }
+        if ($notice) {
+            $rows.Add("    See $notice in this folder.")
+        } else {
+            $rows.Add('    (the crate ships no license file; the license above is from its manifest)')
+            Write-Warning "Review the upstream license notice for $key before distribution."
+        }
+    }
 }
 
 $sb = New-Object System.Text.StringBuilder

@@ -186,7 +186,8 @@ Step 'licenses'
 $lic = Join-Path $Out 'licenses'
 New-Item $lic -ItemType Directory | Out-Null
 Copy-Item (Join-Path $repo 'LICENSE-MIT'), (Join-Path $repo 'LICENSE-APACHE') $Out
-foreach ($text in 'LGPL-2.1.txt', 'LGPL-3.0.txt', 'GPL-3.0.txt', 'WebView2-NOTICE.txt') {
+foreach ($text in 'LGPL-2.1.txt', 'LGPL-3.0.txt', 'GPL-3.0.txt', 'FFmpeg-LICENSES.txt',
+        'KDAB-NOTICE.txt', 'WebView2-NOTICE.txt', 'WebView2-SDK-NOTICE.txt') {
     Copy-Item -LiteralPath (Join-Path $here "licenses\$text") -Destination $lic
 }
 $fonts = Join-Path $repo 'client\kit\assets\fonts'
@@ -235,6 +236,7 @@ You can replace avcodec, avformat, avutil, swresample and swscale next to asobia
 with compatible DLLs of your own. See licenses/LGPL-2.1.txt (LGPL 2.1 or later).
 Qt lists the following licenses for FFmpeg and its components:
 $($ffmpeg[0].licenseConcluded)
+See licenses/FFmpeg-LICENSES.txt for the additional notices and license texts.
 https://doc.qt.io/qt-$qtMinor/qtmultimedia-attribution-ffmpeg.html
 
 FFmpeg upstream source code: $($ffmpeg[0].downloadLocation)
@@ -268,8 +270,11 @@ Licenses in this package
 LICENSE-MIT, LICENSE-APACHE     Asobia itself: MIT OR Apache-2.0 (pick either one).
 licenses\Qt-NOTICE.txt          Qt $qtVersion (LGPL-3.0), where its source is, how to replace it.
 licenses\FFmpeg-NOTICE.txt      FFmpeg (LGPL), its configuration line.
+licenses\FFmpeg-LICENSES.txt    Additional licenses from Qt Multimedia.
 licenses\LGPL-2.1.txt           GNU Lesser General Public License 2.1.
 licenses\WebView2-NOTICE.txt    Microsoft WebView2 Loader in the sign-in window.
+licenses\WebView2-SDK-NOTICE.txt  Third-party notices from the complete Microsoft SDK.
+licenses\KDAB-NOTICE.txt        MIT notices for CXX-Qt and clang-format.
 licenses\LGPL-3.0.txt           GNU Lesser General Public License 3.
 licenses\GPL-3.0.txt            GNU General Public License 3 (the LGPL builds on it).
 licenses\qt-sbom\               What Qt says is inside its libraries (SPDX, JSON).

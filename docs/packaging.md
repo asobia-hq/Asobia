@@ -88,6 +88,11 @@ The script requires all five FFmpeg DLLs and checks the version string in
 `avcodec-*.dll` against Qt Multimedia's SPDX inventory. It requires
 `--enable-shared` and rejects `--enable-gpl` and `--enable-nonfree`.
 The notice includes the configuration and the upstream source URL reported by Qt.
+The additional notices come from `src/3rdparty/ffmpeg` and `LICENSES` in the
+[Qt Multimedia source archive](https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/qtmultimedia-everywhere-src-6.12.1.tar.xz).
+For this build, the [Windows build recipe](https://code.qt.io/cgit/qt/qt5.git/tree/coin/provisioning/common/windows/install-ffmpeg-common.ps1?h=v6.12.1)
+uses [FFmpeg 9.0.2](https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.gz).
+Check these notices and the recipe again when updating Qt.
 
 ### WebView2
 
@@ -96,7 +101,10 @@ statically through `webview2-com-sys`. The crate's Rust license is separate
 from the [loader SDK license](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47/License).
 The [bindings generator for crate 0.39.1](https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/crates/update-bindings/src/main.rs#L79)
 selects SDK 1.0.3800.47, matching the accompanying x64 loader DLL.
-The script checks the static library's SHA-256 against the version reviewed here.
+The x64 static library matches `build/native/x64/WebView2LoaderStatic.lib`
+from the [NuGet SDK](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47)
+byte for byte. The script checks its SHA-256. The package also carries the
+SDK's full third-party notices, which cover more than the static loader.
 The [WebView2 Runtime](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)
 is a separate system dependency. Setup neither bundles nor installs it.
 
@@ -106,7 +114,10 @@ is a separate system dependency. Setup neither bundles nor installs it.
 | --- | --- |
 | `Qt-NOTICE.txt` | Qt version, source tag and archive, how to replace the DLLs |
 | `FFmpeg-NOTICE.txt` | FFmpeg version, source, licenses and configuration |
+| `FFmpeg-LICENSES.txt` | Additional FFmpeg attributions and license texts supplied by Qt |
 | `WebView2-NOTICE.txt` | Microsoft loader copyright, conditions and disclaimer, plus the MIT license of the Rust bindings |
+| `WebView2-SDK-NOTICE.txt` | Third-party notices from the complete Microsoft SDK |
+| `KDAB-NOTICE.txt` | MIT notices for CXX-Qt and clang-format from their upstream repositories |
 | `LGPL-2.1.txt`, `LGPL-3.0.txt`, `GPL-3.0.txt` | the license texts (kept in `packaging/licenses/`) |
 | `qt-sbom/*.spdx.json` | what Qt says is inside its libraries (third-party code and its licenses) |
 | `rust-crates.txt` | every Rust crate compiled in, its license, and the license texts shipped by the crates |
@@ -146,10 +157,8 @@ with a small fix; drop the file when aqtinstall fixes the path.
 - Before distribution, provide the corresponding sources and build materials
   for the shipped Qt and FFmpeg binaries. Check Qt's patches and third-party
   notices, including the additional licenses in FFmpeg's SPDX record.
-- Verify the static WebView2 loader against the original Microsoft SDK and
-  review redistribution of the Microsoft components.
-- Check the entries in `rust-crates.txt` whose crates omit a license file.
-  The WebView2 bindings have a separate notice. The cxx-qt crates and
-  clang-format declare MIT OR Apache-2.0. Review their upstream notices.
+- Review redistribution of the Microsoft components.
+- When dependency versions change, check the packaging warnings for crates
+  missing license files and update the corresponding upstream notices.
 - The "About" screen with the same notices (v0.1 plan, M3).
 - The CI job has never run on GitHub.
