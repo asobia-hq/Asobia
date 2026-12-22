@@ -3,14 +3,13 @@
 # Why a white list and not a black list of "bad" modules: every Qt release brings new modules
 # that are GPL-only from the start (Canvas Painter, Lottie, Graphs, Quick 3D, Charts, Virtual
 # Keyboard, Quick Timeline, Wayland Compositor, the QmlCompiler library ...). A black list
-# goes stale without a sound; a file nobody listed here fails the build instead. One GPL-only
-# module in the bundle would turn the whole window into a GPL program (AGENTS.md, "Qt и
-# лицензии"), so a new line here needs a look at the module's license in the Qt sources
-# (SPDX header of the module, tag of the Qt version in use), not only a green build.
+# goes stale without a sound. A file nobody listed here fails the build instead.
+# Before adding a line, check the module's SPDX header in the corresponding Qt source
+# tag and review the packaging rules in docs/packaging.md.
 #
 # Format: one pattern per line, paths relative to the bundle folder with forward slashes.
 # `*` matches anything including `/`; the match ignores case. `#` starts a comment.
-# Allowed modules (AGENTS.md): Core, Gui, Qml, Quick (with Shapes and Effects), Multimedia
+# Allowed modules (docs/packaging.md): Core, Gui, Qml, Quick (with Shapes and Effects), Multimedia
 # with its FFmpeg backend, Svg. Network and OpenGL are dependencies of those (LGPL-3.0).
 # Release builds only: no *d.dll debug libraries, no .pdb.
 

@@ -30,9 +30,10 @@ function Invoke-SetupCheck([string]$Program, [string[]]$Options, [int]$Expected 
 }
 
 function Assert-UserFiles {
-    if ((Get-Content -LiteralPath $saved -Raw) -cne $token -or
-        (Get-Content -LiteralPath $settings -Raw) -cne $token -or
-        @(Get-ChildItem -LiteralPath $data -File -Recurse -Force).Count -ne 2) {
+    # Include empty directories. Compare bytes so a change of encoding also fails.
+    if (@(Get-ChildItem -LiteralPath $data -Recurse -Force).Count -ne 3 -or
+        (Get-FileHash -LiteralPath $saved).Hash -ne $saveHash -or
+        (Get-FileHash -LiteralPath $settings).Hash -ne $settingsHash) {
         throw 'Setup or uninstall changed the data folder.'
     }
 }
@@ -66,12 +67,27 @@ $token = [guid]::NewGuid().ToString()
 $saved = Join-Path $data 'vault\example.save'
 $settings = Join-Path $data 'games.json'
 New-Item -ItemType Directory -Path (Split-Path $saved -Parent) -Force | Out-Null
-Set-Content -LiteralPath $saved, $settings -Value $token -NoNewline
+Set-Content -LiteralPath $saved -Value $token -NoNewline
+Set-Content -LiteralPath $settings -Value '{}' -NoNewline
+$saveHash = (Get-FileHash -LiteralPath $saved).Hash
+$settingsHash = (Get-FileHash -LiteralPath $settings).Hash
 
 # Exit 7 means PrepareToInstall refused this destination. A compiler or startup failure
 # is not a successful negative test.
 Invoke-SetupCheck $Setup @("/DIR=""$data""") 7
 Assert-UserFiles
+$inf = Join-Path $env:RUNNER_TEMP 'asobia-test-dir.inf'
+Set-Content -LiteralPath $inf -Encoding Unicode -Value '[Setup]', "Dir=$data"
+Invoke-SetupCheck $Setup @("/LOADINF=""$inf""") 7
+Assert-UserFiles
+
+# Test the fixed destination itself as a junction, before any installation exists.
+New-Item -ItemType Directory -Path (Split-Path $app -Parent) -Force | Out-Null
+New-Item -ItemType Junction -Path $app -Target $data | Out-Null
+Invoke-SetupCheck $Setup @('/LANG=en') 7
+Assert-UserFiles
+[IO.Directory]::Delete($app, $false)
+
 New-Item -ItemType Directory -Path $app -Force | Out-Null
 $foreign = Join-Path $app 'unrelated.txt'
 Set-Content -LiteralPath $foreign -Value $token -NoNewline
@@ -80,6 +96,11 @@ if ((Get-Content -LiteralPath $foreign -Raw) -cne $token) { throw 'Overwrote a f
 Remove-Item -LiteralPath $foreign
 
 Invoke-SetupCheck $Setup @('/LANG=en', '/TASKS=""')
+Assert-Installed $false
+
+# Reinstall must reject a redirected destination even when the previous
+# installation is already registered for this user.
+Invoke-SetupCheck $Setup @("/DIR=""$data""") 7
 Assert-Installed $false
 
 # A read-only sharing lock models a running program. No real process needs to be stopped.

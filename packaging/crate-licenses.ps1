@@ -7,8 +7,7 @@
 # Which crates: what `cargo tree -e normal` reports for the shipped programs on the
 # Windows target, so build scripts and dev-only crates are left out. The repository's own
 # crates are left out too (their license is the LICENSE-MIT and LICENSE-APACHE shipped next
-# to the binaries). Only the cargo command line and the crates' own files are read: no
-# network (the crates are already in the local registry after a build) and nothing to install.
+# to the binaries). Cargo metadata can fetch additional locked crates on a fresh runner.
 param(
     [Parameter(Mandatory)][string]$Out,
     [string]$Target = 'x86_64-pc-windows-msvc'
@@ -28,7 +27,7 @@ foreach ($g in $groups) {
     Push-Location $g.Dir
     try {
         $pkgArgs = $g.Packages | ForEach-Object { '-p'; $_ }
-        $tree = & cargo tree --locked -e normal --prefix none --target $Target -f '{p}' @pkgArgs
+        $tree = & cargo tree --locked --color never -e normal --prefix none --target $Target -f '{p}' @pkgArgs
         if ($LASTEXITCODE -ne 0) { throw "cargo tree failed in $($g.Dir)" }
         $metadata = (& cargo metadata --locked --format-version 1 --filter-platform $Target) -join "`n" |
             ConvertFrom-Json
@@ -44,6 +43,16 @@ foreach ($g in $groups) {
         if (-not $pkg.source) { continue }  # a path crate of this repository
         $crates["$($pkg.name) $($pkg.version)"] = $pkg
     }
+}
+
+# The Rust bindings and the Microsoft loader have separate licenses. MSVC links the
+# loader statically. Review the SDK notice again if the actual library changes.
+$bindings = @($crates.Values | Where-Object name -eq 'webview2-com-sys')
+if ($bindings.Count -ne 1) { throw 'Expected one WebView2 bindings crate for the sign-in window.' }
+$loader = Join-Path (Split-Path $bindings[0].manifest_path -Parent) 'x64\WebView2LoaderStatic.lib'
+if ((Get-FileHash -LiteralPath $loader -Algorithm SHA256).Hash -ne
+    '89C6B872783B8F6C3CEDBFF618ADB42082D455C615453AE10CFC753F1E8F25D8') {
+    throw 'WebView2 loader changed. Check its SDK license and update WebView2-NOTICE.txt.'
 }
 
 $textNames = [regex]'(?i)^(licen[cs]e|copying|unlicense|notice)'

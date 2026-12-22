@@ -27,9 +27,12 @@ destination, an occupied folder on first install, and directory junctions
 in the application tree.
 
 Before upload, `test-setup.ps1` exercises both languages in a fresh runner
-profile. It checks refusal cases, file hashes against the bundle, shortcut
-targets, reinstall and uninstall. It checks that test data and an unrelated
-file survive. It never opens the launcher or connects to a game store.
+profile. It tries to redirect Setup into test data with `/DIR`, `/LOADINF`,
+and junctions at the destination and inside it. It also checks a locked
+program, file hashes against the bundle, shortcut targets, reinstall and
+uninstall. The test checks the bytes of the settings and save files and
+looks for unexpected files and directories. It never opens the launcher
+or connects to a game store.
 
 ## What is in the bundle
 
@@ -56,44 +59,55 @@ asobia-<version>-win64/
 ```
 
 The window's own QML, translations, fonts and icons are compiled into `asobia-ui.exe`.
+Packaging stops if any of the six listed Visual C++ runtime DLLs are missing.
 
 ## Why it looks like this: the LGPL
 
-Asobia is `MIT OR Apache-2.0`. Qt is used under the LGPL-3.0, which allows that on three
-conditions the bundle is built to meet:
+Asobia is `MIT OR Apache-2.0`. The package uses Qt under LGPL-3.0.
+These are the packaging checks and the source distribution work still required.
 
 1. **Qt stays replaceable.** Qt is only linked dynamically, as DLLs next to the exe. The
    script fails if `Qt6Core.dll` is not there.
 2. **The license texts and the notice travel with the program.** `licenses/` holds the LGPL-3.0
    and GPL-3.0 texts, a "this program uses Qt X.Y.Z" notice with the exact source tag and
    archive address, and the replacement recipe (`licenses/Qt-NOTICE.txt`).
-3. **The source of the Qt version is available.** The notice links the official source
-   archive of that exact version. A copy of it is to be published next to the release (see
-   "Not done yet").
+3. **Source distribution needs a separate check.** The notice links the
+   [upstream archive](https://download.qt.io/official_releases/qt/6.12/6.12.1/single/)
+   for the exact version. This workflow does not distribute source archives.
 
 Only Qt modules under the LGPL may be used. Some Qt modules are GPL-only (Quick 3D, Charts,
 Graphs, Virtual Keyboard, Canvas Painter, Lottie, Quick Timeline, the Wayland compositor, the
-QmlCompiler library), and one of them in the bundle would turn the window into a GPL
-program. New GPL-only modules appear almost every Qt release, so a black list would go stale
-unnoticed. Instead `packaging/qt-allowlist.txt` lists every file that may be in the bundle,
-and `bundle.ps1` fails when any file is missing from that list. Adding a line needs a look at
-the license of the module in the Qt sources.
+QmlCompiler library). The file `packaging/qt-allowlist.txt` lists permitted files.
+The build fails on an unlisted file. Before adding an entry, check the license
+of the module in the corresponding Qt source tag.
 
 ### FFmpeg
 
-Trailers are played by Qt Multimedia through its FFmpeg backend. Qt ships the FFmpeg
-libraries built as LGPL. `bundle.ps1` reads the configure line out of `avcodec-*.dll` and
-fails if it contains `--enable-gpl` or `--enable-nonfree` or is not a shared build, then
-writes the line into `licenses/FFmpeg-NOTICE.txt` (the LGPL asks for it).
-Qt's deprecated Windows media backend is left out; the window pins FFmpeg anyway.
+Qt Multimedia plays trailers through [FFmpeg](https://doc.qt.io/qt-6.12/qtmultimedia-attribution-ffmpeg.html).
+The script requires all five FFmpeg DLLs and checks the version string in
+`avcodec-*.dll` against Qt Multimedia's SPDX inventory. It requires
+`--enable-shared` and rejects `--enable-gpl` and `--enable-nonfree`.
+The notice includes the configuration and the upstream source URL reported by Qt.
+
+### WebView2
+
+The MSVC build of `asobia-signin.exe` links Microsoft's WebView2 loader
+statically through `webview2-com-sys`. The crate's Rust license is separate
+from the [loader SDK license](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47/License).
+The [bindings generator for crate 0.39.1](https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/crates/update-bindings/src/main.rs#L79)
+selects SDK 1.0.3800.47, matching the accompanying x64 loader DLL.
+The script checks the static library's SHA-256 against the version reviewed here.
+The [WebView2 Runtime](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)
+is a separate system dependency. Setup neither bundles nor installs it.
 
 ### The `licenses/` folder
 
 | File | What |
 | --- | --- |
 | `Qt-NOTICE.txt` | Qt version, source tag and archive, how to replace the DLLs |
-| `FFmpeg-NOTICE.txt` | FFmpeg license, its configure line |
-| `LGPL-3.0.txt`, `GPL-3.0.txt` | the license texts (kept in `packaging/licenses/`) |
+| `FFmpeg-NOTICE.txt` | FFmpeg version, source, licenses and configuration |
+| `WebView2-NOTICE.txt` | Microsoft loader copyright, conditions and disclaimer, plus the MIT license of the Rust bindings |
+| `LGPL-2.1.txt`, `LGPL-3.0.txt`, `GPL-3.0.txt` | the license texts (kept in `packaging/licenses/`) |
 | `qt-sbom/*.spdx.json` | what Qt says is inside its libraries (third-party code and its licenses) |
 | `rust-crates.txt` | every Rust crate compiled in, its license, and the license texts shipped by the crates |
 | font licenses | Roboto Flex (OFL-1.1), Material Symbols (Apache-2.0) |
@@ -128,8 +142,14 @@ with a small fix; drop the file when aqtinstall fixes the path.
 
 ## Not done yet
 
-- Signing (minisign) and build attestation: placeholders in the workflow.
-- The Qt source archive as a release of its own (`qt-sources-<version>`), which the notice
-  should point to. For now the notice links the official download.
+- Signing and build attestation.
+- Before distribution, provide the corresponding sources and build materials
+  for the shipped Qt and FFmpeg binaries. Check Qt's patches and third-party
+  notices, including the additional licenses in FFmpeg's SPDX record.
+- Verify the static WebView2 loader against the original Microsoft SDK and
+  review redistribution of the Microsoft components.
+- Check the entries in `rust-crates.txt` whose crates omit a license file.
+  The WebView2 bindings have a separate notice. The cxx-qt crates and
+  clang-format declare MIT OR Apache-2.0. Review their upstream notices.
 - The "About" screen with the same notices (v0.1 plan, M3).
 - The CI job has never run on GitHub.

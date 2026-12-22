@@ -24,7 +24,7 @@
 # client/scripts/env.ps1 builds into), and the result goes to <ASOBIA_LAB>\pack\<name>.
 #
 # A bundle made on a developer's PC is for looking at, never for handing out: releases come
-# from CI (AGENTS.md, rules on keeping the author unidentifiable). The script is the same.
+# from CI. The script is the same.
 param(
     [string]$UiExe,
     [string]$DaemonExe,
@@ -58,6 +58,10 @@ foreach ($exe in $UiExe, $DaemonExe, $SteamPluginExe, $EpicPluginExe, $SignInExe
 
 $qtBin = Join-Path $env:ASOBIA_QT_DIR 'bin'
 $qtVersion = (& (Join-Path $qtBin 'qmake.exe') -query QT_VERSION).Trim()
+if ($LASTEXITCODE -ne 0 -or $qtVersion -notmatch '^\d+\.\d+\.\d+$' -or
+    ($env:QT_VERSION -and $qtVersion -ne $env:QT_VERSION)) {
+    throw 'Unexpected Qt kit version. Check ASOBIA_QT_DIR and QT_VERSION.'
+}
 $version = ((Get-Content (Join-Path $repo 'client\Cargo.toml')) |
     Where-Object { $_ -match '^version\s*=\s*"([^"]+)"' } | Select-Object -First 1) -replace '^version\s*=\s*"([^"]+)".*', '$1'
 $name = "asobia-$version-win64"
@@ -107,7 +111,7 @@ Step 'windeployqt'
 if ($LASTEXITCODE -ne 0) { Fail "windeployqt exited with $LASTEXITCODE" }
 
 # The Microsoft C++ runtime, app-local (the programs and Qt are built with MSVC). Taken from
-# the Visual Studio that built them; Microsoft's redistribution terms allow this.
+# the Visual Studio installation on the build machine.
 $crt = 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'concrt140.dll'
 $vsRoots = @(
     ${env:VCToolsRedistDir},
@@ -121,7 +125,8 @@ $crtDir = $vsRoots | ForEach-Object { Get-ChildItem (Join-Path $_ 'x64\Microsoft
 if (-not $crtDir) { Fail 'The Visual C++ runtime DLLs were not found (Visual Studio Build Tools, VC\Redist)' }
 foreach ($dll in $crt) {
     $src = Join-Path $crtDir.FullName $dll
-    if (Test-Path $src) { Copy-Item $src $Out }
+    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { Fail "Missing Visual C++ runtime file: $dll" }
+    Copy-Item -LiteralPath $src -Destination $Out
 }
 
 # ---- 2. the allow list ---------------------------------------------------------------------
@@ -140,7 +145,7 @@ function Test-AllowList([switch]$Final) {
     if ($stray.Count -gt 0) {
         Write-Host 'Files that are not on packaging/qt-allowlist.txt:' -ForegroundColor Red
         $stray | Sort-Object | ForEach-Object { Write-Host "  $_" }
-        Fail 'Check the license of each module before adding it to the list (AGENTS.md, the Qt and licenses section).'
+        Fail 'Check the license of each module before adding it to the list (docs/packaging.md).'
     }
     $unused = $patterns | Where-Object { -not $used[$_] }
     if ($Final -and $unused) { Write-Host "note: allow list entries that matched nothing: $($unused -join ', ')" }
@@ -154,8 +159,11 @@ if (-not (Test-Path (Join-Path $Out 'Qt6Core.dll'))) { Fail 'Qt6Core.dll is not 
 
 # ---- 3. FFmpeg -----------------------------------------------------------------------------
 Step 'FFmpeg configuration'
-$avcodec = Get-ChildItem $Out -Filter 'avcodec-*.dll' | Select-Object -First 1
-if (-not $avcodec) { Fail 'No FFmpeg (avcodec-*.dll) in the bundle: the trailers need it' }
+foreach ($lib in 'avcodec', 'avformat', 'avutil', 'swresample', 'swscale') {
+    $files = @(Get-ChildItem -LiteralPath $Out -File -Filter "$lib-*.dll")
+    if ($files.Count -ne 1) { Fail "Expected one FFmpeg library matching $lib-*.dll" }
+    if ($lib -eq 'avcodec') { $avcodec = $files[0] }
+}
 $bytes = [IO.File]::ReadAllBytes($avcodec.FullName)
 $latin = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
 # libavcodec keeps its configure line as one string ("--prefix=... --enable-shared ...").
@@ -164,14 +172,23 @@ if (-not $m.Success) { Fail 'The FFmpeg configure line was not found in avcodec'
 $ffConfigure = $m.Value.Trim()
 if ($ffConfigure -match '--enable-(gpl|nonfree)') { Fail "FFmpeg was built with $($Matches[0]): not LGPL, cannot be shipped" }
 if ($ffConfigure -notmatch '--enable-shared') { Fail 'FFmpeg is not a shared build: LGPL asks for replaceable libraries' }
-$ffVersion = [regex]::Match($latin, 'FFmpeg version [ -~]{1,60}|n\d+\.\d+(\.\d+)?(?=[\x00 ])').Value
+$ffVersion = [regex]::Match($latin, 'FFmpeg version (\d+\.\d+(?:\.\d+)?)(?=[\x00 ])').Groups[1].Value
+$mediaSbom = Join-Path $env:ASOBIA_QT_DIR "sbom\qtmultimedia-$qtVersion.spdx.json"
+$ffmpeg = @((Get-Content -LiteralPath $mediaSbom -Raw -Encoding utf8 | ConvertFrom-Json).packages |
+    Where-Object name -eq 'FFmpeg')
+if (-not $ffVersion -or $ffmpeg.Count -ne 1 -or $ffmpeg[0].versionInfo -ne $ffVersion -or
+    $ffmpeg[0].downloadLocation -ne "https://ffmpeg.org/releases/ffmpeg-$ffVersion.tar.gz") {
+    Fail 'Cannot match the FFmpeg binary to the Qt Multimedia source record.'
+}
 
 # ---- 4. licenses ---------------------------------------------------------------------------
 Step 'licenses'
 $lic = Join-Path $Out 'licenses'
 New-Item $lic -ItemType Directory | Out-Null
 Copy-Item (Join-Path $repo 'LICENSE-MIT'), (Join-Path $repo 'LICENSE-APACHE') $Out
-Copy-Item (Join-Path $here 'licenses\LGPL-3.0.txt'), (Join-Path $here 'licenses\GPL-3.0.txt') $lic
+foreach ($text in 'LGPL-2.1.txt', 'LGPL-3.0.txt', 'GPL-3.0.txt', 'WebView2-NOTICE.txt') {
+    Copy-Item -LiteralPath (Join-Path $here "licenses\$text") -Destination $lic
+}
 $fonts = Join-Path $repo 'client\kit\assets\fonts'
 Copy-Item (Join-Path $fonts 'RobotoFlex-OFL.txt') (Join-Path $lic 'Roboto-Flex-OFL-1.1.txt')
 Copy-Item (Join-Path $fonts 'MaterialSymbols-LICENSE.txt') (Join-Path $lic 'Material-Symbols-Apache-2.0.txt')
@@ -179,7 +196,7 @@ Copy-Item (Join-Path $fonts 'NOTICE.txt') (Join-Path $lic 'fonts-NOTICE.txt')
 
 $qtMinor = ($qtVersion -split '\.')[0..1] -join '.'
 $qtTag = "v$qtVersion"
-$qtSources = "https://download.qt.io/archive/qt/$qtMinor/$qtVersion/single/qt-everywhere-src-$qtVersion.tar.xz"
+$qtSources = "https://download.qt.io/official_releases/qt/$qtMinor/$qtVersion/single/qt-everywhere-src-$qtVersion.tar.xz"
 $qtNotice = @"
 Qt $qtVersion
 ============
@@ -198,7 +215,6 @@ packaging/qt-allowlist.txt of the source repository. Modules that are GPL-only a
 Qt source code, the exact version used:
   tag $qtTag of https://code.qt.io/cgit/qt/qt5.git/
   $qtSources
-A copy of the source archive is published with the release (see the release notes).
 
 How to replace Qt: install the same Qt version (aqtinstall, or the Qt installer; modules
 qtmultimedia and qtshadertools), build or fetch your Qt $qtVersion for MSVC x64, and copy its
@@ -213,14 +229,15 @@ $ffNotice = @"
 FFmpeg
 ======
 
-Qt Multimedia plays the trailers through FFmpeg. The libraries av*-*.dll next to asobia-ui.exe
-are the FFmpeg shared libraries that Qt $qtVersion ships ($ffVersion), built as LGPL (without
---enable-gpl and without --enable-nonfree). They are licensed under the GNU Lesser General
-Public License version 2.1 or later; this package includes LGPL-3.0 (licenses/LGPL-3.0.txt),
-which that license allows you to apply. FFmpeg is unmodified here, the libraries are
-dynamic and can be replaced by your own build of the same FFmpeg major versions.
+FFmpeg $ffVersion, $($ffmpeg[0].copyrightText)
+Qt Multimedia plays trailers with the FFmpeg shared libraries supplied by Qt $qtVersion.
+You can replace avcodec, avformat, avutil, swresample and swscale next to asobia-ui.exe
+with compatible DLLs of your own. See licenses/LGPL-2.1.txt (LGPL 2.1 or later).
+Qt lists the following licenses for FFmpeg and its components:
+$($ffmpeg[0].licenseConcluded)
+https://doc.qt.io/qt-$qtMinor/qtmultimedia-attribution-ffmpeg.html
 
-FFmpeg source code: https://ffmpeg.org/releases/ (the release named above).
+FFmpeg upstream source code: $($ffmpeg[0].downloadLocation)
 Project page: https://ffmpeg.org/
 
 The configuration line of the shipped libraries (read from avcodec at the time this package
@@ -238,7 +255,7 @@ $sbomOut = Join-Path $lic 'qt-sbom'
 New-Item $sbomOut -ItemType Directory | Out-Null
 foreach ($module in 'qtbase', 'qtdeclarative', 'qtmultimedia', 'qtshadertools', 'qtsvg') {
     $sbom = Join-Path $env:ASOBIA_QT_DIR "sbom\$module-$qtVersion.spdx.json"
-    if (Test-Path $sbom) { Copy-Item $sbom $sbomOut } else { Write-Host "note: no SBOM for $module" }
+    Copy-Item -LiteralPath $sbom -Destination $sbomOut
 }
 
 & (Join-Path $here 'crate-licenses.ps1') -Out (Join-Path $lic 'rust-crates.txt')
@@ -251,6 +268,8 @@ Licenses in this package
 LICENSE-MIT, LICENSE-APACHE     Asobia itself: MIT OR Apache-2.0 (pick either one).
 licenses\Qt-NOTICE.txt          Qt $qtVersion (LGPL-3.0), where its source is, how to replace it.
 licenses\FFmpeg-NOTICE.txt      FFmpeg (LGPL), its configuration line.
+licenses\LGPL-2.1.txt           GNU Lesser General Public License 2.1.
+licenses\WebView2-NOTICE.txt    Microsoft WebView2 Loader in the sign-in window.
 licenses\LGPL-3.0.txt           GNU Lesser General Public License 3.
 licenses\GPL-3.0.txt            GNU General Public License 3 (the LGPL builds on it).
 licenses\qt-sbom\               What Qt says is inside its libraries (SPDX, JSON).
