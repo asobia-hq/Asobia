@@ -2,8 +2,7 @@
 //!
 //! The daemon picks a source colour per cover once (`GameSummary::seed_color`); the window
 //! builds the scheme here, on the fly, because variant and light/dark are view settings.
-//! Ported from the prototype (`experiments/qt-material-ui/src/material.rs`) without the cover
-//! analysis, which moves to the daemon.
+//! Cover analysis belongs to the daemon.
 //!
 //! A scheme reaches QML as one packed string: `#source,<37 dark roles>,<37 light roles>`, each
 //! `#rrggbb`, in the order of [`ROLES`]. `Theme.qml` blends two of them on a spring.

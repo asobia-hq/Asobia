@@ -11,8 +11,7 @@ Code: `crates/asobia-core/src/launch/` (start at `mod.rs`). The plan a
 provider gives is in `crates/asobia-api/src/launch.rs` and
 `docs/spec/providers.md`. Processes: `docs/spec/processes.md`. Snapshots:
 `docs/spec/vault-format.md` and `docs/spec/saves-invariants.md`. Sessions
-and play time in the database: `docs/spec/store.md`. The architecture plan
-is section 8 of `.private/plans/01-architecture.md` (not public).
+and play time in the database: `docs/spec/store.md`.
 
 ## The pieces
 

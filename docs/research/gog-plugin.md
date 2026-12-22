@@ -217,8 +217,8 @@ Heroic's 3.0 beta 2 notes mention a Linux-install fix in gogdl 1.4.1
 
 ## 10. Licenses and what Asobia may ship
 
-- gogdl: **GPL-3.0**, run as a separate `.exe`; do not link or copy
-  (AGENTS.md). Ship it unmodified with the GPL text, version and source
+- Run gogdl (**GPL-3.0**) as a separate `.exe`. Keep its code outside the plugin.
+  Ship it unmodified with the GPL text, version and source
   link, or better download a pinned release with a hash after the user's
   "yes".
 - The plugin code stays `MIT OR Apache-2.0`. The local layer (registry,

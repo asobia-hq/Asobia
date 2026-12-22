@@ -1,7 +1,7 @@
 //! `Backend`: the window's one Rust object in QML. It is the list model behind the library
 //! grid and the door to the daemon (through `daemon_link`, on a background thread).
 //!
-//! Ported from the prototype's `GameLibrary` (`experiments/qt-material-ui/src/bridge.rs`):
+//! Ported from the prototype's `GameLibrary`:
 //! the same roles, the same filter, sort and row diff, so the approved grid behaves the same.
 //! What changed: the data comes from the daemon protocol instead of a Steam scan, games are
 //! keyed by their string id, and a trailer is a location the daemon gives (`trailer` role).

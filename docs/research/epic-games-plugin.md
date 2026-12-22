@@ -238,8 +238,7 @@ set up.
   confirmed in Epic docs; the Vulkan loader rule that a non-empty
   `disable_environment` value disables an implicit layer is VERIFIED in
   [Vulkan-Loader docs](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderLayerInterface.md)).
-  Setting an environment variable for the game process is allowed under
-  principle 4. The AGENTS.md idea says the EOS layer is enabled only when
+  The working hypothesis is that the EOS layer is enabled only when
   `EOS_OVERLAY_ENABLE_VULKAN_WIN64=1`; the forum evidence agrees
   (`enable_environment`), so not setting it should also work (GUESS).
 
@@ -309,8 +308,8 @@ set up.
 
 - legendary, Heroic's fork and Heroic itself are **GPL-3.0**. Running the
   `.exe` as a separate process is "mere aggregation" (FSF FAQ:
-  [MereAggregation](https://www.gnu.org/licenses/gpl-faq.html#MereAggregation)),
-  and AGENTS.md already allows it. Never link, embed or copy its source,
+  [MereAggregation](https://www.gnu.org/licenses/gpl-faq.html#MereAggregation)).
+  Never link, embed or copy its source,
   and never copy Heroic's TypeScript.
 - **We may ship** `legendary_windows_x64.exe` unchanged inside the
   plugin's folder, with the GPL-3.0 text, the exact version and a link to

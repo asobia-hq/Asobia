@@ -11,8 +11,8 @@ shows what the daemon tells it and sends commands back over the daemon protocol
 own play time, and the covers Steam keeps on disk. When no daemon runs, the window starts
 `asobia-daemon` from its own folder in the background and waits for it up to 2 s. The smoke
 test and development use a fake daemon in the window's own process (`src/fake_daemon.rs`, over
-an in-memory transport running the same protocol code), with made-up games. The look is the
-approved prototype `experiments/qt-material-ui`, moved into small modules.
+an in-memory transport running the same protocol code), with made-up games. The reusable
+controls live in `kit/qml/` and the pages live in `qml/pages/`.
 
 ## Layout
 
@@ -140,9 +140,9 @@ small workspace (the app and the kit) with its own `Cargo.lock`.
 
 Needs Windows with the MSVC build tools, Rust from `rust-toolchain.toml` and Qt 6.12 for
 `msvc2022_64` with the modules `qtmultimedia` (trailers, at run time) and `qtshadertools` (its
-`qsb` compiles the kit's shader at build time). The project's Qt
-lives under `%LOCALAPPDATA%\asobia-lab\tools\Qt\<version>\msvc2022_64` (installed with
-aqtinstall, see the agent notes); any other Qt kit works through `ASOBIA_QT_DIR`.
+`qsb` compiles the kit's shader at build time). Set `ASOBIA_QT_DIR` to the Qt kit folder
+containing `bin\qmake.exe`. The build script can also find the newest 6.12.x kit under
+`%ASOBIA_LAB%\tools\Qt\<version>\msvc2022_64`.
 
 ```powershell
 cd client
@@ -813,8 +813,8 @@ language setting stores (`ui.language`, the daemon's allowlist in
 list in `qml/pages/Settings.qml`). A system language without a file of its own is found by its
 language (Portuguese outside Brazil reads `pt_BR`, Chinese outside Traditional reads `zh_CN`);
 else English. English is always installed under the chosen language, so a string that a file
-has not got yet shows in English, never as its id. The window's voice (informal "you": du,
-tu, tú, você, 你, and polite-friendly です/ます and 해요 forms) is in `AGENTS.md`.
+has not got yet shows in English, never as its id. Keep the tone friendly and direct.
+Use informal forms such as du, tu, tú, você and 你, and polite です/ます and 해요 forms.
 
 **Everything but English and Russian is a machine-made draft that needs review by a native
 speaker.** Each such file says so in a comment at its top. Fonts for Chinese, Japanese and
@@ -1262,7 +1262,7 @@ like.
 
 ## Rules for the QML
 
-The QML rules of the agent notes apply; the short version:
+Follow these conventions when editing QML.
 
 - Qt 6 syntax only; no Qt Quick Controls; modules only from the allowlist below.
 - No colours, corner radii, durations or font sizes as literals in screens: they are tokens in

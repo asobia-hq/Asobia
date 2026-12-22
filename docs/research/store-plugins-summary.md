@@ -164,8 +164,7 @@ declared list shown to the user (cheap, honest, weaker)?
 
 None of the plugins bypasses DRM, patches a store client or includes any
 piracy component (principles 3 and 4). All third-party programs are GPL-3.0
-and are run as separate executables, not linked or copied (AGENTS.md,
-license section). Our plugin code stays `MIT OR Apache-2.0`.
+and run as separate executables. Our plugin code stays `MIT OR Apache-2.0`.
 
 **Never do** (any store): read the store client's login or token files
 (Epic `GameUserSettings.ini`, GOG Galaxy and Amazon `secure.sqlite`),

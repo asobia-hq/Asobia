@@ -86,8 +86,8 @@ Item {
             morph.target = 1
         }
     }
-    // The constant turn advances by the real frame time, like Spring (no NumberAnimation:
-    // see the QML rules in AGENTS.md), and stops with the indicator.
+    // The constant turn advances by the real frame time, like Spring,
+    // and stops with the indicator.
     FrameAnimation {
         running: li.running && !li.determinate
         onTriggered: li.spin = (li.spin + 360 * frameTime * 1000 / Theme.loadingSpinPeriod) % 360
