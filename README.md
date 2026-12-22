@@ -85,10 +85,6 @@ AI coding assistants write much of the code. The maintainer directs the work, re
 
 Issues in any language are welcome. Tell us which game and store you used, what you tried and what happened. Remove names, local paths and sign-in information from logs and screenshots. Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). See [CONTRIBUTING.md](CONTRIBUTING.md) for builds, tests, translations and contribution terms.
 
-## The name
-
-Japanese **遊び** (*asobi*, “play”) and the suffix **-ia** give Asobia its name, “the land of play”.
-
 ## License
 
 Asobia is available under the [MIT License](LICENSE-MIT) or [Apache License 2.0](LICENSE-APACHE), at your option. Bundled third-party components keep their own licences.
