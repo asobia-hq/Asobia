@@ -91,7 +91,7 @@ Copy-Item $UiExe, $DaemonExe, $SteamPluginExe, $EpicPluginExe, $SignInExe, $CliE
 #   --no-translations           the window's own translations are inside the exe
 #   --no-opengl-sw              no software OpenGL (Mesa); the window draws through Direct3D 11
 #   --no-system-d3d-compiler    nor dxcompiler: shaders are compiled at build time (qsb)
-#   --no-compiler-runtime       the C++ runtime is added below, as plain DLLs
+#   --no-compiler-runtime       use the system runtime installed by Microsoft
 #   --skip-plugin-types ...     QML debugger plugins (a debug port in a release) and touch input
 #   --exclude-plugins ...       Qt Multimedia's deprecated Windows backend (the window pins
 #                               FFmpeg, src/main.rs), the Direct2D platform plugin, and the TLS
@@ -110,24 +110,7 @@ Step 'windeployqt'
 & (Join-Path $qtBin 'windeployqt.exe') @deploy | Out-Null
 if ($LASTEXITCODE -ne 0) { Fail "windeployqt exited with $LASTEXITCODE" }
 
-# The Microsoft C++ runtime, app-local (the programs and Qt are built with MSVC). Taken from
-# the Visual Studio installation on the build machine.
-$crt = 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'concrt140.dll'
-$vsRoots = @(
-    ${env:VCToolsRedistDir},
-    (Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*" -Directory -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -match '^\d' } | Sort-Object { [version]$_.Name } | Select-Object -Last 1 -ExpandProperty FullName),
-    (Get-ChildItem "${env:ProgramFiles}\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*" -Directory -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -match '^\d' } | Sort-Object { [version]$_.Name } | Select-Object -Last 1 -ExpandProperty FullName)
-) | Where-Object { $_ -and (Test-Path $_) }
-$crtDir = $vsRoots | ForEach-Object { Get-ChildItem (Join-Path $_ 'x64\Microsoft.VC*.CRT') -Directory -ErrorAction SilentlyContinue } |
-    Select-Object -First 1
-if (-not $crtDir) { Fail 'The Visual C++ runtime DLLs were not found (Visual Studio Build Tools, VC\Redist)' }
-foreach ($dll in $crt) {
-    $src = Join-Path $crtDir.FullName $dll
-    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { Fail "Missing Visual C++ runtime file: $dll" }
-    Copy-Item -LiteralPath $src -Destination $Out
-}
+Copy-Item -LiteralPath (Join-Path $here 'README-Windows.txt') -Destination (Join-Path $Out 'README.txt')
 
 # ---- 2. the allow list ---------------------------------------------------------------------
 # Run now (fail fast, before anything is written) and again at the very end, so the folder that
@@ -139,6 +122,10 @@ function Test-AllowList([switch]$Final) {
     $stray = New-Object System.Collections.Generic.List[string]
     foreach ($f in (Get-ChildItem $Out -Recurse -File)) {
         $rel = $f.FullName.Substring($Out.Length).TrimStart('\', '/').Replace('\', '/')
+        # Also cover subfolders that the Qt list allows with a wildcard.
+        if ($f.Name -match '^(?:(?:msvcp|msvcr|vcruntime|concrt|vcomp|vccorlib)\d.*\.dll|vc[_-]?redist.*\.(?:exe|msi)|.*\.msm)$') {
+            Fail "Unexpected Visual C++ runtime in package: $rel"
+        }
         $hit = $patterns | Where-Object { $rel -like $_ } | Select-Object -First 1
         if ($hit) { $used[$hit] = $true } else { $stray.Add($rel) }
     }

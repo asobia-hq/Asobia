@@ -13,6 +13,14 @@ The installer and the About section in Settings share the name in
 `client/release-name.txt`. The numeric version stays separate for Cargo and IPC.
 Checksums detect corruption. The packages are currently unsigned.
 
+Both packages require Windows x64 with the system-wide Microsoft Visual C++ v14
+Redistributable (x64), version `14.44.35211.0` or later. Setup checks the
+installed version and gives the user Microsoft's download link if the runtime
+is missing or outdated. The user installs or updates it separately and reruns
+Setup. For the ZIP, the user installs the runtime before starting
+`asobia-ui.exe`. Microsoft's separate installer may ask for administrator
+approval with either package. [Download the x64 runtime from Microsoft](https://aka.ms/vc14/vc_redist.x64.exe)
+
 The GitHub-hosted Windows runner uses Inno Setup 6.3 or later in the 6.x series
 to compile `asobia.iss`. The script checks the Inno Setup compiler's own version.
 The English and Russian wizard installs for the current user without elevation.
@@ -52,9 +60,9 @@ asobia-<version>-win64/
   asobia-signin.exe      the sign-in window (WebView2) the daemon starts for a store's sign-in
                          (docs/spec/sign-in-window.md); without it only the browser way works
   asobia.exe             the command line
+  README.txt             first steps and the official Microsoft runtime link
   Qt6*.dll               Qt libraries, next to the exe
   avcodec/avformat/avutil/swresample/swscale-*.dll   FFmpeg, shipped by Qt Multimedia
-  vcruntime140*.dll, msvcp140*.dll, concrt140.dll    Microsoft C++ runtime, app-local
   platforms/ imageformats/ iconengines/ multimedia/ networkinformation/ tls/   Qt plugins
   qml/                   the QML modules the window imports (QtQuick, Shapes, Effects,
                          Window, QtQml models, QtMultimedia)
@@ -64,7 +72,8 @@ asobia-<version>-win64/
 ```
 
 The window's own QML, translations, fonts and icons are compiled into `asobia-ui.exe`.
-Packaging stops if any of the six listed Visual C++ runtime DLLs are missing.
+The bundled Qt libraries and the WebView2 loader linked into `asobia-signin.exe`
+are separate from the system Visual C++ runtime.
 
 ## Why it looks like this: the LGPL
 
@@ -171,7 +180,7 @@ with a small fix; drop the file when aqtinstall fixes the path.
 - Before distribution, provide the corresponding sources and build materials
   for the shipped Qt and FFmpeg binaries. Check Qt's patches and third-party
   notices, including the additional licenses in FFmpeg's SPDX record.
-- Review redistribution of the Microsoft components.
+- Review redistribution of the statically linked WebView2 loader.
 - When dependency versions change, check the packaging warnings for crates
   missing license files and update the corresponding upstream notices.
 - The "About" screen with the same notices (v0.1 plan, M3).

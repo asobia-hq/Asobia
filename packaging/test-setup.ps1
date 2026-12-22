@@ -40,6 +40,9 @@ function Assert-UserFiles {
 
 function Assert-Installed([bool]$ExpectDesktop) {
     Assert-UserFiles
+    $runtime = Get-ChildItem -LiteralPath $app -File -Recurse -Force |
+        Where-Object { $_.Name -match '^(?:(?:msvcp|msvcr|vcruntime|concrt)\d.*\.dll|vc[_-]?redist.*\.(?:exe|msi)|.*\.msm)$' }
+    if ($runtime) { throw 'Setup installed a private copy of the Microsoft runtime.' }
     $registration = Get-ItemProperty -LiteralPath $key
     if ($registration.DisplayName -cne "Asobia $ReleaseName $Version" -or
         $registration.DisplayVersion -ne $Version -or $registration.InstallLocation.TrimEnd('\') -ne $app) {

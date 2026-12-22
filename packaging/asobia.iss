@@ -38,6 +38,14 @@ en.UnsafeFolder=I can't use this folder safely. Check that the Asobia program fo
 ru.UnsafeFolder=Я не могу безопасно использовать эту папку. Проверь, что папка программы Asobia пуста или содержит установленную Asobia и в ней нет ссылок.
 en.InUse=Close Asobia and wait for downloads to finish, then try again.
 ru.InUse=Дождись завершения загрузок, закрой Asobia и попробуй снова.
+en.RuntimeMissing=Asobia needs Microsoft Visual C++ v14 Redistributable (x64), version 14.44.35211.0 or later. Install or repair it using the Microsoft installer at this address.
+ru.RuntimeMissing=Для Asobia нужен пакет Microsoft Visual C++ v14 Redistributable (x64) версии 14.44.35211.0 или новее. Установи или восстанови его через установщик Microsoft по этой ссылке.
+en.OpenRuntime=Open the Microsoft download link in your browser?
+ru.OpenRuntime=Открыть ссылку на скачивание с сайта Microsoft в браузере?
+en.RuntimeRetry=After installing Visual C++, choose Retry to check again. If Windows needs to restart, close Setup and run it again after restarting.
+ru.RuntimeRetry=После установки Visual C++ нажми "Повторить" для новой проверки. Если нужна перезагрузка, закрой мастер и запусти его снова после перезагрузки.
+en.BrowserFailed=I couldn't open the browser. Open this address manually.
+ru.BrowserFailed=Не удалось открыть браузер. Открой эту ссылку вручную.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -53,6 +61,7 @@ Name: "{userdesktop}\Asobia"; Filename: "{app}\asobia-ui.exe"; WorkingDir: "{app
 const
   FileNotFound = 2;
   PathNotFound = 3;
+  RuntimeUrl = 'https://aka.ms/vc14/vc_redist.x64.exe';
 
 function AttributesOf(Name: String): Integer;
   external 'GetFileAttributesW@kernel32.dll stdcall';
@@ -136,10 +145,55 @@ begin
   Result := '';
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+// Inno Setup 6 runs as a 32-bit process. In 64-bit install mode GetPackedVersion
+// disables WOW64 redirection around the read, so {sys} selects native System32.
+function RuntimeFileReady(const Name: String): Boolean;
+var
+  Version: Int64;
 begin
-  Result := CheckFolder(WizardDirValue,
-    CompareText(GetPreviousData('InstallRoot', ''), WizardDirValue) = 0);
+  Result := False;
+  if not Is64BitInstallMode then Exit;
+  Result := GetPackedVersion(ExpandConstant('{sys}\') + Name, Version);
+  if Result then
+    Result := ComparePackedVersion(Version, PackVersionComponents(14, 44, 35211, 0)) >= 0;
+  if not Result then Log('Missing or outdated x64 runtime file: ' + Name);
+end;
+
+function RuntimeReady: Boolean;
+begin
+  Result := RuntimeFileReady('vcruntime140.dll') and
+            RuntimeFileReady('vcruntime140_1.dll') and
+            RuntimeFileReady('msvcp140.dll') and
+            RuntimeFileReady('msvcp140_1.dll') and
+            RuntimeFileReady('msvcp140_2.dll') and
+            RuntimeFileReady('concrt140.dll');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ErrorCode: Integer;
+  Opened: Boolean;
+begin
+  // Repeat the destination and file lock checks after any manual install.
+  repeat
+    Result := CheckFolder(WizardDirValue,
+      CompareText(GetPreviousData('InstallRoot', ''), WizardDirValue) = 0);
+    if Result <> '' then Exit;
+    if RuntimeReady then Exit;
+
+    Result := CustomMessage('RuntimeMissing') + #13#10 + RuntimeUrl;
+    if WizardSilent then Exit;
+    if MsgBox(Result + #13#10#13#10 + CustomMessage('OpenRuntime'),
+        mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then Exit;
+    try
+      Opened := ShellExecAsOriginalUser('open', RuntimeUrl, '', '',
+        SW_SHOWNORMAL, ewNoWait, ErrorCode);
+    except
+      Opened := False;
+    end;
+    if not Opened then
+      MsgBox(CustomMessage('BrowserFailed') + #13#10 + RuntimeUrl, mbError, MB_OK);
+  until MsgBox(CustomMessage('RuntimeRetry'), mbInformation, MB_RETRYCANCEL) <> IDRETRY;
 end;
 
 procedure RegisterPreviousData(PreviousDataKey: Integer);

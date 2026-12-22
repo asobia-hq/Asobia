@@ -45,14 +45,6 @@ avutil-*.dll
 swresample-*.dll
 swscale-*.dll
 
-# ---- the C++ runtime of Visual Studio, app-local ----
-vcruntime140.dll
-vcruntime140_1.dll
-msvcp140.dll
-msvcp140_1.dll
-msvcp140_2.dll
-concrt140.dll
-
 # ---- Qt plugins ----
 platforms/qwindows.dll
 imageformats/qgif.dll
@@ -83,5 +75,6 @@ qml/QtMultimedia/*
 # ---- licenses, the checksum list (written by the script after this check) ----
 LICENSE-MIT
 LICENSE-APACHE
+README.txt
 SHA256SUMS
 licenses/*

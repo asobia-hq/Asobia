@@ -26,6 +26,8 @@ Look for the `toji` prerelease under **Releases**. When Windows builds are attac
 | `Asobia-0.0.1-win64-Setup.exe` | Run Setup for your Windows account and open Asobia from the Start menu. |
 | `asobia-0.0.1-win64.zip` | Extract the whole archive into an empty folder and run `asobia-ui.exe` there. Keep the DLLs and subfolders beside it. |
 
+Both packages require Windows x64 and the system-wide Microsoft Visual C++ v14 Redistributable (x64), version `14.44.35211.0` or later. Setup checks the installed version and shows the Microsoft download link if you need to install or update it separately. Then choose **Retry** or run Setup again. For the ZIP, install the runtime before opening `asobia-ui.exe`. The separate Microsoft installer may ask for administrator approval with either package. [Download the x64 runtime from Microsoft](https://aka.ms/vc14/vc_redist.x64.exe)
+
 The Windows build produces unsigned packages, each with a matching `.sha256` file for checking the download. The **Source code** archives contain the project files. To build those, follow the [build instructions](CONTRIBUTING.md#building-and-testing) and the [Qt setup](client/README.md#building).
 
 Setup installs into `%LOCALAPPDATA%\Programs\Asobia`. Both versions keep your library, settings and save copies in `%LOCALAPPDATA%\Asobia` by default. The save copies live in its `vault` folder. Uninstalling the application leaves this data in place.
