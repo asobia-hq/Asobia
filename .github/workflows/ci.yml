@@ -31,7 +31,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --locked
+      # Collect failures from all crates in the same run. Cargo still exits
+      # with an error if any test target fails.
+      - run: cargo test --workspace --locked --no-fail-fast
 
   licenses:
     runs-on: ubuntu-24.04

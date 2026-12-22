@@ -1210,16 +1210,14 @@ mod tests {
     /// the one entry left.
     #[test]
     fn quick_switches_between_qualities_leave_only_the_last_download() {
-        const GRACE: Duration = Duration::from_millis(400);
         let dir = tempfile::tempdir().unwrap();
         let fake = FakeMovies::with(FakeCdn::gated(8));
         let log = Arc::new(Log::open(dir.path(), false));
         let caps = Caps {
             view_hold: Duration::from_millis(50),
             abandon_after: Duration::from_secs(30),
-            // A released download is judged at its next piece. Too short a grace and a slow
-            // machine lets the first one lapse before the test looks (`running() == 2`).
-            release_grace: GRACE,
+            // Hold released downloads at the CDN instead of waiting out the grace.
+            release_grace: Duration::ZERO,
             ..Caps::default()
         };
         let trailers = Trailers::with_caps(fake.clone(), Some(dir.path()), log, caps);
@@ -1236,16 +1234,6 @@ mod tests {
                 &|| false,
             )
         };
-        let running = || {
-            trailers
-                .jobs
-                .lock()
-                .unwrap()
-                .values()
-                .filter(|(_, j)| matches!(j, Job::Running))
-                .count()
-        };
-        // Each is under way (its playlists read) when the viewer moves on.
         let under_way = |quality| {
             until(|| {
                 matches!(
@@ -1254,26 +1242,47 @@ mod tests {
                 )
             })
         };
+        // Wait until each download has asked the closed CDN gate for its first piece.
+        // It has passed its check for release and cannot reach the next one yet.
+        let waiting_at_gate = |count| {
+            until(|| {
+                fake.urls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|url| url.contains("/chunk-"))
+                    .count()
+                    == count
+            })
+        };
         assert!(under_way(Quality::P720));
+        assert!(waiting_at_gate(1));
         assert_eq!(ask(Quality::P720, true).unwrap(), TrailerAnswer::None);
         assert!(under_way(Quality::P1080));
-        assert_eq!(running(), 2);
+        assert!(waiting_at_gate(2));
         assert_eq!(ask(Quality::P1080, true).unwrap(), TrailerAnswer::None);
-        // Two run: the third waits for a place, which the ones let go soon give up.
-        // Let the grace pass first: the pieces below come every few ms, and a download that
-        // still had grace left would use them to finish (both ways it left two entries).
-        std::thread::sleep(GRACE + Duration::from_millis(50));
-        let mut pieces = 0;
-        assert!(until(|| {
-            pieces += 1;
-            fake.cdn.allow(pieces);
-            let _ = ask(Quality::P480, false);
-            running() == 1
-                && trailers.jobs.lock().unwrap().contains_key(&job_key(
-                    &format!("{BASE}/hls_264_master.m3u8?t=1"),
-                    Quality::P480,
-                ))
-        }));
+        let last = job_key(&format!("{BASE}/hls_264_master.m3u8?t=1"), Quality::P480);
+        assert_eq!(
+            ask(Quality::P480, false).unwrap(),
+            TrailerAnswer::Pending { progress: None }
+        );
+        {
+            let jobs = trailers.jobs.lock().unwrap();
+            assert_eq!(jobs.len(), 2);
+            assert!(jobs.values().all(|(_, job)| matches!(job, Job::Running)));
+            assert!(!jobs.contains_key(&last));
+        }
+        // Serve only the two requests already in flight, then let the released downloads
+        // stop. The third gets a slot but stays at the closed gate until the assertion.
+        fake.cdn.allow(2);
+        assert!(until(|| trailers.jobs.lock().unwrap().is_empty()));
+        assert!(under_way(Quality::P480));
+        assert!(waiting_at_gate(3));
+        {
+            let jobs = trailers.jobs.lock().unwrap();
+            assert_eq!(jobs.len(), 1);
+            assert!(matches!(jobs.get(&last), Some((20, Job::Running))));
+        }
         fake.cdn.allow(usize::MAX);
         assert!(movie_complete_in(&trailers, Quality::P480).is_some());
         // The finished file shows up a moment before the download thread logs "downloaded",

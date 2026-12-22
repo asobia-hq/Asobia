@@ -1,9 +1,8 @@
 # Windows release: build the programs once, check the Qt bundle, test Setup and
 # upload the ZIP and installer with their checksums as workflow artifacts.
 #
-# DRAFT: this file has never run on GitHub (the repository is not published yet). Expect to
-# fix small things on the first run. Release builds come only from here, never from a
-# developer's PC (the paths of a local machine end up inside C++ binaries; see docs/packaging.md).
+# Build distribution packages on a hosted runner to keep local machine paths
+# out of the C++ binaries. See docs/packaging.md for the checks.
 #
 # Artifacts only. Signing, provenance and distribution of corresponding sources
 # are separate steps before publication (docs/packaging.md).

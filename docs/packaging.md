@@ -161,4 +161,3 @@ with a small fix; drop the file when aqtinstall fixes the path.
 - When dependency versions change, check the packaging warnings for crates
   missing license files and update the corresponding upstream notices.
 - The "About" screen with the same notices (v0.1 plan, M3).
-- The CI job has never run on GitHub.

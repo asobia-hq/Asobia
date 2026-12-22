@@ -2270,6 +2270,13 @@ mod tests {
             urls.push(url(&raw));
         }
         let first = get(&p, MediaSize::Full, &numbered(1)).unwrap();
+        // The cache can read mtimes at whole-second precision.
+        std::fs::File::options()
+            .write(true)
+            .open(&first)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
         p.pin(std::iter::once(Pictures::stem(7, &urls[0])).collect());
         for n in 2..=4u32 {
             get(&p, MediaSize::Full, &numbered(n)).unwrap();
