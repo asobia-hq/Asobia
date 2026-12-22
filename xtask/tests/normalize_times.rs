@@ -28,7 +28,11 @@ impl Repo {
         let repo = Self { dir };
         repo.git(&["init", "-q", "-b", "main"]);
         repo.git(&["config", "user.name", "Asobia"]);
-        repo.git(&["config", "user.email", "dev@asobia.invalid"]);
+        repo.git(&[
+            "config",
+            "user.email",
+            "360505120+asobia-dev@users.noreply.github.com",
+        ]);
         repo.git(&["config", "commit.gpgsign", "false"]);
         // A global template hook may rewrite time zones on commit; the tests
         // need commits with real zones.

@@ -20,19 +20,8 @@ use std::process::Command;
 
 use crate::Violation;
 
-/// The project identity every commit must use: the GitHub noreply address of
-/// the project account. The old placeholder stays allowed for the commits made
-/// before the account existed; it is replaced in the whole history before
-/// publishing (see the pre-publish checklist).
-const IDENTITY_EMAILS: &[&str] = &[
-    "360505120+asobia-dev@users.noreply.github.com",
-    "dev@asobia.invalid",
-];
-
-/// UI experiments from before the stack was chosen. They contain local
-/// paths and are removed from the whole history before the repository is
-/// published, so the tree checks skip them until then.
-const SKIPPED_DIR: &str = "experiments/";
+/// The project identity for the published history.
+const IDENTITY_EMAILS: &[&str] = &["360505120+asobia-dev@users.noreply.github.com"];
 
 pub fn run(history: bool, times: bool) -> Result<Vec<Violation>, String> {
     let words = forbidden_words()?;
@@ -40,12 +29,7 @@ pub fn run(history: bool, times: bool) -> Result<Vec<Violation>, String> {
     let mut out = Vec::new();
 
     let files = git(&["ls-files", "-z"])?;
-    let mut skipped = 0usize;
     for file in files.split('\0').filter(|f| !f.is_empty()) {
-        if file.starts_with(SKIPPED_DIR) {
-            skipped += 1;
-            continue;
-        }
         let Ok(bytes) = std::fs::read(file) else {
             continue; // deleted in the work tree; git status shows it
         };
@@ -56,11 +40,6 @@ pub fn run(history: bool, times: bool) -> Result<Vec<Violation>, String> {
         if file.ends_with(".md") {
             out.extend(scan_em_dash(file, &text));
         }
-    }
-    if skipped > 0 {
-        eprintln!(
-            "note: {skipped} file(s) under {SKIPPED_DIR} not checked (removed from history before publishing)"
-        );
     }
 
     out.extend(check_commits(&words)?);
@@ -279,9 +258,9 @@ mod tests {
     fn good_commit() -> CommitMeta {
         CommitMeta {
             hash: "0123456789abcdef".into(),
-            author_email: "dev@asobia.invalid".into(),
+            author_email: IDENTITY_EMAILS[0].into(),
             author_date: "2026-11-16 14:37:48 +0000".into(),
-            committer_email: "dev@asobia.invalid".into(),
+            committer_email: IDENTITY_EMAILS[0].into(),
             committer_date: "2026-11-16 14:37:48 +0000".into(),
             names: "Asobia Asobia".into(),
             message: "feat(core): something\n".into(),
